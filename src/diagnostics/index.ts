@@ -352,7 +352,7 @@ export async function drainDiagnosticsSpool(options: DrainOptions = {}): Promise
   try {
     // Explicit retention lifecycle for terminal spool entries runs even when
     // no new capture happens (long unattended operation).
-    await spool.pruneRetention()
+    await spool.pruneRetention(config)
     const due = (await spool.due(config)).slice(0, options.maxEntries ?? 3)
     for (const entry of due) {
       attempted += 1

@@ -47,6 +47,17 @@ export interface SpoolOptions {
   now?: () => number
   random?: () => number
   leaseTtlMs?: number
+  /**
+   * Grace before a successfully verified original spool entry may retire.
+   * Defaults to the seven-day spool retention.
+   */
+  verifiedOriginalRetentionMs?: number
+  /** Bounded dedupe window for retired receipts (default: verified-copy age). */
+  retiredMaxAgeMs?: number
+  /** Count cap for compact retired receipts; active entries stay under maxSpoolEntries. */
+  retiredMaxEntries?: number
+  /** Byte cap for compact retired receipts, counted in the spool byte budget. */
+  retiredMaxBytes?: number
 }
 
 export interface VerifiedLimits {
@@ -58,6 +69,33 @@ export interface VerifiedLimits {
 
 const BUNDLE_ID = /^[0-9]{8}-[0-9]{6}-[0-9]{3}-[0-9a-f]{16}$/
 const FAILURE_ID = /^[0-9a-f]{64}$/
+const RETIRED_SCHEMA = 'dsh-ssh-tui/diagnostics-retired-receipt/v1'
+const RETIRED_DIR = '.retired'
+const RETIRED_TEMP_MAX_AGE_MS = 60 * 60 * 1000
+const DEFAULT_RETIRED_MAX_ENTRIES = 512
+const DEFAULT_RETIRED_MAX_BYTES = 2 * 1024 * 1024
+
+interface RetiredRecord {
+  schema: typeof RETIRED_SCHEMA
+  retiredAt: string
+  /** Compact immutable copy of the successful receipt; payload bytes are gone. */
+  receipt: DiagnosticReceipt
+  receiptSha256: string
+  /** Independent digest of the verified-copy receipt that authorized retirement. */
+  verifiedReceiptSha256: string
+}
+
+function isRetiredRecord(value: unknown): value is RetiredRecord {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  return record.schema === RETIRED_SCHEMA &&
+    typeof record.retiredAt === 'string' &&
+    typeof record.receiptSha256 === 'string' &&
+    /^[0-9a-f]{64}$/.test(record.receiptSha256) &&
+    typeof record.verifiedReceiptSha256 === 'string' &&
+    /^[0-9a-f]{64}$/.test(record.verifiedReceiptSha256) &&
+    record.receipt !== null && typeof record.receipt === 'object'
+}
 
 async function ensureDir(path: string): Promise<void> {
   await mkdir(path, { recursive: true, mode: DIR_MODE })
@@ -106,6 +144,26 @@ async function treeBytes(root: string, depth = 0): Promise<number> {
     else if (info.isFile()) bytes += info.size
   }
   return bytes
+}
+
+async function readRegularFile(path: string): Promise<Buffer> {
+  const info = await lstat(path).catch(() => undefined)
+  if (info === undefined || !info.isFile() || info.isSymbolicLink()) throw new DiagnosticsError('INTEGRITY_FAILED')
+  try {
+    return await readFile(path)
+  } catch {
+    throw new DiagnosticsError('INTEGRITY_FAILED')
+  }
+}
+
+function sameRemote(a: RemoteLocator, b: RemoteLocator): boolean {
+  return a.endpointId === b.endpointId &&
+    a.port === b.port &&
+    a.bundleId === b.bundleId &&
+    a.manifestSha256 === b.manifestSha256 &&
+    a.envelopeSha256 === b.envelopeSha256 &&
+    a.archiveSha256 === b.archiveSha256 &&
+    a.archiveBytes === b.archiveBytes
 }
 
 /** Cross-process admission lock with bounded wait and stale-lock reclamation. */
@@ -183,6 +241,11 @@ export class SpoolStore {
   private readonly leasePath: string
   private readonly ratePath: string
   private readonly admissionPath: string
+  private readonly retiredDir: string
+  private readonly verifiedOriginalRetentionMs: number
+  private readonly retiredMaxAgeMs: number
+  private readonly retiredMaxEntries: number
+  private readonly retiredMaxBytes: number
 
   constructor(rootDir: string, options: SpoolOptions = {}) {
     this.rootDir = rootDir
@@ -192,6 +255,11 @@ export class SpoolStore {
     this.leasePath = join(rootDir, '.lease.json')
     this.ratePath = join(rootDir, '.rate.json')
     this.admissionPath = join(rootDir, '.admission.lock')
+    this.retiredDir = join(rootDir, RETIRED_DIR)
+    this.verifiedOriginalRetentionMs = options.verifiedOriginalRetentionMs ?? DEFAULT_SPOOL_MAX_AGE_MS
+    this.retiredMaxAgeMs = options.retiredMaxAgeMs ?? DEFAULT_VERIFIED_MAX_AGE_MS
+    this.retiredMaxEntries = options.retiredMaxEntries ?? DEFAULT_RETIRED_MAX_ENTRIES
+    this.retiredMaxBytes = options.retiredMaxBytes ?? DEFAULT_RETIRED_MAX_BYTES
   }
 
   async init(): Promise<void> {
@@ -227,17 +295,236 @@ export class SpoolStore {
       if (!info.isDirectory() || info.isSymbolicLink()) bytes += info.size
       else bytes += await treeBytes(dir)
     }
+    // Compact retired receipts are not active evidence and do not consume the
+    // entry cap, but their bytes are real and stay inside the byte budget.
+    bytes += await this.retiredBytes()
     return { entries, bytes }
+  }
+
+  /** Bytes held by compact retired receipts, including in-flight temp files. */
+  private async retiredBytes(): Promise<number> {
+    let total = 0
+    for (const name of await readdir(this.retiredDir).catch(() => [] as string[])) {
+      const info = await lstat(join(this.retiredDir, name)).catch(() => undefined)
+      if (info === undefined || !info.isFile() || info.isSymbolicLink()) continue
+      total += info.size
+    }
+    return total
+  }
+
+  /** Parse valid retired receipts; corrupt files are preserved for the owner. */
+  private async retiredRecords(): Promise<Array<{
+    name: string
+    path: string
+    record: RetiredRecord
+    bytes: number
+    basis: number
+  }>> {
+    const records: Array<{ name: string; path: string; record: RetiredRecord; bytes: number; basis: number }> = []
+    for (const name of await readdir(this.retiredDir).catch(() => [] as string[])) {
+      if (!name.endsWith('.json')) continue
+      const path = join(this.retiredDir, name)
+      const info = await lstat(path).catch(() => undefined)
+      if (info === undefined || !info.isFile() || info.isSymbolicLink()) continue
+      let record: RetiredRecord
+      try {
+        const parsed: unknown = JSON.parse(await readFile(path, 'utf8'))
+        if (!isRetiredRecord(parsed)) continue
+        validateReceipt(parsed.receipt)
+        if (sha256Hex(canonicalJson(parsed.receipt)) !== parsed.receiptSha256) continue
+        record = parsed
+      } catch {
+        continue
+      }
+      const basis = Date.parse(record.receipt.verifiedAt ?? record.receipt.updatedAt)
+      records.push({ name, path, record, bytes: info.size, basis })
+    }
+    return records
+  }
+
+  /**
+   * Bound the compact dedupe ledger: expire old receipts, stale temp writes,
+   * then evict the oldest valid entries until both caps fit. A retired receipt
+   * is small; its loss only shortens the measured dedupe window.
+   */
+  private async pruneRetired(now: number): Promise<void> {
+    const valid: Array<{ path: string; bytes: number; basis: number }> = []
+    for (const name of await readdir(this.retiredDir).catch(() => [] as string[])) {
+      const path = join(this.retiredDir, name)
+      const info = await lstat(path).catch(() => undefined)
+      if (info === undefined || !info.isFile() || info.isSymbolicLink()) continue
+      if (name.endsWith('.tmp')) {
+        if (now - info.mtimeMs > RETIRED_TEMP_MAX_AGE_MS) await rm(path, { force: true })
+        continue
+      }
+      if (!name.endsWith('.json')) continue
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(await readFile(path, 'utf8'))
+      } catch {
+        continue
+      }
+      if (!isRetiredRecord(parsed)) continue
+      const basis = Date.parse(parsed.receipt.verifiedAt ?? parsed.receipt.updatedAt)
+      if (!Number.isFinite(basis) || now - basis > this.retiredMaxAgeMs) {
+        await rm(path, { force: true })
+        continue
+      }
+      valid.push({ path, bytes: info.size, basis })
+    }
+    valid.sort((a, b) => a.basis - b.basis)
+    let total = valid.reduce((sum, entry) => sum + entry.bytes, 0)
+    while (valid.length > this.retiredMaxEntries || total > this.retiredMaxBytes) {
+      const oldest = valid.shift()
+      if (oldest === undefined) break
+      await rm(oldest.path, { force: true })
+      total -= oldest.bytes
+    }
+  }
+
+  /** Free room before writing a new retired receipt; never deletes active evidence. */
+  private async makeRetiredRoom(incomingBytes: number): Promise<void> {
+    for (;;) {
+      const records = await this.retiredRecords()
+      const total = await this.retiredBytes()
+      if (records.length + 1 <= this.retiredMaxEntries && total + incomingBytes <= this.retiredMaxBytes) return
+      records.sort((a, b) => a.basis - b.basis)
+      const oldest = records.shift()
+      if (oldest === undefined) throw new DiagnosticsError('SPOOL_FAILED')
+      await rm(oldest.path, { force: true })
+    }
+  }
+
+  private async findRetiredByFailureId(failureId: string, config: DiagnosticsConfig): Promise<SpoolEntry | undefined> {
+    const now = this.now()
+    const matches = (await this.retiredRecords()).filter((entry) =>
+      entry.record.receipt.failureId === failureId &&
+      entry.record.receipt.destinationFingerprint === config.destinationFingerprint &&
+      (entry.record.receipt.state === 'verified' || entry.record.receipt.state === 'envelope-verified') &&
+      Number.isFinite(entry.basis) && now - entry.basis <= this.retiredMaxAgeMs)
+    matches.sort((a, b) => b.basis - a.basis)
+    const match = matches[0]
+    if (match === undefined) return undefined
+    return {
+      bundleId: match.record.receipt.bundleId,
+      dir: join(this.retiredDir, match.name),
+      receipt: match.record.receipt,
+    }
+  }
+
+  /**
+   * The dictionary that authorizes retirement: the verified copy must exist,
+   * be the same identity/destination, and independently hash to the remote
+   * locator recorded in the original receipt. Missing, corrupt or mismatched
+   * copies throw and leave the original evidence untouched.
+   */
+  private async verifyRetiredCopy(
+    entry: SpoolEntry,
+    config: DiagnosticsConfig,
+  ): Promise<{ receipt: DiagnosticReceipt; digest: string }> {
+    const dir = join(config.verifiedDir, entry.bundleId)
+    await ensureDir(config.verifiedDir)
+    const release = await acquireLock(join(config.verifiedDir, '.admission.lock'))
+    try {
+      const raw = await readFile(join(dir, 'receipt.json'), 'utf8').catch(() => undefined)
+      if (raw === undefined) throw new DiagnosticsError('INTEGRITY_FAILED')
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(raw)
+      } catch {
+        throw new DiagnosticsError('INTEGRITY_FAILED')
+      }
+      if (!isReceipt(parsed)) throw new DiagnosticsError('INTEGRITY_FAILED')
+      validateReceipt(parsed)
+      const expected = entry.receipt.remote
+      if (parsed.state !== 'verified' || parsed.bundleId !== entry.bundleId ||
+        parsed.destinationFingerprint !== entry.receipt.destinationFingerprint ||
+        parsed.remote === null || expected === null || !sameRemote(parsed.remote, expected)) {
+        throw new DiagnosticsError('INTEGRITY_FAILED')
+      }
+      const manifest = await readRegularFile(join(dir, 'manifest.json'))
+      const envelope = await readRegularFile(join(dir, 'envelope.bin'))
+      const archive = await readRegularFile(join(dir, 'bundle.tar.gz'))
+      if (sha256Hex(manifest) !== expected.manifestSha256 ||
+        sha256Hex(envelope) !== expected.envelopeSha256 ||
+        archive.length !== expected.archiveBytes ||
+        sha256Hex(archive) !== expected.archiveSha256) {
+        throw new DiagnosticsError('INTEGRITY_FAILED')
+      }
+      return { receipt: parsed, digest: sha256Hex(canonicalJson(parsed)) }
+    } finally {
+      await release()
+    }
+  }
+
+  /** Retire one aged, verified original only after its verified copy checks out. */
+  private async retireVerifiedLocked(
+    entry: SpoolEntry,
+    config: DiagnosticsConfig,
+    now: number,
+  ): Promise<boolean> {
+    const receipt = entry.receipt
+    if (receipt.state !== 'verified') return false
+    if (receipt.destinationFingerprint !== config.destinationFingerprint) return false
+    const basis = Date.parse(receipt.verifiedAt ?? receipt.updatedAt)
+    if (!Number.isFinite(basis) || now - basis <= this.verifiedOriginalRetentionMs) return false
+    const copy = await this.verifyRetiredCopy(entry, config)
+    const record: RetiredRecord = {
+      schema: RETIRED_SCHEMA,
+      retiredAt: new Date(now).toISOString(),
+      receipt: JSON.parse(JSON.stringify(receipt)) as DiagnosticReceipt,
+      receiptSha256: sha256Hex(canonicalJson(receipt)),
+      verifiedReceiptSha256: copy.digest,
+    }
+    const target = join(this.retiredDir, `${entry.bundleId}.json`)
+    const existingRaw = await readFile(target, 'utf8').catch(() => undefined)
+    if (existingRaw !== undefined) {
+      let existing: unknown
+      try {
+        existing = JSON.parse(existingRaw)
+      } catch {
+        throw new DiagnosticsError('SPOOL_FAILED')
+      }
+      if (!isRetiredRecord(existing) ||
+        existing.receiptSha256 !== record.receiptSha256 ||
+        existing.verifiedReceiptSha256 !== record.verifiedReceiptSha256) {
+        throw new DiagnosticsError('SPOOL_FAILED')
+      }
+    } else {
+      const body = Buffer.from(`${canonicalJson(record)}\n`)
+      await ensureDir(this.retiredDir)
+      await this.makeRetiredRoom(body.length)
+      await writeAtomic(target, body)
+    }
+    // The tombstone is durable first; a crash before this unlink is recovered by
+    // the next sweep, which sees the same tombstone and retries the removal.
+    await rm(entry.dir, { recursive: true, force: true })
+    return true
+  }
+
+  private async retireAgedVerifiedLocked(config: DiagnosticsConfig, now: number): Promise<void> {
+    for (const entry of await this.list()) {
+      try {
+        await this.retireVerifiedLocked(entry, config, now)
+      } catch {
+        // Missing/corrupt/mismatched handoff: keep the original evidence and
+        // let admission stay fail-closed rather than dropping the only copy.
+      }
+    }
   }
 
   /**
    * Controlled terminal lifecycle; never touches active evidence:
    *   pending/retry/uploading -> abandoned in `due()`;
    *   blocked                 -> abandoned after 30 days (files retained);
-   *   abandoned/destination-changed/disabled -> removed 7 days later.
+   *   abandoned/destination-changed/disabled -> removed 7 days later;
+   *   verified                -> compacted after the original-retention grace,
+   *                              only when its verified copy still checks out.
    */
-  private async pruneExpired(): Promise<void> {
+  private async pruneExpired(config?: DiagnosticsConfig): Promise<void> {
     const now = this.now()
+    await this.pruneRetired(now)
+    if (config !== undefined) await this.retireAgedVerifiedLocked(config, now)
     for (const entry of await this.list()) {
       const receipt = entry.receipt
       const created = Date.parse(receipt.createdAt)
@@ -258,12 +545,26 @@ export class SpoolStore {
       if (!Number.isFinite(basis) || now - basis <= DEFAULT_SPOOL_MAX_AGE_MS) continue
       await rm(entry.dir, { recursive: true, force: true })
     }
+    await this.pruneRetired(now)
   }
 
   /** Public sweep for long-running drains that do not enqueue new captures. */
-  async pruneRetention(): Promise<void> {
+  async pruneRetention(config?: DiagnosticsConfig): Promise<void> {
     await this.withAdmission(async () => {
-      await this.pruneExpired()
+      await this.pruneExpired(config)
+    })
+  }
+
+  /**
+   * Explicitly retire one successful original entry. Public for the lifecycle
+   * tests and for an operator-invoked drain; normal admission calls it through
+   * `pruneExpired`. Returns false when the entry is absent or not yet eligible.
+   */
+  async retireVerified(bundleId: string, config: DiagnosticsConfig): Promise<boolean> {
+    return await this.withAdmission(async () => {
+      const entry = await this.read(bundleId)
+      if (entry === undefined) return false
+      return await this.retireVerifiedLocked(entry, config, this.now())
     })
   }
 
@@ -273,7 +574,8 @@ export class SpoolStore {
       entry.receipt.failureId === failureId &&
       entry.receipt.destinationFingerprint === config.destinationFingerprint)
     matches.sort((a, b) => Date.parse(b.receipt.updatedAt) - Date.parse(a.receipt.updatedAt))
-    return matches[0]
+    if (matches[0] !== undefined) return matches[0]
+    return await this.findRetiredByFailureId(failureId, config)
   }
 
   private dedupable(_entry: SpoolEntry): boolean {
@@ -299,7 +601,7 @@ export class SpoolStore {
       archiveSha256: bundle.archiveSha256,
     }))
     return await this.withAdmission(async () => {
-      await this.pruneExpired()
+      await this.pruneExpired(config)
       const existing = await this.findByFailureId(stableFailureId, config)
       if (existing !== undefined && this.dedupable(existing)) return existing.receipt
 
