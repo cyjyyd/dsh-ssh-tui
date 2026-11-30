@@ -6,38 +6,126 @@
  * publish path to finish. They are not a reproduction of the upstream Host's
  * ordering; they pin the application boundary the Host calls.
  *
- * Completion is the producer's own end state, not the first directory: the
- * TUI handler is fire-and-forget and `SpoolStore.enqueue` creates the entry
+ * Completion is the producer's own settlement, not a directory count: the TUI
+ * handler is fire-and-forget and `SpoolStore.enqueue` creates the entry
  * directory before it writes the payload, manifest, envelope and receipt. A
- * directory-count readiness check therefore reports success while the producer
- * is still writing (Windows rc.1: ENOTEMPTY during fixture cleanup and ENOENT
- * on `receipt.json`). `waitForCompleted` instead requires every payload file,
- * a valid terminal receipt, no in-flight atomic-write temp file and the publish
- * lease released; `withDiagnostics` drains any in-flight capture before it
- * restores the environment and removes the fixture, including when the body
- * throws.
+ * producer can also be started but have written nothing yet, which no
+ * filesystem probe can see. `waitForSettledCaptures` therefore waits for the
+ * actual `publishDiagnosticFailure` promises and only then validates every
+ * durable payload/identity; `withDiagnostics` releases test-owned gates, drains
+ * those promises, restores the environment and removes the fixture — in that
+ * order, including on the failure path. `pending`/`uploading` receipts are
+ * accepted when their producer settled that way (for example, queued behind an
+ * active upload lease); an open lease with no unsettled producer is a drain
+ * failure, never a success.
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readdir, readFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { register } from 'node:module'
 import { join } from 'node:path'
 
-import { SshTui } from '../lib/tui.js'
+import { resetDiagnosticsStateForTests } from '../lib/diagnostics/index.js'
 import { createDiagnosticsFixture, envFor } from './helpers/diagnostics-fixture.mjs'
 import { DiagnosticsMockServer } from './helpers/diagnostics-server.mjs'
 
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+/*
+ * F1O test-only publish observer.
+ *
+ * The TUI starts a capture with `void publishDiagnosticFailure(...)`, so the
+ * test has no handle on the real promise. A filesystem-only oracle can miss a
+ * producer that has been started but has not written its first byte yet. This
+ * module hook redirects *only* the `./diagnostics/index.js` import made by
+ * `lib/tui.js`: the wrapper delegates to the real implementation, records the
+ * original promise (fulfilment and rejection), and can hold the call in a
+ * test-owned gate *before* the real function's first await. Nothing in
+ * production is replaced or mocked. Both TUI publish call sites (`handleError`
+ * and the turn/end branch of `handleSessionEvent`) use this same import.
+ */
+const OBSERVER_KEY = Symbol.for('dsh-ssh-tui.test.diagnostics-publish-observer')
+const REAL_DIAGNOSTICS_URL = new URL('../lib/diagnostics/index.js', import.meta.url).href
+
+const observer = (() => {
+  const existing = globalThis[OBSERVER_KEY]
+  if (existing !== undefined) return existing
+  const state = {
+    records: [],
+    gates: [],
+    nextGate: undefined,
+    holdNext() {
+      const gate = { record: undefined, released: false, started: deferred() }
+      gate.promise = new Promise(resolve => { gate.open = resolve })
+      gate.release = () => {
+        if (gate.released) return
+        gate.released = true
+        gate.open()
+      }
+      state.gates.push(gate)
+      state.nextGate = gate
+      return gate
+    },
+    releaseGates() {
+      for (const gate of state.gates) gate.release()
+      state.gates.length = 0
+      state.nextGate = undefined
+    },
+    reset() {
+      state.records.length = 0
+      state.gates.length = 0
+      state.nextGate = undefined
+    },
+  }
+  globalThis[OBSERVER_KEY] = state
+  return state
+})()
+
+const OBSERVER_WRAPPER_URL = 'data:text/javascript;base64,' + Buffer.from(`
+import * as real from ${JSON.stringify(REAL_DIAGNOSTICS_URL)}
+export * from ${JSON.stringify(REAL_DIAGNOSTICS_URL)}
+const state = globalThis[Symbol.for('dsh-ssh-tui.test.diagnostics-publish-observer')]
+export function publishDiagnosticFailure(context, options) {
+  const record = { context, startedAt: Date.now(), settled: false, promise: undefined }
+  state.records.push(record)
+  const gate = state.nextGate
+  state.nextGate = undefined
+  let promise
+  if (gate !== undefined && !gate.released) {
+    gate.record = record
+    gate.started.resolve(record)
+    promise = gate.promise.then(() => real.publishDiagnosticFailure(context, options))
+  } else {
+    promise = real.publishDiagnosticFailure(context, options)
+  }
+  record.promise = promise
+  promise.then(
+    value => { record.settled = true; record.value = value },
+    error => { record.settled = true; record.error = error },
+  )
+  return promise
+}
+`).toString('base64')
+
+register('data:text/javascript;base64,' + Buffer.from(`
+export async function resolve(specifier, context, nextResolve) {
+  if (specifier === './diagnostics/index.js' && context.parentURL?.endsWith('/lib/tui.js')) {
+    return { url: ${JSON.stringify(OBSERVER_WRAPPER_URL)}, shortCircuit: true }
+  }
+  return nextResolve(specifier, context)
+}
+`).toString('base64'))
+
+const { SshTui } = await import('../lib/tui.js')
 
 const RECEIPT_SCHEMA = 'dsh-ssh-tui/diagnostics-receipt/v1'
 const MANIFEST_SCHEMA = 'dsh-ssh-tui/diagnostics-manifest/v1'
 const ENTRY_NAME = /^[0-9]{8}-[0-9]{6}-[0-9]{3}-[0-9a-f]{16}$/
 const FAILURE_ID = /^[0-9a-f]{64}$/
 const REQUIRED_PAYLOAD = ['bundle.tar.gz', 'manifest.json', 'envelope.bin', 'receipt.json']
-// `pending`/`uploading` are mid-publish. Every other receipt state is a decision
-// the producer has already committed; after that only lease release may remain.
-const TERMINAL_STATES = new Set([
-  'retry', 'abandoned', 'blocked', 'disabled',
+// A producer that settled with a queued/pending receipt is durable for the next
+// start; only the producer's promise, not this string, says whether it is done.
+const RECEIPT_STATES = new Set([
+  'pending', 'uploading', 'retry', 'abandoned', 'blocked', 'disabled',
   'verified', 'uploaded', 'envelope-verified', 'destination-changed',
 ])
 
@@ -109,7 +197,7 @@ async function readJson(path) {
   }
 }
 
-function validCommittedReceipt(receipt, name) {
+function validDurableReceipt(receipt, name) {
   return receipt !== undefined &&
     receipt !== null &&
     receipt.schema === RECEIPT_SCHEMA &&
@@ -118,13 +206,14 @@ function validCommittedReceipt(receipt, name) {
     typeof receipt.createdAt === 'string' &&
     typeof receipt.updatedAt === 'string' &&
     Number.isSafeInteger(receipt.attempts) &&
-    TERMINAL_STATES.has(receipt.state)
+    RECEIPT_STATES.has(receipt.state)
 }
 
 /**
  * Read one spool entry without assuming the directory is quiescent. Missing
  * files and a receipt caught in the Windows remove+rename window are reported
- * as "not complete", never as a test failure.
+ * as "not durable", never as a test failure. A `pending` receipt is durable:
+ * the producer may have settled queued behind another upload's lease.
  */
 async function inspectEntry(env, name) {
   const dir = join(env.DSH_DIAGNOSTICS_SPOOL_DIR, name)
@@ -137,8 +226,8 @@ async function inspectEntry(env, name) {
   if (missing.length > 0) return { name, dir, complete: false, reason: `payload-missing:${missing.join(',')}` }
   const receipt = await readJson(join(dir, 'receipt.json'))
   if (receipt === undefined) return { name, dir, complete: false, reason: 'receipt-unreadable' }
-  if (!validCommittedReceipt(receipt, name)) {
-    return { name, dir, complete: false, receipt, reason: `receipt-${receipt.state}` }
+  if (!validDurableReceipt(receipt, name)) {
+    return { name, dir, complete: false, receipt, reason: `receipt-${receipt?.state ?? 'invalid'}` }
   }
   return { name, dir, complete: true, receipt }
 }
@@ -163,31 +252,61 @@ async function inspectSpool(env) {
 }
 
 function describeSpool(snapshot) {
+  if (snapshot === undefined) return 'spool unreadable'
   if (!snapshot.rootExists) return 'spool root absent'
   const entries = snapshot.entries
-    .map(entry => `${entry.name}[${entry.complete ? `complete:${entry.receipt.state}` : entry.reason}]`)
+    .map(entry => `${entry.name}[${entry.complete ? `durable:${entry.receipt.state}` : entry.reason}]`)
     .join(', ')
   return `lease=${snapshot.lease} admission=${snapshot.admission} ` +
     `tmp=${snapshot.tmp.join('|') || 'none'} entries=[${entries}]`
 }
 
-/** Bounded wait for exactly `want` fully committed captures. */
-async function waitForCompleted(env, want, timeoutMs = 10_000) {
+function describeRecords(records) {
+  return records
+    .map(record => `${record.context?.kind ?? 'unknown'}@${record.startedAt}${record.settled ? '' : ':unsettled'}`)
+    .join(', ')
+}
+
+function settlementTimeout(records, timeoutMs) {
+  const pending = records.filter(record => !record.settled)
+  const error = new Error(
+    `diagnostics publish settlement timed out after ${timeoutMs}ms: ` +
+    `${pending.length}/${records.length} unsettled [${describeRecords(pending)}]`,
+  )
+  error.code = 'F1O_PUBLISH_SETTLEMENT_TIMEOUT'
+  return error
+}
+
+/**
+ * Wait for the actual publish promises recorded by the test-only observer.
+ * A record is pushed synchronously before the real implementation's first
+ * await, so a producer that has not written anything yet is still counted.
+ */
+async function waitForPublishSettlement(timeoutMs) {
   const deadline = Date.now() + timeoutMs
+  let seen = -1
   for (;;) {
-    const snapshot = await inspectSpool(env)
-    const done = snapshot.entries.filter(entry => entry.complete)
-    if (done.length === want &&
-        snapshot.entries.length === want &&
-        !snapshot.lease &&
-        !snapshot.admission &&
-        snapshot.tmp.length === 0) {
-      return done
+    const records = observer.records
+    const pending = records.filter(record => !record.settled)
+    if (pending.length === 0 && records.length === seen) return records
+    seen = records.length
+    if (pending.length > 0) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) throw settlementTimeout(records, timeoutMs)
+      try {
+        await withTimeout(
+          Promise.all(pending.map(record => record.promise.catch(() => {}))),
+          remaining,
+          `${pending.length} diagnostics publish promise(s)`,
+        )
+      } catch {
+        throw settlementTimeout(records, timeoutMs)
+      }
+      continue
     }
-    if (Date.now() >= deadline) {
-      assert.fail(`timed out waiting for ${want} completed capture(s): ${describeSpool(snapshot)}`)
-    }
-    await sleep(25)
+    // One turn of the event loop catches a record pushed by a microtask after
+    // the last promise settled; it is not a readiness poll.
+    await new Promise(resolve => setImmediate(resolve))
   }
 }
 
@@ -224,40 +343,52 @@ async function verifyCommittedCapture(env, entry) {
 }
 
 /**
- * Drain every capture the body started before the environment is restored and
- * the fixture directory is removed. Requires all entries to be committed and
- * the spool to be quiet across two consecutive samples.
+ * Inspect the spool after every producer has settled. There is no writer left,
+ * so the snapshot is stable; exact count, payload completeness, receipt
+ * identity and the absence of an admission lock or in-flight temp file are all
+ * assertions. A lease left behind without an unsettled producer is reported,
+ * never accepted as success.
  */
-async function drainDiagnostics(env, expected, timeoutMs) {
-  const deadline = Date.now() + timeoutMs
-  let previous = ''
-  for (;;) {
-    const snapshot = await inspectSpool(env)
-    const completed = snapshot.entries.filter(entry => entry.complete).length
-    const quiet = snapshot.entries.every(entry => entry.complete) &&
-      !snapshot.lease &&
-      !snapshot.admission &&
-      snapshot.tmp.length === 0
-    const fingerprint = snapshot.entries
-      .map(entry => `${entry.name}:${entry.complete ? entry.receipt.state : entry.reason}`)
-      .sort()
-      .join('|')
-    if (quiet && completed >= expected && fingerprint === previous) return snapshot
-    previous = fingerprint
-    if (Date.now() >= deadline) {
-      if (expected === 0 && snapshot.entries.length === 0) return snapshot
-      throw new Error(`diagnostics drain timed out after ${timeoutMs}ms (${describeSpool(snapshot)})`)
-    }
-    await sleep(25)
+async function assertSettledSpool(env, expected) {
+  const snapshot = await inspectSpool(env)
+  const problems = []
+  if (snapshot.lease) problems.push('lease=true')
+  if (snapshot.admission) problems.push('admission=true')
+  if (snapshot.tmp.length > 0) problems.push(`tmp=${snapshot.tmp.join('|')}`)
+  for (const entry of snapshot.entries) {
+    if (!entry.complete) problems.push(`${entry.name}:${entry.reason}`)
   }
+  if (snapshot.entries.length !== expected) {
+    problems.push(`expected ${expected} capture(s), got ${snapshot.entries.length}`)
+  }
+  if (problems.length > 0) {
+    const error = new Error(`diagnostics drain failed: ${problems.join('; ')} (${describeSpool(snapshot)})`)
+    error.code = 'F1O_DRAIN_INCOMPLETE'
+    throw error
+  }
+  for (const entry of snapshot.entries) await verifyCommittedCapture(env, entry)
+  return snapshot
+}
+
+async function drainDiagnostics(env, expected, timeoutMs) {
+  await waitForPublishSettlement(timeoutMs)
+  return await assertSettledSpool(env, expected)
+}
+
+/** Bounded wait for exactly `want` durable captures, all producers settled. */
+async function waitForSettledCaptures(env, want, timeoutMs = 10_000) {
+  await waitForPublishSettlement(timeoutMs)
+  const snapshot = await assertSettledSpool(env, want)
+  return snapshot.entries
 }
 
 /**
- * `options.captures` is the number of real captures the body may start; it is
- * what drain waits for when the body fails before its own wait. `options.server`
+ * `options.captures` is the exact number of real captures the body may start;
+ * it is asserted after every recorded publish promise settles. `options.server`
  * starts a receiver whose port is injected into the fixture environment.
  */
 async function withDiagnostics(fn, options = {}) {
+  observer.reset()
   const fixture = await createDiagnosticsFixture()
   let server
   // One transport attempt: this suite measures routing/pairing and producer
@@ -285,13 +416,38 @@ async function withDiagnostics(fn, options = {}) {
   } catch (error) {
     failure = error
   }
-  // Drain before env restore and before removing the fixture: a producer that
-  // is still naming these paths must finish first, even on the failure path.
+  // Release every test-owned gate (a held publish, a parked receiver request)
+  // before waiting: a producer blocked by the test is not an unfinished
+  // production task yet.
+  observer.releaseGates()
+  server?.release?.()
+  let drainFailure
+  let unsafe = false
   try {
-    await drainDiagnostics(env, options.captures ?? 0, failure === undefined ? 10_000 : 20_000)
+    await drainDiagnostics(
+      env,
+      options.captures ?? 0,
+      options.timeoutMs ?? (failure === undefined ? 10_000 : 20_000),
+    )
   } catch (error) {
-    if (failure === undefined) failure = error
-    else failure.drainError = error
+    drainFailure = error
+    unsafe = error.code === 'F1O_PUBLISH_SETTLEMENT_TIMEOUT'
+    if (unsafe) {
+      const snapshot = await inspectSpool(env).catch(() => undefined)
+      error.message += `; fixture retained at ${fixture.dir}; ${describeSpool(snapshot)}`
+    }
+  }
+  if (unsafe) {
+    // A producer is still live. Do not restore the environment or remove the
+    // fixture under it; leave the evidence in place and fail closed.
+    if (failure === undefined) failure = drainFailure
+    else failure.drainError = drainFailure
+    failure.retainedFixture = fixture.dir
+    throw failure
+  }
+  if (drainFailure !== undefined) {
+    if (failure === undefined) failure = drainFailure
+    else failure.drainError = drainFailure
   }
   for (const [key, value] of saved) {
     if (value === undefined) delete process.env[key]
@@ -304,9 +460,6 @@ async function withDiagnostics(fn, options = {}) {
     else failure.cleanupError = error
   }
   if (server !== undefined) {
-    // A body that failed before the barrier must not leave a request parked
-    // while the receiver tries to close.
-    server.release?.()
     try {
       await server.stop()
     } catch (error) {
@@ -357,20 +510,18 @@ test('replaying one durable failure twice creates no capture and does not seed l
 
     // The real resume entry point.
     await tui.replayHistory()
-    await sleep(700)
-    assert.deepEqual(await spoolIds(env), [], 'a historical turn/end error is not a live capture')
+    assert.deepEqual(await waitForSettledCaptures(env, 0), [], 'a historical turn/end error is not a live capture')
 
     // Reattach/replay again: still history, not a second occurrence.
     await tui.replayHistory()
-    await sleep(700)
-    assert.deepEqual(await spoolIds(env), [], 'replaying the same durable error twice is still zero captures')
+    assert.deepEqual(await waitForSettledCaptures(env, 0), [], 'replaying the same durable error twice is still zero captures')
 
     // A live failure after replay is exactly one capture; live pairing was not
     // poisoned or reset by the historical events.
     tui.handleError({ agent, error: new Error('live failure'), turn: 2 })
-    await waitForCompleted(env, 1)
-    await sleep(400)
-    assert.equal((await spoolIds(env)).length, 1, 'one live failure is one capture, not one per replay')
+    await waitForSettledCaptures(env, 1)
+    await tui.replayHistory()
+    await waitForSettledCaptures(env, 1)
   }, { captures: 1 })
 })
 
@@ -382,16 +533,15 @@ test('replay does not clear the live pairing token of an agent error', async () 
     // Live agent/error for turn 7: occurrence A, published now and waiting for
     // its paired turn/end.
     tui.handleError({ agent, error: new Error('turn 7 failure'), turn: 7 })
-    await waitForCompleted(env, 1)
+    await waitForSettledCaptures(env, 1)
 
     // A resume in the middle must not publish history or reset A's token.
     await tui.replayHistory()
-    await sleep(500)
+    await waitForSettledCaptures(env, 1)
 
     // The real paired turn/end is the same occurrence: no second capture.
     tui.handleSessionEvent({ id: agent.id }, turnEndError(7))
-    await sleep(1_200)
-    assert.equal((await spoolIds(env)).length, 1, 'the pair stayed one occurrence across replay')
+    await waitForSettledCaptures(env, 1)
   }, { captures: 1 })
 })
 
@@ -400,9 +550,7 @@ test('turn/end first then its agent error is exactly one capture', async () => {
     const { tui, agent } = createTui()
     tui.handleSessionEvent({ id: agent.id }, turnEndError(5))
     tui.handleError({ agent, error: new Error('paired agent error'), turn: 5 })
-    await waitForCompleted(env, 1)
-    await sleep(500)
-    assert.equal((await spoolIds(env)).length, 1)
+    await waitForSettledCaptures(env, 1)
   }, { captures: 1 })
 })
 
@@ -411,34 +559,32 @@ test('agent error first then its turn/end is exactly one capture', async () => {
     const { tui, agent } = createTui()
     tui.handleError({ agent, error: new Error('paired agent error'), turn: 5 })
     tui.handleSessionEvent({ id: agent.id }, turnEndError(5))
-    await waitForCompleted(env, 1)
-    await sleep(500)
-    assert.equal((await spoolIds(env)).length, 1)
+    await waitForSettledCaptures(env, 1)
   }, { captures: 1 })
 })
 
 test('two independently numbered failures in adjacent turns are two captures', async () => {
   await withDiagnostics(async (_fixture, env) => {
     const { tui, agent } = createTui()
+    // Start both before either settles: independent failures must not need the
+    // first producer to finish before the second is even visible.
     tui.handleError({ agent, error: new Error('same signature'), turn: 7 })
-    await waitForCompleted(env, 1)
     tui.handleError({ agent, error: new Error('same signature'), turn: 8 })
-    await waitForCompleted(env, 2)
-    await sleep(400)
-    assert.equal((await spoolIds(env)).length, 2, 'no cross-turn time-window collapse')
+    const entries = await waitForSettledCaptures(env, 2)
+    assert.equal(entries.length, 2, 'no cross-turn time-window collapse')
+    assert.equal(new Set(entries.map(entry => entry.receipt.failureId)).size, 2, 'each turn has its own failure identity')
   }, { captures: 2 })
 })
 
 test('two unnumbered same-signature failures inside the old 10s window are two captures', async () => {
   await withDiagnostics(async (_fixture, env) => {
     const { tui, agent } = createTui()
+    // Both are started inside the old window and overlap in time.
     tui.handleError({ agent, error: new Error('same signature') })
-    await waitForCompleted(env, 1)
-    await sleep(1_100)
     tui.handleError({ agent, error: new Error('same signature') })
-    await waitForCompleted(env, 2)
-    await sleep(400)
-    assert.equal((await spoolIds(env)).length, 2, 'an unnumbered error has no safe pair and stays independent')
+    const entries = await waitForSettledCaptures(env, 2)
+    assert.equal(entries.length, 2, 'an unnumbered error has no safe pair and stays independent')
+    assert.equal(new Set(entries.map(entry => entry.receipt.failureId)).size, 2, 'each occurrence has its own failure identity')
   }, { captures: 2 })
 })
 
@@ -446,17 +592,10 @@ test('two failures in the same turn at different steps are two captures', async 
   await withDiagnostics(async (_fixture, env) => {
     const { tui, agent } = createTui()
     tui.handleError({ agent, error: new Error('step 1'), turn: 9, step: 1 })
-    await waitForCompleted(env, 1)
     tui.handleError({ agent, error: new Error('step 2'), turn: 9, step: 2 })
-    const done = await waitForCompleted(env, 2)
-    await sleep(400)
-    assert.equal((await spoolIds(env)).length, 2)
-    const receipts = []
-    for (const entry of done) {
-      const verified = await verifyCommittedCapture(env, entry)
-      receipts.push(verified.receipt)
-    }
-    assert.equal(new Set(receipts.map(receipt => receipt.failureId)).size, 2)
+    const entries = await waitForSettledCaptures(env, 2)
+    assert.equal(entries.length, 2)
+    assert.equal(new Set(entries.map(entry => entry.receipt.failureId)).size, 2)
   }, { captures: 2 })
 })
 
@@ -473,16 +612,150 @@ test('a visible spool directory is not completion while the producer is gated', 
     // a directory-count oracle would report success at exactly this point.
     const snapshot = await inspectSpool(env)
     assert.equal(snapshot.entries.length, 1, 'the entry directory is already visible')
-    assert.equal(snapshot.entries[0].complete, false, 'a visible directory is not a completed capture')
+    assert.equal(snapshot.entries[0].complete, true, 'every payload file is already durable')
     assert.equal(snapshot.entries[0].receipt?.state, 'pending', 'the receipt is still mid-publish')
     assert.equal(snapshot.lease, true, 'the producer still owns the publish lease')
+    assert.equal(observer.records[0]?.settled, false, 'the real publish promise is still outstanding')
 
     gated.release()
-    const [entry] = await waitForCompleted(env, 1)
+    const [entry] = await waitForSettledCaptures(env, 1)
     const { receipt } = await verifyCommittedCapture(env, entry)
     assert.equal(receipt.state, 'verified', 'the receiver accepted the committed capture')
   }, { captures: 1, server: GatedDiagnosticsServer })
   assert.ok(server.requestCount >= 4, 'the real session/head/put/finalize path ran')
+})
+
+test('a producer held before its first visible write is tracked and settled before teardown', async () => {
+  let server
+  let record
+  let error
+  try {
+    await withDiagnostics(async (_fixture, env, gated) => {
+      server = gated
+      const gate = observer.holdNext()
+      const { tui, agent } = createTui()
+      tui.handleError({ agent, error: new Error('held before first write'), turn: 21 })
+      record = gate.record
+      // The observer runs synchronously before the real implementation's first
+      // await: the producer is already tracked while the spool is still empty.
+      assert.equal(observer.records.length, 1, 'the publish call is observed before its first await')
+      assert.equal(record?.settled, false, 'the real publish promise is still outstanding')
+      assert.deepEqual(await spoolIds(env), [], 'no visible write while the gate is held')
+      throw new Error('F1O sentinel: held before first write')
+    }, { captures: 1, server: GatedDiagnosticsServer })
+  } catch (caught) {
+    error = caught
+  }
+  assert.match(error?.message ?? '', /F1O sentinel/)
+  assert.equal(error?.drainError, undefined, 'teardown waited for the actual publish promise')
+  assert.equal(error?.cleanupError, undefined, 'fixture cleanup did not race the producer')
+  assert.equal(error?.serverStopError, undefined, 'receiver shut down cleanly')
+  assert.equal(record?.value?.state, 'verified', 'the producer ran against a live fixture')
+  assert.equal(server.bundles.size, 1, 'the real producer committed its upload before cleanup')
+})
+
+test('expected zero is exact even when the only producer was invisible at first', async () => {
+  let error
+  try {
+    await withDiagnostics(async (_fixture, _env) => {
+      observer.holdNext()
+      const { tui, agent } = createTui()
+      tui.handleError({ agent, error: new Error('unexpected producer'), turn: 22 })
+      assert.equal(observer.records.length, 1, 'the producer is tracked before it writes')
+      throw new Error('F1O sentinel: unexpected producer')
+    }, { captures: 0 })
+  } catch (caught) {
+    error = caught
+  }
+  assert.match(error?.message ?? '', /F1O sentinel/)
+  assert.match(error?.drainError?.message ?? '', /expected 0 capture\(s\), got 1/u)
+  assert.equal(error?.cleanupError, undefined, 'cleanup is safe after the producer settled')
+  assert.equal(observer.records[0]?.settled, true, 'the unexpected producer still settled before cleanup')
+})
+
+test('an empty spool with an active lease is not a successful drain', async () => {
+  observer.reset()
+  const fixture = await createDiagnosticsFixture()
+  try {
+    const env = envFor(fixture)
+    await mkdir(env.DSH_DIAGNOSTICS_SPOOL_DIR, { recursive: true })
+    await writeFile(join(env.DSH_DIAGNOSTICS_SPOOL_DIR, '.lease.json'), `${JSON.stringify({
+      owner: 'foreign-writer',
+      expiresAt: Date.now() + 60_000,
+    })}\n`)
+    await assert.rejects(drainDiagnostics(env, 0, 50), /lease=true/u)
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+test('an unsettled publish promise fails closed instead of passing an empty spool', async () => {
+  observer.reset()
+  observer.records.push({
+    context: { kind: 'turn-error' },
+    startedAt: Date.now(),
+    settled: false,
+    promise: new Promise(() => {}),
+  })
+  try {
+    await assert.rejects(waitForPublishSettlement(30), error => {
+      assert.equal(error.code, 'F1O_PUBLISH_SETTLEMENT_TIMEOUT')
+      assert.match(error.message, /1\/1 unsettled/u)
+      return true
+    })
+  } finally {
+    observer.reset()
+  }
+})
+
+test('a second failure behind the upload lease settles as a durable pending capture', async () => {
+  let server
+  await withDiagnostics(async (_fixture, env, gated) => {
+    server = gated
+    const { tui, agent } = createTui()
+    tui.handleError({ agent, error: new Error('first held inside upload'), turn: 31 })
+    await withTimeout(gated.received.promise, 10_000, 'the first gated receiver request')
+    const first = await inspectSpool(env)
+    assert.equal(first.entries[0].receipt?.state, 'pending')
+    assert.equal(first.lease, true)
+
+    // Give the second occurrence its own rate-limit slot so it reaches the real
+    // lease path while the first upload is still held.
+    resetDiagnosticsStateForTests({ instanceId: 'f1o-overlap-second' })
+    tui.handleError({ agent, error: new Error('second while the first uploads'), turn: 32 })
+    const secondRecord = observer.records[1]
+    await withTimeout(secondRecord.promise, 5_000, 'the queued second publish')
+    assert.equal(secondRecord.value?.state, 'queued', 'an active lease queues the second producer instead of waiting')
+    const second = await inspectSpool(env)
+    assert.equal(second.entries.length, 2, 'the queued capture is already durable')
+    const pendingEntry = second.entries.find(entry => entry.receipt.state === 'pending')
+    assert.ok(pendingEntry !== undefined, 'the second receipt stays pending for the next start')
+
+    gated.release()
+    const entries = await waitForSettledCaptures(env, 2)
+    const states = entries.map(entry => entry.receipt.state).sort()
+    assert.deepEqual(states, ['pending', 'verified'], 'one upload completed, one settled queued')
+    assert.equal(new Set(entries.map(entry => entry.receipt.failureId)).size, 2, 'independent occurrences keep distinct identities')
+  }, { captures: 2, server: GatedDiagnosticsServer })
+  assert.equal(server.bundles.size, 1, 'the held upload was the only one the receiver saw')
+})
+
+test('the oracle requires the exact expected count after every producer settles', async () => {
+  await withDiagnostics(async (_fixture, env) => {
+    const gate = observer.holdNext()
+    const { tui, agent } = createTui()
+    tui.handleError({ agent, error: new Error('held first'), turn: 41 })
+    tui.handleError({ agent, error: new Error('visible second'), turn: 42 })
+    assert.equal(observer.records.length, 2, 'both producers are tracked before either is awaited')
+    gate.release()
+    await assert.rejects(
+      waitForSettledCaptures(env, 1),
+      /expected 1 capture\(s\), got 2/u,
+      'a >= oracle would have accepted the first completed capture',
+    )
+    const entries = await waitForSettledCaptures(env, 2)
+    assert.equal(new Set(entries.map(entry => entry.receipt.failureId)).size, 2)
+  }, { captures: 2 })
 })
 
 test('teardown drains an in-flight producer before env restore and cleanup, even when the body fails', async () => {
@@ -492,13 +765,10 @@ test('teardown drains an in-flight producer before env restore and cleanup, even
     await withDiagnostics(async (_fixture, _env, gated) => {
       server = gated
       const { tui, agent } = createTui()
-      try {
-        tui.handleError({ agent, error: new Error('teardown race failure'), turn: 12 })
-        await withTimeout(gated.received.promise, 10_000, 'the gated receiver request')
-      } finally {
-        // Let the producer finish, then fail the body before any wait.
-        gated.release()
-      }
+      tui.handleError({ agent, error: new Error('teardown race failure'), turn: 12 })
+      await withTimeout(gated.received.promise, 10_000, 'the gated receiver request')
+      // Leave both the publisher and the receiver gated: teardown owns releasing
+      // test barriers before it waits on the real producer.
       throw new Error('F1N sentinel: body failed while the producer was in flight')
     }, { captures: 1, server: GatedDiagnosticsServer })
   } catch (caught) {
