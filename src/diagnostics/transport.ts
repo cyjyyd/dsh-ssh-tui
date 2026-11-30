@@ -29,6 +29,7 @@ import {
   type SignedRequest,
 } from './protocol.js'
 import { verifyManifestSignature, validateManifest } from './bundle.js'
+import { manifestVerificationPublicKey } from './config.js'
 import {
   DiagnosticsError,
   type DiagnosticsConfig,
@@ -136,6 +137,8 @@ export class DiagnosticsTransport {
   private readonly sleep: (ms: number) => Promise<void>
   private readonly signingKey: KeyObject
   private readonly signingPublicKey: KeyObject
+  /** Content identity: verifies the sender's manifest/envelope, never requests. */
+  private readonly manifestKey: KeyObject
   private readonly serverPublicKey: KeyObject
   private readonly clientSpki: string
 
@@ -152,6 +155,10 @@ export class DiagnosticsTransport {
     if (config.clientEd25519KeyPem === undefined) throw new DiagnosticsError('CONFIG_INVALID')
     this.signingKey = parsePrivateKey(config.clientEd25519KeyPem, 'ed25519')
     this.signingPublicKey = createPublicKey(this.signingKey)
+    // A reader may hold only its own request key plus the sender's pinned
+    // public key. Fetching must verify with the pinned sender key, not with a
+    // key derived from the request private key.
+    this.manifestKey = manifestVerificationPublicKey(config)
     this.serverPublicKey = parsePublicKey(config.serverEd25519PublicKey, 'ed25519')
     let certificate: X509Certificate
     try {
@@ -163,7 +170,7 @@ export class DiagnosticsTransport {
   }
 
   manifestPublicKey(): KeyObject {
-    return this.signingPublicKey
+    return this.manifestKey
   }
 
   private endpointPath(bundleId: string): string {
@@ -467,6 +474,8 @@ export class DiagnosticsTransport {
           throw new DiagnosticsError('INTEGRITY_FAILED')
         }
         const manifest = validateManifest(completed.manifest)
+        // This is the echo of the locally prepared bundle, signed by the local
+        // request/content key; the upload echo is not a reader verification.
         verifyManifestSignature(manifest, this.signingPublicKey)
         if (canonicalJson(manifest) !== canonicalJson(prepared.manifest)) {
           throw new DiagnosticsError('INTEGRITY_FAILED')
@@ -512,7 +521,7 @@ export class DiagnosticsTransport {
       accept: 'application/json',
     }), undefined)
     const manifest = validateManifest(parseJsonBody(response.body))
-    verifyManifestSignature(manifest, this.signingPublicKey)
+    verifyManifestSignature(manifest, this.manifestKey)
     if (manifest.bundleId !== bundleId) throw new DiagnosticsError('INTEGRITY_FAILED')
     return manifest
   }

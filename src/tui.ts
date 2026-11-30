@@ -109,7 +109,7 @@ import type {} from '@deepseek-ai/dsh-session-persistence'
 import { formatFooterCwd } from './session-list.js'
 import { pruneBlankSessions } from './session-list.js'
 import { collectDiag, formatDiag } from './diag.js'
-import { publishDiagnosticFailure } from './diagnostics/index.js'
+import { createDiagnosticIncident, publishDiagnosticFailure } from './diagnostics/index.js'
 import { ApprovalVerdictCache, cacheableShape, verdictKey, type VerdictKeyInput } from './approval-cache.js'
 import { collectDoctor, doctorChecks, formatDoctorReport, rowsToRepair, type DoctorFacts, type DoctorRouting } from './doctor.js'
 import { colorDepth, downgradeSgr, type ColorDepth } from './color-depth.js'
@@ -2516,6 +2516,8 @@ export class SshTui {
   private turnSawReasoning = false
   private completionSignaled = false
   private replaying = false
+  /** Local per-occurrence id shared by the paired turn/end + agent/error events. */
+  private diagnosticIncident: { id: string; at: number; turn?: number } | undefined
   /** Display-line budget for the first paint after resume; 0 = full transcript. */
   private paintTailBudget = 0
   private completedAt = 0
@@ -9005,6 +9007,9 @@ export class SshTui {
         if (this.hostApprovalPolicy === 'never') this.warnApprovalMismatch()
         break
       case 'turn/start':
+        // A new turn is a new failure occurrence: paired notifications from the
+        // previous turn must never collapse into this one.
+        this.diagnosticIncident = undefined
         // A new turn is new thinking: the live reasoning block starts collapsed
         // again, and with its clock reset. The reader's expansion choice belongs to
         // the turn that was on screen when they made it, so it goes with the block:
@@ -9072,6 +9077,7 @@ export class SshTui {
             phase: 'turn',
             exitCode: null,
             problemClasses: ['UNKNOWN'],
+            incidentId: this.diagnosticIncidentId(event.data.turn),
           }).catch(() => {})
         }
         if (reason.kind === 'completed' && !this.replaying && !this.turnSawOutput) {
@@ -9155,6 +9161,24 @@ export class SshTui {
     this.markDirty()
   }
 
+  /**
+   * One safe local incident id per failure occurrence. `turn/end` carries the
+   * turn number; the paired `agent/error` reuses it inside a short window. The
+   * id contains only local time + randomness and is never sent remotely.
+   */
+  private diagnosticIncidentId(turn?: number): string {
+    const now = Date.now()
+    const current = this.diagnosticIncident
+    if (current !== undefined && now - current.at < 10_000 &&
+      (turn === undefined || current.turn === undefined || current.turn === turn)) {
+      if (turn !== undefined) current.turn = turn
+      return current.id
+    }
+    const id = createDiagnosticIncident(now)
+    this.diagnosticIncident = { id, at: now, ...(turn === undefined ? {} : { turn }) }
+    return id
+  }
+
   private readonly handleError = ({ agent, error }: { agent: Agent; error: unknown }): void => {
     if (agent !== this.agent) return
     this.lastActivity = Date.now()
@@ -9166,6 +9190,7 @@ export class SshTui {
       phase: 'turn',
       exitCode: null,
       problemClasses: ['UNKNOWN'],
+      incidentId: this.diagnosticIncidentId(),
     }).catch(() => {})
   }
 

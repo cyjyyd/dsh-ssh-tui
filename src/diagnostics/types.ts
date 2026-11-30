@@ -25,6 +25,8 @@ export const DEFAULT_MAX_ATTEMPTS = 5
 export const DEFAULT_MAX_SPOOL_ENTRIES = 64
 export const DEFAULT_MAX_SPOOL_BYTES = 256 * 1024 * 1024
 export const DEFAULT_SPOOL_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+export const DEFAULT_BLOCKED_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
+export const DEFAULT_VERIFIED_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 export const MIN_PORT = 1024
 
 export type BundleKind = 'turn-error' | 'boot-error' | 'probe-failure'

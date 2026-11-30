@@ -90,7 +90,11 @@ export class DiagnosticsMockServer {
     this.connectionCount = 0
     this.requestCount = 0
     this.clientSpki = options.clientSpki ?? ''
+    this.clientSpkis = options.clientSpkis ??
+      (options.clientSpki === undefined ? [] : [options.clientSpki])
     this.clientEd25519PublicKey = options.clientEd25519PublicKey
+    this.clientEd25519PublicKeys = options.clientEd25519PublicKeys ??
+      (options.clientEd25519PublicKey === undefined ? [] : [options.clientEd25519PublicKey])
     this.manifestPublicKey = options.manifestPublicKey ?? options.clientEd25519PublicKey
     this.serverEd25519PrivateKey = options.serverEd25519PrivateKey
     this.recipientPrivateKey = options.recipientPrivateKey
@@ -134,7 +138,7 @@ export class DiagnosticsMockServer {
       this.connectionCount += 1
       try {
         const spki = peerSpki(socket)
-        if (this.clientSpki !== '' && spki !== this.clientSpki) socket.destroy()
+        if (this.clientSpkis.length > 0 && !this.clientSpkis.includes(spki)) socket.destroy()
       } catch {
         socket.destroy()
       }
@@ -164,9 +168,10 @@ export class DiagnosticsMockServer {
       checkNonce(nonce)
       checkTimestamp(timestamp, this.now())
       if (!this.replay.remember(nonce)) throw new DiagnosticsError('AUTH_REPLAY_REFUSED')
-      const grant = this.sessions.get(token, operation, bundleId, this.clientSpki)
+      const socketSpki = peerSpki(req.socket)
+      const grant = this.sessions.get(token, operation, bundleId, socketSpki)
       const bodySha256 = body === undefined ? null : sha256Hex(body)
-      verifyRequest(this.clientEd25519PublicKey, {
+      this.verifyRequestWithAnyKey({
         method: req.method,
         path: req.url,
         bodySha256,
@@ -179,6 +184,33 @@ export class DiagnosticsMockServer {
     } catch (error) {
       throw authFailure(error)
     }
+  }
+
+  /** Request signing is per-client identity; content signing is pinned separately. */
+  verifyRequestWithAnyKey(signed, signature) {
+    let lastError
+    for (const key of this.clientEd25519PublicKeys) {
+      try {
+        verifyRequest(key, signed, signature)
+        return
+      } catch (error) {
+        lastError = error
+      }
+    }
+    throw lastError ?? new DiagnosticsError('AUTH_FAILED')
+  }
+
+  verifySessionRequestWithAnyKey(signed, signature) {
+    let lastError
+    for (const key of this.clientEd25519PublicKeys) {
+      try {
+        verifySessionRequest(key, signed, signature)
+        return
+      } catch (error) {
+        lastError = error
+      }
+    }
+    throw lastError ?? new DiagnosticsError('AUTH_FAILED')
   }
 
   bindIdempotency(key, input) {
@@ -250,9 +282,11 @@ export class DiagnosticsMockServer {
       checkNonce(parsed.clientNonce)
       if (!this.replay.remember(parsed.clientNonce)) throw new DiagnosticsError('AUTH_REPLAY_REFUSED')
       socketSpki = peerSpki(req.socket)
-      if (socketSpki !== this.clientSpki) throw new DiagnosticsError('AUTH_FAILED')
+      if (this.clientSpkis.length > 0 && !this.clientSpkis.includes(socketSpki)) {
+        throw new DiagnosticsError('AUTH_FAILED')
+      }
       if (parsed.clientSpkiSha256 !== socketSpki) throw new DiagnosticsError('AUTH_FAILED')
-      verifySessionRequest(this.clientEd25519PublicKey, {
+      this.verifySessionRequestWithAnyKey({
         operation: parsed.operation,
         bundleId: parsed.bundleId,
         clientNonce: parsed.clientNonce,

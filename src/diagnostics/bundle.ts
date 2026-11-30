@@ -365,12 +365,21 @@ export function signManifest(manifest: DiagnosticsManifest, signingKey: KeyObjec
 export function verifyManifestSignature(manifest: DiagnosticsManifest, publicKey: KeyObject): void {
   const signature = manifest.signature
   if (signature === undefined || signature.alg !== SIGNATURE_ALG) throw new DiagnosticsError('INTEGRITY_FAILED')
-  if (signature.keyId !== publicKeyId(publicKey)) throw new DiagnosticsError('PIN_MISMATCH')
   const unsigned = { ...manifest }
   delete unsigned.signature
-  if (!verifyEd25519(publicKey, canonicalJson(unsigned), signature.value)) {
+  // Cryptographic verification comes first. `keyId` is an unsigned label, so it
+  // must never be able to reject a manifest whose signature actually verifies
+  // under the pinned key. It is still checked afterwards: a mismatch then means
+  // the unsigned label was tampered with.
+  const verified = verifyEd25519(publicKey, canonicalJson(unsigned), signature.value)
+  const keyMatches = signature.keyId === publicKeyId(publicKey)
+  if (!verified) {
+    // An unverifiable signature under a key whose id is not even claimed is a
+    // pin/key mismatch, not proof that the content was tampered with.
+    if (!keyMatches) throw new DiagnosticsError('PIN_MISMATCH')
     throw new DiagnosticsError('INTEGRITY_FAILED')
   }
+  if (!keyMatches) throw new DiagnosticsError('INTEGRITY_FAILED')
 }
 
 const MANIFEST_KEYS = [
