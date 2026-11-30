@@ -107,7 +107,11 @@ export async function createDiagnosticsFixture() {
     serverEdPublicRaw: rawPublicBase64(serverEd),
     xPublicRaw: rawPublicBase64(x),
     async cleanup() {
-      await rm(dir, { recursive: true, force: true })
+      // Windows reports ENOTEMPTY/EBUSY when a just-finished producer still has
+      // a remove+rename window open; retry the whole tree briefly instead of
+      // turning a transient writer race into a test failure. Callers still
+      // drain real producer completion before calling this.
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     },
   }
 }
