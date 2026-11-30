@@ -8,7 +8,7 @@
  * destination.
  */
 import { constants } from 'node:fs'
-import { chmod, lstat, mkdir, open, readdir, readFile, rename, rm, unlink } from 'node:fs/promises'
+import { chmod, link, lstat, mkdir, open, readdir, readFile, rename, rm, unlink } from 'node:fs/promises'
 import { basename, dirname, join, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomBytes } from 'node:crypto'
@@ -182,39 +182,345 @@ function sameRemote(a: RemoteLocator, b: RemoteLocator): boolean {
     a.archiveBytes === b.archiveBytes
 }
 
-/** Cross-process admission lock with bounded wait and stale-lock reclamation. */
-async function acquireLock(path: string): Promise<() => Promise<void>> {
-  const deadline = Date.now() + 2_000
-  let handle: Awaited<ReturnType<typeof open>> | undefined
-  while (Date.now() < deadline) {
-    try {
-      handle = await open(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, FILE_MODE)
-      break
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-        throw new DiagnosticsError('SPOOL_FAILED', { cause: error })
-      }
-      const info = await lstat(path).catch(() => undefined)
-      if (info !== undefined && Date.now() - info.mtimeMs > 30_000) {
-        await unlink(path).catch(() => {})
-        continue
-      }
-      await new Promise((resolve) => setTimeout(resolve, 10))
-    }
-  }
-  if (handle === undefined) throw new DiagnosticsError('SPOOL_FAILED')
+/**
+ * Cross-process admission lock.
+ *
+ * The canonical lock path is a hard link to a fully-written owner record. The
+ * record is only linked after it is durable, so a canonical lock is never
+ * observed half-written. An owner is never displaced because of its age: a
+ * live or unknown owner is waited on for the bounded 2 s window and then the
+ * caller fails closed with the original evidence intact. Reclamation is only
+ * attempted when the platform can positively prove that the recorded process
+ * is gone (same boot, /proc start time matches or is absent). Release is
+ * token-scoped and renames the canonical link before inspecting it, so a late
+ * or repeated release can never unlink a successor's lock.
+ *
+ * A short recovery guard serialises the (rare) reclamation path. If a process
+ * crashes while holding that guard, automatic recovery is intentionally
+ * refused; docs/diagnostics.md records the manual recovery boundary.
+ */
+const LOCK_OWNER_SCHEMA = 'dsh-ssh-tui/diagnostics-admission-owner/v1'
+const LOCK_OWNER_MAX_BYTES = 4 * 1024
+const LOCK_POLL_MS = 10
+const LOCK_RECLAIM_GUARD = '.recovery'
+
+interface LockOwnerRecord {
+  schema: typeof LOCK_OWNER_SCHEMA
+  token: string
+  pid: number
+  /** Linux /proc/<pid>/stat field 22; null where the platform has no proof. */
+  startTime: string | null
+  /** Linux boot id; null where the platform has no proof. */
+  bootId: string | null
+  createdAt: string
+}
+
+type LockLiveness = 'live' | 'abandoned' | 'unknown'
+
+interface AdmissionLock {
+  assertOwned(): Promise<void>
+  release(): Promise<void>
+}
+
+function lockOwnerPath(path: string, token: string): string {
+  return `${path}.owner-${token}.json`
+}
+
+function isLockOwnerRecord(value: unknown): value is LockOwnerRecord {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  return record.schema === LOCK_OWNER_SCHEMA &&
+    typeof record.token === 'string' &&
+    /^[0-9a-f]{32}$/.test(record.token) &&
+    Number.isSafeInteger(record.pid) &&
+    (record.pid as number) > 0 &&
+    (record.startTime === null ||
+      (typeof record.startTime === 'string' && record.startTime.length > 0)) &&
+    (record.bootId === null ||
+      (typeof record.bootId === 'string' && record.bootId.length > 0)) &&
+    typeof record.createdAt === 'string' &&
+    Number.isFinite(Date.parse(record.createdAt))
+}
+
+function parseProcStat(raw: string): { state: string; startTime: string } | undefined {
+  const close = raw.lastIndexOf(')')
+  if (close < 0) return undefined
+  const fields = raw.slice(close + 1).trim().split(/\s+/)
+  // /proc/<pid>/stat field 3 is state and field 22 is starttime. After the
+  // command field is removed, state is index 0 and starttime is index 19.
+  if (fields.length <= 19 || fields[0] === undefined) return undefined
+  return { state: fields[0], startTime: fields[19] ?? '' }
+}
+
+let cachedBootId: Promise<string | null> | undefined
+
+function currentBootId(): Promise<string | null> {
+  // The boot id cannot change while this process is alive; one read is enough.
+  cachedBootId ??= readFile('/proc/sys/kernel/random/boot_id', 'utf8').then(
+    value => value.trim() || null,
+    () => null,
+  )
+  return cachedBootId
+}
+
+async function readBootId(): Promise<string | null> {
+  return await currentBootId()
+}
+
+async function processIdentity(): Promise<{ startTime: string | null; bootId: string | null }> {
+  if (process.platform !== 'linux') return { startTime: null, bootId: null }
+  const bootId = await readBootId()
   try {
-    await handle.writeFile(String(process.pid))
+    const parsed = parseProcStat(await readFile(`/proc/${process.pid}/stat`, 'utf8'))
+    return { startTime: parsed?.startTime || null, bootId }
+  } catch {
+    return { startTime: null, bootId }
+  }
+}
+
+/**
+ * Prove liveness with a same-boot PID + process-start-time match. A different
+ * boot or a different start time is a positive proof of abandonment (PID
+ * reuse); anything unreadable/unsupported is unknown and must not be reused.
+ */
+async function lockOwnerLiveness(owner: LockOwnerRecord): Promise<LockLiveness> {
+  if (process.platform !== 'linux') return 'unknown'
+  if (owner.startTime === null || owner.bootId === null) return 'unknown'
+  const bootId = await readBootId()
+  if (bootId === null) return 'unknown'
+  if (bootId !== owner.bootId) return 'abandoned'
+  let raw: string
+  try {
+    raw = await readFile(`/proc/${owner.pid}/stat`, 'utf8')
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'abandoned' : 'unknown'
+  }
+  const parsed = parseProcStat(raw)
+  if (parsed === undefined || parsed.startTime.length === 0) return 'unknown'
+  if (parsed.state === 'Z' || parsed.state === 'X' || parsed.state === 'x') return 'abandoned'
+  return parsed.startTime === owner.startTime ? 'live' : 'abandoned'
+}
+
+async function readLockOwner(path: string): Promise<LockOwnerRecord | undefined> {
+  const info = await lstat(path).catch(() => undefined)
+  if (info === undefined || !info.isFile() || info.isSymbolicLink()) return undefined
+  if (info.size <= 0 || info.size > LOCK_OWNER_MAX_BYTES) return undefined
+  try {
+    const parsed: unknown = JSON.parse(await readFile(path, 'utf8'))
+    return isLockOwnerRecord(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+type LockInspection =
+  | { kind: 'absent' }
+  | { kind: 'unknown' }
+  | { kind: 'live'; owner: LockOwnerRecord }
+  | { kind: 'abandoned'; owner: LockOwnerRecord }
+
+async function inspectAdmissionLock(path: string): Promise<LockInspection> {
+  let info
+  try {
+    info = await lstat(path)
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? { kind: 'absent' } : { kind: 'unknown' }
+  }
+  if (!info.isFile() || info.isSymbolicLink()) return { kind: 'unknown' }
+  const owner = await readLockOwner(path)
+  if (owner === undefined) return { kind: 'unknown' }
+  const liveness = await lockOwnerLiveness(owner)
+  if (liveness === 'abandoned') return { kind: 'abandoned', owner }
+  if (liveness === 'live') return { kind: 'live', owner }
+  return { kind: 'unknown' }
+}
+
+async function createLockOwner(path: string, token: string): Promise<void> {
+  const identity = await processIdentity()
+  const owner: LockOwnerRecord = {
+    schema: LOCK_OWNER_SCHEMA,
+    token,
+    pid: process.pid,
+    startTime: identity.startTime,
+    bootId: identity.bootId,
+    createdAt: new Date().toISOString(),
+  }
+  let handle: Awaited<ReturnType<typeof open>> | undefined
+  let created = false
+  try {
+    handle = await open(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, FILE_MODE)
+    created = true
+    await handle.writeFile(`${canonicalJson(owner)}\n`)
     await handle.sync()
   } catch (error) {
-    await handle.close().catch(() => {})
-    await unlink(path).catch(() => {})
-    throw new DiagnosticsError('SPOOL_FAILED', { cause: error })
-  }
-  return async () => {
     await handle?.close().catch(() => {})
-    await unlink(path).catch(() => {})
+    handle = undefined
+    if (created) await unlink(path).catch(() => {})
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw error
+    throw error instanceof DiagnosticsError ? error : new DiagnosticsError('SPOOL_FAILED', { cause: error })
+  } finally {
+    await handle?.close().catch(() => {})
   }
+}
+
+async function releaseAdmissionLock(path: string, token: string, ownerPath: string): Promise<void> {
+  const current = await readLockOwner(path)
+  if (current === undefined || current.token !== token) {
+    await rm(ownerPath, { force: true }).catch(() => {})
+    return
+  }
+  const trash = `${path}.trash-${randomBytes(8).toString('hex')}`
+  try {
+    await rename(path, trash)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      await rm(ownerPath, { force: true }).catch(() => {})
+    }
+    return
+  }
+  const moved = await readLockOwner(trash)
+  const [captured, own] = await Promise.all([
+    lstat(trash).catch(() => undefined),
+    lstat(ownerPath).catch(() => undefined),
+  ])
+  const sameOwnerInode = captured !== undefined && own !== undefined &&
+    captured.ino !== 0 && own.ino !== 0 &&
+    captured.ino === own.ino && captured.dev === own.dev
+  if (moved === undefined || moved.token !== token) {
+    if (sameOwnerInode) {
+      // The captured inode is our owner file even if its content could not be
+      // re-read; unlinking it cannot touch a successor.
+      await unlink(trash).catch(() => {})
+      await rm(ownerPath, { force: true }).catch(() => {})
+      return
+    }
+    // The path changed after the ownership read. Restore the successor's lock;
+    // never unlink a lock this handle does not own. If a third owner already
+    // linked itself, leave the captured link as an orphan rather than
+    // clobbering that owner.
+    const restored = await link(trash, path).then(() => true, () => false)
+    if (restored) await unlink(trash).catch(() => {})
+    return
+  }
+  await unlink(trash).catch(() => {})
+  await rm(ownerPath, { force: true }).catch(() => {})
+}
+
+async function reclaimAdmissionLock(
+  path: string,
+  observed: LockOwnerRecord,
+  deadline: number,
+): Promise<void> {
+  const guardPath = `${path}${LOCK_RECLAIM_GUARD}`
+  const guard = await acquireAdmissionLockUntil(guardPath, deadline, false).catch(() => undefined)
+  if (guard === undefined) throw new DiagnosticsError('SPOOL_FAILED')
+  try {
+    const current = await inspectAdmissionLock(path)
+    if (current.kind !== 'abandoned' || current.owner.token !== observed.token) return
+    const trash = `${path}.trash-${randomBytes(8).toString('hex')}`
+    try {
+      await rename(path, trash)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      throw new DiagnosticsError('SPOOL_FAILED', { cause: error })
+    }
+    const moved = await readLockOwner(trash)
+    const expectedOwnerPath = lockOwnerPath(path, observed.token)
+    const [captured, expected] = await Promise.all([
+      lstat(trash).catch(() => undefined),
+      lstat(expectedOwnerPath).catch(() => undefined),
+    ])
+    const sameOwnerInode = captured !== undefined && expected !== undefined &&
+      captured.ino !== 0 && expected.ino !== 0 &&
+      captured.ino === expected.ino && captured.dev === expected.dev
+    if (moved === undefined || moved.token !== observed.token) {
+      if (sameOwnerInode) {
+        await unlink(trash).catch(() => {})
+        await rm(expectedOwnerPath, { force: true }).catch(() => {})
+        return
+      }
+      const restored = await link(trash, path).then(() => true, () => false)
+      if (restored) await unlink(trash).catch(() => {})
+      return
+    }
+    await unlink(trash).catch(() => {})
+    await rm(expectedOwnerPath, { force: true }).catch(() => {})
+  } finally {
+    await guard.release()
+  }
+}
+
+async function acquireAdmissionLockUntil(
+  path: string,
+  deadline: number,
+  allowReclaim: boolean,
+): Promise<AdmissionLock> {
+  const owners: string[] = []
+  let token = ''
+  let ownerPath = ''
+  let created = false
+  for (let attempt = 0; attempt < 4 && !created; attempt++) {
+    token = randomBytes(16).toString('hex')
+    ownerPath = lockOwnerPath(path, token)
+    try {
+      await createLockOwner(ownerPath, token)
+      created = true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    }
+  }
+  if (!created) throw new DiagnosticsError('SPOOL_FAILED')
+  owners.push(ownerPath)
+  let acquired = false
+  try {
+    while (Date.now() < deadline) {
+      try {
+        await link(ownerPath, path)
+        acquired = true
+        break
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+          throw new DiagnosticsError('SPOOL_FAILED', { cause: error })
+        }
+        const state = await inspectAdmissionLock(path)
+        if (allowReclaim && state.kind === 'abandoned') {
+          await reclaimAdmissionLock(path, state.owner, deadline)
+          continue
+        }
+        if (state.kind === 'absent') continue
+        await new Promise((resolve) =>
+          setTimeout(resolve, Math.min(LOCK_POLL_MS, Math.max(1, deadline - Date.now()))))
+      }
+    }
+    if (!acquired) throw new DiagnosticsError('SPOOL_FAILED')
+  } catch (error) {
+    for (const owner of owners) await rm(owner, { force: true }).catch(() => {})
+    throw error instanceof DiagnosticsError ? error : new DiagnosticsError('SPOOL_FAILED', { cause: error })
+  }
+  let released = false
+  return {
+    async assertOwned(): Promise<void> {
+      const current = await readLockOwner(path)
+      if (current === undefined || current.token !== token) throw new DiagnosticsError('SPOOL_FAILED')
+      const [linked, own] = await Promise.all([
+        lstat(path).catch(() => undefined),
+        lstat(ownerPath).catch(() => undefined),
+      ])
+      if (linked === undefined || own === undefined) throw new DiagnosticsError('SPOOL_FAILED')
+      if (linked.ino !== 0 && own.ino !== 0 && (linked.ino !== own.ino || linked.dev !== own.dev)) {
+        throw new DiagnosticsError('SPOOL_FAILED')
+      }
+    },
+    async release(): Promise<void> {
+      if (released) return
+      released = true
+      await releaseAdmissionLock(path, token, ownerPath)
+    },
+  }
+}
+
+async function acquireAdmissionLock(path: string): Promise<AdmissionLock> {
+  return await acquireAdmissionLockUntil(path, Date.now() + 2_000, true)
 }
 
 function isReceipt(value: unknown): value is DiagnosticReceipt {
@@ -289,11 +595,12 @@ export class SpoolStore {
 
   private async withAdmission<T>(fn: () => Promise<T>): Promise<T> {
     await this.init()
-    const release = await acquireLock(this.admissionPath)
+    const lock = await acquireAdmissionLock(this.admissionPath)
     try {
+      await lock.assertOwned()
       return await fn()
     } finally {
-      await release()
+      await lock.release()
     }
   }
 
@@ -497,8 +804,9 @@ export class SpoolStore {
     // through the durable tombstone commit and the original unlink. A competing
     // writer therefore cannot evict the checked copy in the handoff window.
     await ensureDir(config.verifiedDir)
-    const release = await acquireLock(join(config.verifiedDir, '.admission.lock'))
+    const lock = await acquireAdmissionLock(join(config.verifiedDir, '.admission.lock'))
     try {
+      await lock.assertOwned()
       const copy = await this.verifyRetiredCopyLocked(entry, config)
       const record: RetiredRecord = {
         schema: RETIRED_SCHEMA,
@@ -551,6 +859,9 @@ export class SpoolStore {
         const body = Buffer.from(`${canonicalJson(record)}\n`)
         await ensureDir(this.retiredDir)
         await this.makeRetiredRoom(body.length)
+        // The destructive handoff is still ours after room-making and before
+        // the tombstone becomes durable. A replaced/stolen link fails closed.
+        await lock.assertOwned()
         if (!(await this.verifiedCopyPresent(entry, config))) {
           throw new DiagnosticsError('INTEGRITY_FAILED')
         }
@@ -563,10 +874,13 @@ export class SpoolStore {
       if (!(await this.verifiedCopyPresent(entry, config))) {
         throw new DiagnosticsError('INTEGRITY_FAILED')
       }
+      // Re-check exclusive ownership immediately before the only unlink in the
+      // handoff; uncertainty keeps the original and a durable tombstone.
+      await lock.assertOwned()
       await rm(entry.dir, { recursive: true, force: true })
       return true
     } finally {
-      await release()
+      await lock.release()
     }
   }
 
@@ -968,11 +1282,12 @@ export async function writeVerifiedCopy(
 ): Promise<string> {
   if (!BUNDLE_ID.test(bundleId)) throw new DiagnosticsError('SPOOL_FAILED')
   await ensureDir(verifiedDir)
-  const release = await acquireLock(join(verifiedDir, '.admission.lock'))
+  const lock = await acquireAdmissionLock(join(verifiedDir, '.admission.lock'))
   try {
+    await lock.assertOwned()
     return await writeVerifiedCopyLocked(verifiedDir, bundleId, files, limits)
   } finally {
-    await release()
+    await lock.release()
   }
 }
 
