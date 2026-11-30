@@ -654,9 +654,20 @@ async function writeVerifiedCopyLocked(
 
   const replacement = names.includes(bundleId)
   const existingBytes = replacement ? await treeBytes(dir) : 0
-  // Only the delta may be charged on a same-id update; files that stay behind
-  // (for example an already materialized archive) remain counted.
-  const delta = incoming - existingBytes
+  // Only the delta may be charged on a same-id update. Files that will not be
+  // overwritten (for example a retained archive when an envelope-only fetch
+  // refreshes the same id) stay counted, so subtract only the sizes of the
+  // exact targets this write replaces.
+  let replacedBytes = 0
+  if (replacement) {
+    const targets = ['manifest.json', 'envelope.bin', 'receipt.json']
+    if (files.archive !== undefined) targets.push('bundle.tar.gz')
+    for (const target of targets) {
+      const info = await lstat(join(dir, target)).catch(() => undefined)
+      if (info !== undefined && info.isFile() && !info.isSymbolicLink()) replacedBytes += info.size
+    }
+  }
+  const delta = incoming - replacedBytes
   const candidates: Array<{ name: string; bytes: number; mtimeMs: number }> = []
   let totalBytes = 0
   for (const name of names) {

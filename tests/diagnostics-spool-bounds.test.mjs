@@ -290,3 +290,33 @@ test('blocked spool entries transition through an explicit retention lifecycle',
     await fixture.cleanup()
   }
 })
+
+test('an envelope-only refresh counts a retained archive under a lowered cap', async () => {
+  const fixture = await createDiagnosticsFixture()
+  try {
+    const verifiedDir = join(fixture.dir, 'verified')
+    const bundleId = '20261128-120002-000-0123456789abcdef'
+    const manifest = '{"schema":"test"}'
+    await writeVerifiedCopy(verifiedDir, bundleId, {
+      archive: Buffer.alloc(500_000, 1),
+      manifest,
+      envelope: Buffer.alloc(200_000, 2),
+      receipt: verifiedReceipt(bundleId),
+    }, { maxEntries: 4, maxBytes: 1_000_000 })
+    // A later envelope-only refresh keeps the 500 KB archive on disk. Even
+    // though the incoming bytes are small and each file is replaced, the
+    // retained archive must keep the final total over the lowered cap.
+    await assert.rejects(
+      writeVerifiedCopy(verifiedDir, bundleId, {
+        manifest,
+        envelope: Buffer.alloc(200_000, 3),
+        receipt: verifiedReceipt(bundleId),
+      }, { maxEntries: 4, maxBytes: 600_000 }),
+      (error) => error.code === 'SPOOL_FAILED',
+    )
+    assert.equal((await stat(join(verifiedDir, bundleId, 'bundle.tar.gz'))).size, 500_000)
+    assert.equal((await stat(join(verifiedDir, bundleId, 'envelope.bin'))).size, 200_000)
+  } finally {
+    await fixture.cleanup()
+  }
+})
