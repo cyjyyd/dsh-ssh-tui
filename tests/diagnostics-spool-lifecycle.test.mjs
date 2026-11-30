@@ -8,8 +8,10 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { access, link, mkdir, open, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import { prepareBundle } from '../lib/diagnostics/bundle.js'
 import { canonicalJson, sha256Hex } from '../lib/diagnostics/crypto.js'
@@ -742,6 +744,473 @@ test('retirement respects the bounded verified-lock timeout and preserves the or
     assert.equal(await spool.retireVerified(bundle.bundleId, cfg), true)
     assert.equal(await spool.read(bundle.bundleId), undefined)
   } finally {
+    await fixture.cleanup()
+  }
+})
+
+// --- Cross-process admission-lock ownership / release regressions ----------
+
+const SPOOL_LIB = new URL('../lib/diagnostics/spool.js', import.meta.url).href
+const LOCK_OLD = () => new Date(Date.now() - 31_000)
+const lockBundleId = n =>
+  `20261130-000000-${String(n).padStart(3, '0')}-${String(n).padStart(2, '0').repeat(8)}`
+
+async function pathExists(path) {
+  return await access(path).then(() => true, () => false)
+}
+
+async function waitForFile(path, timeout = 8_000) {
+  const deadline = Date.now() + timeout
+  for (;;) {
+    if (await pathExists(path)) return
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${path}`)
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+}
+
+async function waitForExit(child, timeout = 10_000) {
+  if (child.exitCode !== null) return { code: child.exitCode, signal: child.signalCode }
+  let timer
+  return await Promise.race([
+    new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal }))),
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`timed out waiting for child ${child.pid}`)), timeout)
+    }),
+  ]).finally(() => clearTimeout(timer))
+}
+
+function childProcess(script, args) {
+  const child = spawn(process.execPath, [script, ...args], {
+    cwd: process.cwd(),
+    env: process.env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let stderr = ''
+  child.stderr.on('data', chunk => { stderr += chunk })
+  return { child, stderr: () => stderr }
+}
+
+async function spawnEnqueueHolder(fixture, cfg, { name, bundleId, mode = 'hold', maxEntries = 8 }) {
+  const script = join(fixture.dir, `lock-holder-${name}.mjs`)
+  await writeFile(script, `
+import { access, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { SpoolStore } from ${JSON.stringify(SPOOL_LIB)}
+
+const [spoolDir, verifiedDir, ready, go, bundleId, mode, maxEntries, name] = process.argv.slice(2)
+const cfg = {
+  enabled: true, maxAttempts: 5, maxSpoolEntries: Number(maxEntries),
+  maxSpoolBytes: 8 * 1024 * 1024, sourceSha: null,
+  destinationFingerprint: 'a'.repeat(64), spoolDir, verifiedDir,
+  port: 18443, endpointId: 'endpoint-test',
+}
+const spool = new SpoolStore(spoolDir, { now: Date.now })
+spool.findByFailureId = async () => {
+  await writeFile(ready, String(process.pid))
+  if (mode === 'crash') process.exit(0)
+  for (;;) {
+    try { await access(go); break } catch { await new Promise(resolve => setTimeout(resolve, 10)) }
+  }
+  return undefined
+}
+const bundle = {
+  bundleId,
+  archive: Buffer.from('archive-' + bundleId),
+  manifestBytes: Buffer.from('{"lock-probe":true}'),
+  envelope: Buffer.from('envelope-' + bundleId),
+  manifest: { redaction: { policy: 'p', ruleset: 'r', withheld: [], blocked: [] } },
+}
+try {
+  await spool.enqueue(bundle, cfg, 1)
+  process.exit(0)
+} catch (error) {
+  await writeFile(join(spoolDir, '.lock-error-' + name), String(error && error.code || error))
+  process.exit(2)
+}
+`)
+  const ready = join(fixture.dir, `lock-ready-${name}`)
+  const go = join(fixture.dir, `lock-go-${name}`)
+  const proc = childProcess(script, [cfg.spoolDir, cfg.verifiedDir, ready, go, bundleId, mode, String(maxEntries), name])
+  return { ...proc, name, ready, go }
+}
+
+async function spawnRetireHolder(fixture, cfg, { name, bundleId, fakeNow }) {
+  const script = join(fixture.dir, `lock-retire-${name}.mjs`)
+  await writeFile(script, `
+import { access, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { SpoolStore } from ${JSON.stringify(SPOOL_LIB)}
+
+const [spoolDir, verifiedDir, ready, go, bundleId, fakeNow, name] = process.argv.slice(2)
+const cfg = {
+  enabled: true, maxAttempts: 5, maxSpoolEntries: 4,
+  maxSpoolBytes: 8 * 1024 * 1024, sourceSha: null,
+  destinationFingerprint: 'a'.repeat(64), spoolDir, verifiedDir,
+  port: 18443, endpointId: 'endpoint-test',
+}
+const spool = new SpoolStore(spoolDir, {
+  now: () => Number(fakeNow),
+  verifiedOriginalRetentionMs: 1000,
+  retiredMaxAgeMs: 60_000,
+  retiredMaxEntries: 8,
+  retiredMaxBytes: 64 * 1024,
+})
+const original = spool.makeRetiredRoom.bind(spool)
+spool.makeRetiredRoom = async (bytes) => {
+  await writeFile(ready, String(process.pid))
+  for (;;) {
+    try { await access(go); break } catch { await new Promise(resolve => setTimeout(resolve, 10)) }
+  }
+  return await original(bytes)
+}
+try {
+  const retired = await spool.retireVerified(bundleId, cfg)
+  process.exit(retired ? 0 : 3)
+} catch (error) {
+  await writeFile(join(spoolDir, '.lock-error-' + name), String(error && error.code || error))
+  process.exit(2)
+}
+`)
+  const ready = join(fixture.dir, `lock-ready-${name}`)
+  const go = join(fixture.dir, `lock-go-${name}`)
+  const proc = childProcess(script, [cfg.spoolDir, cfg.verifiedDir, ready, go, bundleId, String(fakeNow), name])
+  return { ...proc, name, ready, go }
+}
+
+async function stopChild(holder) {
+  if (holder === undefined) return
+  await writeFile(holder.go, '').catch(() => {})
+  if (holder.child.exitCode === null) holder.child.kill('SIGKILL')
+  await waitForExit(holder.child, 2_000).catch(() => {})
+}
+
+test('an aged live owner keeps the admission lock under concurrent cap pressure', async () => {
+  const fixture = await createDiagnosticsFixture()
+  const cfg = config({
+    spoolDir: join(fixture.dir, 'spool'),
+    verifiedDir: join(fixture.dir, 'verified'),
+    maxSpoolEntries: 1,
+  })
+  const { spool } = await makeSpool(cfg)
+  const holderBundle = lockBundleId(70)
+  const holder = await spawnEnqueueHolder(fixture, cfg, { name: 'aged', bundleId: holderBundle, maxEntries: 1 })
+  try {
+    await waitForFile(holder.ready)
+    const lockPath = join(cfg.spoolDir, '.admission.lock')
+    await utimes(lockPath, LOCK_OLD(), LOCK_OLD())
+    const contender = await makeBundle(fixture, 71)
+    await assert.rejects(
+      spool.enqueue(contender, cfg, 1),
+      error => error.code === 'SPOOL_FAILED',
+      'a live aged owner must not be displaced by mtime',
+    )
+    assert.equal(await pathExists(lockPath), true, 'the live owner still holds the lock')
+    assert.equal(holder.child.exitCode, null, 'the owner is still running while the contender fails')
+    await writeFile(holder.go, '')
+    const exit = await waitForExit(holder.child)
+    assert.equal(exit.code, 0, `the live owner completes after the contender times out: ${holder.stderr()}`)
+    assert.equal(await pathExists(lockPath), false, 'release removes only its own lock')
+    assert.equal((await spool.read(contender.bundleId)), undefined, 'the contender wrote no evidence')
+    assert.equal((await spool.read(holderBundle))?.receipt.state, 'pending', 'the owner wrote its evidence')
+  } finally {
+    await stopChild(holder)
+    await fixture.cleanup()
+  }
+})
+
+test('a suspended live owner keeps the admission lock', { skip: process.platform !== 'linux' }, async () => {
+  const fixture = await createDiagnosticsFixture()
+  const cfg = config({
+    spoolDir: join(fixture.dir, 'spool'),
+    verifiedDir: join(fixture.dir, 'verified'),
+    maxSpoolEntries: 1,
+  })
+  const { spool } = await makeSpool(cfg)
+  const holder = await spawnEnqueueHolder(fixture, cfg, { name: 'suspended', bundleId: lockBundleId(72), maxEntries: 1 })
+  let stopped = false
+  try {
+    await waitForFile(holder.ready)
+    process.kill(holder.child.pid, 'SIGSTOP')
+    stopped = true
+    await new Promise(resolve => setTimeout(resolve, 50))
+    const lockPath = join(cfg.spoolDir, '.admission.lock')
+    await utimes(lockPath, LOCK_OLD(), LOCK_OLD())
+    const contender = await makeBundle(fixture, 73)
+    await assert.rejects(
+      spool.enqueue(contender, cfg, 1),
+      error => error.code === 'SPOOL_FAILED',
+      'a suspended but live process still owns the lock',
+    )
+    assert.equal(await pathExists(lockPath), true)
+    process.kill(holder.child.pid, 'SIGCONT')
+    stopped = false
+    await writeFile(holder.go, '')
+    const exit = await waitForExit(holder.child)
+    assert.equal(exit.code, 0, `the resumed owner completes: ${holder.stderr()}`)
+    assert.equal(await pathExists(lockPath), false)
+  } finally {
+    if (stopped) {
+      try { process.kill(holder.child.pid, 'SIGCONT') } catch {}
+    }
+    await stopChild(holder)
+    await fixture.cleanup()
+  }
+})
+
+test('a late release after a stolen lock cannot delete the successor', async () => {
+  const fixture = await createDiagnosticsFixture()
+  const cfg = config({
+    spoolDir: join(fixture.dir, 'spool'),
+    verifiedDir: join(fixture.dir, 'verified'),
+    maxSpoolEntries: 8,
+  })
+  const first = await spawnEnqueueHolder(fixture, cfg, { name: 'first', bundleId: lockBundleId(74) })
+  let second
+  try {
+    await waitForFile(first.ready)
+    const lockPath = join(cfg.spoolDir, '.admission.lock')
+    // Simulate an unsafe external reclaim: A still runs, but its canonical
+    // link is removed and a successor acquires it.
+    await rm(lockPath, { force: true })
+    second = await spawnEnqueueHolder(fixture, cfg, { name: 'second', bundleId: lockBundleId(75) })
+    await waitForFile(second.ready)
+    assert.equal(await pathExists(lockPath), true)
+    await writeFile(first.go, '')
+    const firstExit = await waitForExit(first.child)
+    assert.equal(firstExit.code, 0, `the displaced owner still exits cleanly: ${first.stderr()}`)
+    assert.equal(await pathExists(lockPath), true, 'the displaced release must not unlink the successor')
+    assert.equal(second.child.exitCode, null, 'the successor is still running and owns the lock')
+    await writeFile(second.go, '')
+    const secondExit = await waitForExit(second.child)
+    assert.equal(secondExit.code, 0, `the successor completes: ${second.stderr()}`)
+    assert.equal(await pathExists(lockPath), false, 'the successor release removes its own lock')
+  } finally {
+    await stopChild(first)
+    await stopChild(second)
+    await fixture.cleanup()
+  }
+})
+
+test('concurrent reclaim contenders cannot both enter after a genuine exit', async () => {
+  const fixture = await createDiagnosticsFixture()
+  const cfg = config({
+    spoolDir: join(fixture.dir, 'spool'),
+    verifiedDir: join(fixture.dir, 'verified'),
+    maxSpoolEntries: 8,
+  })
+  const { spool } = await makeSpool(cfg)
+  const lockPath = join(cfg.spoolDir, '.admission.lock')
+  const crashed = await spawnEnqueueHolder(fixture, cfg, { name: 'crashed', bundleId: lockBundleId(76), mode: 'crash' })
+  const contenders = []
+  try {
+    await waitForFile(crashed.ready)
+    const crashedExit = await waitForExit(crashed.child)
+    assert.equal(crashedExit.code, 0)
+    assert.equal(await pathExists(lockPath), true, 'a crash leaves a durable owner record')
+    await utimes(lockPath, LOCK_OLD(), LOCK_OLD())
+    for (let index = 0; index < 4; index += 1) {
+      contenders.push(await spawnEnqueueHolder(fixture, cfg, {
+        name: `contender-${index}`,
+        bundleId: lockBundleId(80 + index),
+      }))
+    }
+    await new Promise(resolve => setTimeout(resolve, 2_600))
+    const ready = []
+    for (const contender of contenders) if (await pathExists(contender.ready)) ready.push(contender)
+    for (const contender of contenders) await writeFile(contender.go, '').catch(() => {})
+    const exits = await Promise.all(contenders.map(contender => waitForExit(contender.child)))
+    const successes = exits.filter(exit => exit.code === 0).length
+    if (process.platform === 'linux') {
+      assert.equal(ready.length, 1, 'exactly one contender reclaims the exited owner')
+      assert.equal(successes, 1, 'exactly one contender enters the critical section')
+      assert.equal(await pathExists(lockPath), false, 'the winner releases its own lock')
+    } else {
+      // No supported liveness proof: recovery is intentionally fail-closed and
+      // manual. All contenders must time out rather than steal a possibly-live
+      // owner, and an operator can recover after proving no process is using it.
+      assert.equal(ready.length, 0, 'unsupported liveness proof refuses automatic reclaim')
+      assert.equal(successes, 0, 'no contender enters while ownership cannot be proven')
+      assert.equal(await pathExists(lockPath), true)
+      await rm(lockPath, { force: true })
+      for (const name of await readdir(cfg.spoolDir)) {
+        if (name.startsWith('.admission.lock.owner-')) await rm(join(cfg.spoolDir, name), { force: true })
+      }
+      const bundle = await makeBundle(fixture, 90)
+      assert.equal((await spool.enqueue(bundle, cfg, 1)).state, 'pending', 'manual recovery restores admission')
+    }
+  } finally {
+    for (const contender of contenders) await stopChild(contender)
+    await stopChild(crashed)
+    await fixture.cleanup()
+  }
+})
+
+test('malformed or incomplete canonical locks fail closed and preserve evidence', async () => {
+  const fixture = await createDiagnosticsFixture()
+  const cfg = config({
+    spoolDir: join(fixture.dir, 'spool'),
+    verifiedDir: join(fixture.dir, 'verified'),
+    maxSpoolEntries: 2,
+  })
+  const { spool } = await makeSpool(cfg)
+  const lockPath = join(cfg.spoolDir, '.admission.lock')
+  const bundle = await makeBundle(fixture, 91)
+  try {
+    for (const body of ['', '{"schema":"dsh-ssh-tui/not-an-admission-owner"}']) {
+      await writeFile(lockPath, body)
+      await utimes(lockPath, LOCK_OLD(), LOCK_OLD())
+      await assert.rejects(
+        spool.enqueue(bundle, cfg, 1),
+        error => error.code === 'SPOOL_FAILED',
+        'an unreadable owner must never be reclaimed by age',
+      )
+      assert.equal(await pathExists(lockPath), true, 'the unknown owner record is preserved for inspection')
+      assert.equal(await spool.read(bundle.bundleId), undefined)
+    }
+    await rm(lockPath, { force: true })
+    // An acquisition that died after writing its owner record but before the
+    // canonical link is an orphan, not a lock: canonical absence still admits.
+    await writeFile(join(cfg.spoolDir, `.admission.lock.owner-${'aa'.repeat(16)}.json`), '{"partial":')
+    assert.equal((await spool.enqueue(bundle, cfg, 1)).state, 'pending')
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+test('PID reuse is treated as abandonment while a matching PID stays live', { skip: process.platform !== 'linux' }, async () => {
+  const fixture = await createDiagnosticsFixture()
+  const cfg = config({
+    spoolDir: join(fixture.dir, 'spool'),
+    verifiedDir: join(fixture.dir, 'verified'),
+    maxSpoolEntries: 2,
+  })
+  const { spool } = await makeSpool(cfg)
+  const lockPath = join(cfg.spoolDir, '.admission.lock')
+  const token = 'cd'.repeat(16)
+  const ownerPath = join(cfg.spoolDir, `.admission.lock.owner-${token}.json`)
+  const bootId = (await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim()
+  const owner = {
+    schema: 'dsh-ssh-tui/diagnostics-admission-owner/v1',
+    token,
+    pid: process.pid,
+    // Same PID, different start time: the original process is gone and the
+    // number was reused. A matching PID alone must not keep the lock.
+    startTime: '0',
+    bootId,
+    createdAt: new Date().toISOString(),
+  }
+  try {
+    await writeFile(ownerPath, `${JSON.stringify(owner)}\n`)
+    await link(ownerPath, lockPath)
+    const bundle = await makeBundle(fixture, 92)
+    const receipt = await spool.enqueue(bundle, cfg, 1)
+    assert.equal(receipt.state, 'pending')
+    assert.equal(await pathExists(lockPath), false, 'the reclaimed lock is released after admission')
+  } finally {
+    await rm(lockPath, { force: true })
+    await rm(ownerPath, { force: true })
+    await fixture.cleanup()
+  }
+})
+
+test('a replaced verified lock aborts the destructive handoff before tombstone/unlink', async () => {
+  const fixture = await createDiagnosticsFixture()
+  const cfg = config({
+    spoolDir: join(fixture.dir, 'spool'),
+    verifiedDir: join(fixture.dir, 'verified'),
+    maxSpoolEntries: 4,
+  })
+  const { spool, setNow } = await makeSpool(cfg)
+  const bundle = await makeBundle(fixture, 93)
+  await succeed(spool, bundle, cfg)
+  setNow(NOW + RETENTION + 1)
+  const lockPath = join(cfg.verifiedDir, '.admission.lock')
+  const token = 'ef'.repeat(16)
+  const ownerPath = join(cfg.verifiedDir, `.admission.lock.owner-${token}.json`)
+  const originalMakeRoom = spool.makeRetiredRoom.bind(spool)
+  spool.makeRetiredRoom = async bytes => {
+    await rm(lockPath, { force: true })
+    const owner = {
+      schema: 'dsh-ssh-tui/diagnostics-admission-owner/v1',
+      token,
+      pid: process.pid,
+      startTime: null,
+      bootId: null,
+      createdAt: new Date().toISOString(),
+    }
+    await writeFile(ownerPath, `${JSON.stringify(owner)}\n`)
+    await link(ownerPath, lockPath)
+    return await originalMakeRoom(bytes)
+  }
+  try {
+    await assert.rejects(
+      spool.retireVerified(bundle.bundleId, cfg),
+      error => error.code === 'SPOOL_FAILED',
+      'the handoff must not continue after losing the canonical lock',
+    )
+    assert.notEqual(await spool.read(bundle.bundleId), undefined, 'the original evidence is preserved')
+    assert.deepEqual(await retiredIds(cfg, spool), [], 'no tombstone is committed without ownership')
+    assert.equal(await pathExists(lockPath), true, 'the successor lock is left intact')
+    await rm(lockPath, { force: true })
+    await rm(ownerPath, { force: true })
+    spool.makeRetiredRoom = originalMakeRoom
+    assert.equal(await spool.retireVerified(bundle.bundleId, cfg), true, 'a clean retry completes retirement')
+  } finally {
+    await rm(lockPath, { force: true })
+    await rm(ownerPath, { force: true })
+    await fixture.cleanup()
+  }
+})
+
+test('an aged live verified-copy owner cannot be displaced during retirement', async () => {
+  const fixture = await createDiagnosticsFixture()
+  const cfg = config({
+    spoolDir: join(fixture.dir, 'spool'),
+    verifiedDir: join(fixture.dir, 'verified'),
+    maxSpoolEntries: 4,
+  })
+  const { spool, setNow } = await makeSpool(cfg)
+  const victim = await makeBundle(fixture, 94)
+  const rival = await makeBundle(fixture, 95)
+  await succeed(spool, victim, cfg)
+  await succeed(spool, rival, cfg)
+  setNow(NOW + RETENTION + 1)
+  const holder = await spawnRetireHolder(fixture, cfg, {
+    name: 'verified',
+    bundleId: victim.bundleId,
+    fakeNow: NOW + RETENTION + 1,
+  })
+  try {
+    await waitForFile(holder.ready)
+    const lockPath = join(cfg.verifiedDir, '.admission.lock')
+    await utimes(lockPath, LOCK_OLD(), LOCK_OLD())
+    const rivalReceipt = JSON.parse(await readFile(join(cfg.verifiedDir, rival.bundleId, 'receipt.json'), 'utf8'))
+    await assert.rejects(
+      writeVerifiedCopy(cfg.verifiedDir, rival.bundleId, {
+        archive: rival.archive,
+        manifest: canonicalJson(rival.manifest),
+        envelope: rival.envelope,
+        receipt: rivalReceipt,
+      }, { maxEntries: 1, maxBytes: cfg.maxSpoolBytes }),
+      error => error.code === 'SPOOL_FAILED',
+      'a live verified-copy owner must not be displaced by mtime',
+    )
+    assert.notEqual(
+      await stat(join(cfg.verifiedDir, victim.bundleId, 'receipt.json')).catch(() => undefined),
+      undefined,
+      'the checked copy survives the competing write',
+    )
+    await writeFile(holder.go, '')
+    const exit = await waitForExit(holder.child)
+    assert.equal(exit.code, 0, `retirement completes under its own lock: ${holder.stderr()}`)
+    assert.equal(await spool.read(victim.bundleId), undefined)
+    assert.ok((await retiredIds(cfg, spool)).includes(victim.bundleId))
+    assert.notEqual(
+      await stat(join(cfg.verifiedDir, victim.bundleId, 'receipt.json')).catch(() => undefined),
+      undefined,
+    )
+  } finally {
+    await stopChild(holder)
     await fixture.cleanup()
   }
 })
