@@ -52,7 +52,7 @@ export interface SpoolOptions {
    * Defaults to the seven-day spool retention.
    */
   verifiedOriginalRetentionMs?: number
-  /** Bounded dedupe window for retired receipts (default: verified-copy age). */
+  /** Bounded dedupe window counted from retirement (default: 30 days). */
   retiredMaxAgeMs?: number
   /** Count cap for compact retired receipts; active entries stay under maxSpoolEntries. */
   retiredMaxEntries?: number
@@ -95,6 +95,22 @@ function isRetiredRecord(value: unknown): value is RetiredRecord {
     typeof record.verifiedReceiptSha256 === 'string' &&
     /^[0-9a-f]{64}$/.test(record.verifiedReceiptSha256) &&
     record.receipt !== null && typeof record.receipt === 'object'
+}
+
+/**
+ * Effective age anchor for a compact tombstone. The bounded dedupe window
+ * starts when the original actually retires, not when its verified copy was
+ * produced; using the copy age would make a delayed retirement create a
+ * tombstone that is already expired. A malformed/missing `retiredAt` falls
+ * back to the verified-copy timestamp, and the caller refuses retirement when
+ * even that fallback is outside the window.
+ */
+function retiredBasis(record: RetiredRecord): number {
+  const retiredAt = Date.parse(record.retiredAt)
+  const verifiedAt = Date.parse(record.receipt.verifiedAt ?? record.receipt.updatedAt)
+  if (!Number.isFinite(retiredAt)) return verifiedAt
+  if (!Number.isFinite(verifiedAt)) return retiredAt
+  return Math.max(retiredAt, verifiedAt)
 }
 
 async function ensureDir(path: string): Promise<void> {
@@ -336,7 +352,7 @@ export class SpoolStore {
       } catch {
         continue
       }
-      const basis = Date.parse(record.receipt.verifiedAt ?? record.receipt.updatedAt)
+      const basis = retiredBasis(record)
       records.push({ name, path, record, bytes: info.size, basis })
     }
     return records
@@ -365,7 +381,7 @@ export class SpoolStore {
         continue
       }
       if (!isRetiredRecord(parsed)) continue
-      const basis = Date.parse(parsed.receipt.verifiedAt ?? parsed.receipt.updatedAt)
+      const basis = retiredBasis(parsed)
       if (!Number.isFinite(basis) || now - basis > this.retiredMaxAgeMs) {
         await rm(path, { force: true })
         continue
@@ -478,6 +494,7 @@ export class SpoolStore {
     }
     const target = join(this.retiredDir, `${entry.bundleId}.json`)
     const existingRaw = await readFile(target, 'utf8').catch(() => undefined)
+    let existingRecord: RetiredRecord | undefined
     if (existingRaw !== undefined) {
       let existing: unknown
       try {
@@ -490,7 +507,17 @@ export class SpoolStore {
         existing.verifiedReceiptSha256 !== record.verifiedReceiptSha256) {
         throw new DiagnosticsError('SPOOL_FAILED')
       }
-    } else {
+      existingRecord = existing
+    }
+    // Never delete the original on the strength of a tombstone that is already
+    // outside its dedupe window (e.g. a malformed retiredAt fallback): that
+    // would leave the occurrence with zero retry identity. Keep the evidence
+    // and fail closed instead.
+    const tombstoneBasis = retiredBasis(existingRecord ?? record)
+    if (!Number.isFinite(tombstoneBasis) || now - tombstoneBasis > this.retiredMaxAgeMs) {
+      throw new DiagnosticsError('SPOOL_FAILED')
+    }
+    if (existingRecord === undefined) {
       const body = Buffer.from(`${canonicalJson(record)}\n`)
       await ensureDir(this.retiredDir)
       await this.makeRetiredRoom(body.length)

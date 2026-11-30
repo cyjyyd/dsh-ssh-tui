@@ -8,7 +8,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { prepareBundle } from '../lib/diagnostics/bundle.js'
@@ -479,6 +479,86 @@ test('retired receipt bytes are charged to the spool byte budget', async () => {
     await rm(join(cfg.spoolDir, '.retired', tombstone))
     await spool.enqueue(next, tight, 1)
     assert.notEqual(await spool.read(next.bundleId), undefined)
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+test('a retirement delayed past the verified window keeps a tombstone anchored at retiredAt', async () => {
+  const fixture = await createDiagnosticsFixture()
+  try {
+    const cfg = config({
+      spoolDir: join(fixture.dir, 'spool'),
+      verifiedDir: join(fixture.dir, 'verified'),
+      maxSpoolEntries: 4,
+    })
+    const day = 24 * 60 * 60 * 1000
+    const { spool, setNow } = await makeSpool(cfg, {
+      verifiedOriginalRetentionMs: 7 * day,
+      retiredMaxAgeMs: 30 * day,
+    })
+    const bundle = await makeBundle(fixture, 50)
+    await succeed(spool, bundle, cfg)
+    const failureId = (await spool.read(bundle.bundleId)).receipt.failureId
+
+    // Long-running idle process: the 7-day retirement is delayed until day 40.
+    // The tombstone window starts when the original actually retires, not when
+    // the verified copy was produced, otherwise it is born already expired.
+    setNow(NOW + 40 * day)
+    await spool.pruneRetention(cfg)
+
+    assert.equal(await spool.read(bundle.bundleId), undefined, 'the aged verified original retired')
+    assert.ok((await retiredIds(cfg, spool)).includes(bundle.bundleId), 'the delayed retirement wrote a tombstone')
+    const found = await spool.findByFailureId(failureId, cfg)
+    assert.notEqual(found, undefined, 'the retry identity survives delayed retirement')
+    assert.equal(found.receipt.bundleId, bundle.bundleId)
+    assert.equal(found.receipt.state, 'verified')
+
+    // The bounded window is still real: 30 days after retirement it expires.
+    setNow(NOW + 71 * day)
+    await spool.pruneRetention(cfg)
+    assert.deepEqual(await retiredIds(cfg, spool), [], 'the tombstone expires at the end of its own window')
+    assert.equal(await spool.findByFailureId(failureId, cfg), undefined)
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+test('an existing tombstone that is already outside its window cannot authorize deleting the original', async () => {
+  const fixture = await createDiagnosticsFixture()
+  try {
+    const cfg = config({
+      spoolDir: join(fixture.dir, 'spool'),
+      verifiedDir: join(fixture.dir, 'verified'),
+      maxSpoolEntries: 4,
+    })
+    const day = 24 * 60 * 60 * 1000
+    const { spool, setNow } = await makeSpool(cfg, {
+      verifiedOriginalRetentionMs: 7 * day,
+      retiredMaxAgeMs: 30 * day,
+    })
+    const bundle = await makeBundle(fixture, 51)
+    await succeed(spool, bundle, cfg)
+    const entry = await spool.read(bundle.bundleId)
+    const copyReceipt = JSON.parse(await readFile(join(cfg.verifiedDir, bundle.bundleId, 'receipt.json'), 'utf8'))
+    const tombstone = {
+      schema: 'dsh-ssh-tui/diagnostics-retired-receipt/v1',
+      retiredAt: 'not-an-iso-timestamp',
+      receipt: entry.receipt,
+      receiptSha256: sha256Hex(canonicalJson(entry.receipt)),
+      verifiedReceiptSha256: sha256Hex(canonicalJson(copyReceipt)),
+    }
+    await mkdir(join(cfg.spoolDir, '.retired'), { recursive: true })
+    await writeFile(join(cfg.spoolDir, '.retired', `${bundle.bundleId}.json`), `${canonicalJson(tombstone)}\n`)
+
+    setNow(NOW + 40 * day)
+    await assert.rejects(
+      spool.retireVerified(bundle.bundleId, cfg),
+      error => error.code === 'SPOOL_FAILED',
+      'retirement fails closed instead of reusing an expired tombstone',
+    )
+    assert.notEqual(await spool.read(bundle.bundleId), undefined, 'the original evidence is preserved')
+    assert.ok((await retiredIds(cfg, spool)).includes(bundle.bundleId), 'the existing tombstone is left for inspection')
   } finally {
     await fixture.cleanup()
   }
