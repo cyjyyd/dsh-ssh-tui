@@ -2516,8 +2516,16 @@ export class SshTui {
   private turnSawReasoning = false
   private completionSignaled = false
   private replaying = false
-  /** Local per-occurrence id shared by the paired turn/end + agent/error events. */
-  private diagnosticIncident: { id: string; at: number; turn?: number } | undefined
+  /**
+   * Live diagnostic pairing. `agent/error` carries the Host's turn/step, so a
+   * `turn/end` error and the agent error for that same turn are one occurrence:
+   * the first to arrive is published, the second consumes its pairing token
+   * instead of publishing again. This is causal (one token, consumed once), not
+   * a time window, so independent failures in adjacent turns never collapse.
+   * Replay neither reads nor writes this state.
+   */
+  private diagnosticPendingErrors = new Map<string, { id: string; turn: number }>()
+  private diagnosticPendingTurnEnd: { id: string; turn: number } | undefined
   /** Display-line budget for the first paint after resume; 0 = full transcript. */
   private paintTailBudget = 0
   private completedAt = 0
@@ -9007,9 +9015,9 @@ export class SshTui {
         if (this.hostApprovalPolicy === 'never') this.warnApprovalMismatch()
         break
       case 'turn/start':
-        // A new turn is a new failure occurrence: paired notifications from the
-        // previous turn must never collapse into this one.
-        this.diagnosticIncident = undefined
+        // A new turn starts a new failure occurrence: every pairing token from
+        // the previous turn is dead. Replay must not touch live pairing state.
+        if (!this.replaying) this.beginDiagnosticTurn()
         // A new turn is new thinking: the live reasoning block starts collapsed
         // again, and with its clock reset. The reader's expansion choice belongs to
         // the turn that was on screen when they made it, so it goes with the block:
@@ -9069,16 +9077,21 @@ export class SshTui {
         if (reason.kind === 'error') {
           this.pushRow(represent('turn-error', { kind: 'error', text: t('turn.failed', { turn: event.data.turn, error: reason.error.message }) }))
           this.reportAuthFailure(String(reason.error.message ?? ''))
-          // Metadata-only remote capture. The raw message never enters this
-          // path; dedupe collapses the paired turn/end + agent/error events.
-          void publishDiagnosticFailure({
-            kind: 'turn-error',
-            failureCode: 'TURN_ERROR',
-            phase: 'turn',
-            exitCode: null,
-            problemClasses: ['UNKNOWN'],
-            incidentId: this.diagnosticIncidentId(event.data.turn),
-          }).catch(() => {})
+          // Metadata-only remote capture. A replayed durable error is history,
+          // not a new failure: it must never capture or seed live pairing.
+          if (!this.replaying) {
+            void publishDiagnosticFailure({
+              kind: 'turn-error',
+              failureCode: 'TURN_ERROR',
+              phase: 'turn',
+              exitCode: null,
+              problemClasses: ['UNKNOWN'],
+              incidentId: this.diagnosticIncidentForTurnEnd(event.data.turn),
+            }).catch(() => {})
+          }
+        } else if (!this.replaying) {
+          // A completed/aborted turn cannot pair with an open agent error.
+          this.clearDiagnosticTurn(event.data.turn)
         }
         if (reason.kind === 'completed' && !this.replaying && !this.turnSawOutput) {
           // The provider ended the turn without an answer. Some gateways map a
@@ -9162,35 +9175,75 @@ export class SshTui {
   }
 
   /**
-   * One safe local incident id per failure occurrence. `turn/end` carries the
-   * turn number; the paired `agent/error` reuses it inside a short window. The
-   * id contains only local time + randomness and is never sent remotely.
+   * One safe local incident id per live failure occurrence. Pairing is causal:
+   * `agent/error` carries the Host's turn number, and `turn/end` error carries
+   * the same turn, so the second notification of one occurrence consumes the
+   * first one's token instead of publishing again. An unnumbered error cannot
+   * be paired safely and always gets a fresh occurrence. The id contains only
+   * local time + randomness and is never sent remotely.
    */
-  private diagnosticIncidentId(turn?: number): string {
+  private beginDiagnosticTurn(): void {
+    this.diagnosticPendingErrors.clear()
+    this.diagnosticPendingTurnEnd = undefined
+  }
+
+  private clearDiagnosticTurn(turn: number): void {
+    this.diagnosticPendingErrors.delete(String(turn))
+    if (this.diagnosticPendingTurnEnd?.turn === turn) this.diagnosticPendingTurnEnd = undefined
+  }
+
+  private diagnosticIncidentForAgentError(turn?: number): string {
     const now = Date.now()
-    const current = this.diagnosticIncident
-    if (current !== undefined && now - current.at < 10_000 &&
-      (turn === undefined || current.turn === undefined || current.turn === turn)) {
-      if (turn !== undefined) current.turn = turn
-      return current.id
+    if (turn !== undefined) {
+      const pending = this.diagnosticPendingTurnEnd
+      if (pending !== undefined && pending.turn === turn) {
+        this.diagnosticPendingTurnEnd = undefined
+        return pending.id
+      }
     }
     const id = createDiagnosticIncident(now)
-    this.diagnosticIncident = { id, at: now, ...(turn === undefined ? {} : { turn }) }
+    if (turn !== undefined) {
+      // Only the most recent live error of a turn can be the terminal one; an
+      // earlier independent error was already published and keeps its id.
+      const key = String(turn)
+      this.diagnosticPendingErrors.delete(key)
+      this.diagnosticPendingErrors.set(key, { id, turn })
+      while (this.diagnosticPendingErrors.size > 8) {
+        const oldest = this.diagnosticPendingErrors.keys().next().value
+        if (oldest === undefined) break
+        this.diagnosticPendingErrors.delete(oldest)
+      }
+    }
     return id
   }
 
-  private readonly handleError = ({ agent, error }: { agent: Agent; error: unknown }): void => {
+  private diagnosticIncidentForTurnEnd(turn?: number): string {
+    const now = Date.now()
+    if (turn !== undefined) {
+      const pending = this.diagnosticPendingErrors.get(String(turn))
+      if (pending !== undefined) {
+        this.clearDiagnosticTurn(turn)
+        return pending.id
+      }
+    }
+    const id = createDiagnosticIncident(now)
+    if (turn !== undefined) this.diagnosticPendingTurnEnd = { id, turn }
+    return id
+  }
+
+  private readonly handleError = ({ agent, error, turn }: { agent: Agent; error: unknown; turn?: number }): void => {
     if (agent !== this.agent) return
     this.lastActivity = Date.now()
     this.pushRow(represent('error-surface', { kind: 'error', text: errorChain(error) }))
     this.markDirty()
+    const turnNumber = typeof turn === 'number' && Number.isSafeInteger(turn) ? turn : undefined
     void publishDiagnosticFailure({
       kind: 'turn-error',
       failureCode: 'TURN_ERROR',
       phase: 'turn',
       exitCode: null,
       problemClasses: ['UNKNOWN'],
-      incidentId: this.diagnosticIncidentId(),
+      incidentId: this.diagnosticIncidentForAgentError(turnNumber),
     }).catch(() => {})
   }
 
