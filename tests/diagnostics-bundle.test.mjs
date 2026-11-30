@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { gunzipSync } from 'node:zlib'
-import { createPublicKey } from 'node:crypto'
+import { createPublicKey, generateKeyPairSync } from 'node:crypto'
 import {
   createTar,
   gzipDeterministic,
@@ -83,6 +83,31 @@ test('the manifest signature is verifiable and covers every field', async () => 
     const tampered = structuredClone(bundle.manifest)
     tampered.exitCode = 42
     assert.throws(() => verifyManifestSignature(tampered, createPublicKey(fixture.ed.privateKey)), (error) => error.code === 'INTEGRITY_FAILED')
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+test('the unsigned keyId label is checked after cryptographic verification', async () => {
+  const fixture = await createDiagnosticsFixture()
+  try {
+    const bundle = await prepared(fixture)
+    const pinned = createPublicKey(fixture.ed.privateKey)
+    // The signature is genuine; only the unsigned `keyId` label lies. Crypto
+    // must run first, and the mismatch is an integrity failure, not a pin error
+    // that would hide a tampered label.
+    const lyingLabel = structuredClone(bundle.manifest)
+    lyingLabel.signature.keyId = 'f'.repeat(64)
+    assert.throws(
+      () => verifyManifestSignature(lyingLabel, pinned),
+      (error) => error.code === 'INTEGRITY_FAILED',
+    )
+    // A wholly different pinned key is a key/pin mismatch.
+    const other = generateKeyPairSync('ed25519')
+    assert.throws(
+      () => verifyManifestSignature(bundle.manifest, other.publicKey),
+      (error) => error.code === 'PIN_MISMATCH',
+    )
   } finally {
     await fixture.cleanup()
   }

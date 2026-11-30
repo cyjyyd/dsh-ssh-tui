@@ -6,6 +6,7 @@
  * port, file paths and public pins — never a token or private key.
  */
 import { readFileSync, lstatSync } from 'node:fs'
+import { createPublicKey, type KeyObject } from 'node:crypto'
 import { readFile, lstat } from 'node:fs/promises'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
@@ -162,6 +163,23 @@ function pickPem(
 export function resolveDshHome(env: NodeJS.ProcessEnv = process.env): string {
   const explicit = env[ENV.home]
   return explicit !== undefined && explicit.trim() !== '' ? explicit : homedir()
+}
+
+/**
+ * The key that verifies a sender's signed manifest/envelope binding.
+ *
+ * This is a *content* identity and is deliberately separate from the request
+ * identity (`clientEd25519KeyPem`) used for mTLS session/request signatures. A
+ * reader may only hold its own request key plus the sender's public key.
+ */
+export function manifestVerificationPublicKey(config: DiagnosticsConfig): KeyObject {
+  if (config.clientEd25519PublicKey !== undefined && config.clientEd25519PublicKey.trim() !== '') {
+    return parsePublicKey(config.clientEd25519PublicKey, 'ed25519')
+  }
+  if (config.clientEd25519KeyPem !== undefined) {
+    return createPublicKey(parsePrivateKey(config.clientEd25519KeyPem, 'ed25519'))
+  }
+  throw new DiagnosticsError('CONFIG_INVALID')
 }
 
 export function toolVersion(): string {

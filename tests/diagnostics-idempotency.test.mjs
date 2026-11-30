@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readdir } from 'node:fs/promises'
+import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { prepareBundle } from '../lib/diagnostics/bundle.js'
-import { publishDiagnosticFailure } from '../lib/diagnostics/index.js'
+import { createDiagnosticIncident, publishDiagnosticFailure } from '../lib/diagnostics/index.js'
+import { SpoolStore } from '../lib/diagnostics/spool.js'
 import { DiagnosticsTransport } from '../lib/diagnostics/transport.js'
 import { DiagnosticsError } from '../lib/diagnostics/types.js'
 import { configFor, createDiagnosticsFixture } from './helpers/diagnostics-fixture.mjs'
@@ -43,18 +44,82 @@ async function spoolIds(dir) {
   return (await readdir(dir).catch(() => [])).filter((name) => /^[0-9]{8}-[0-9]{6}-[0-9]{3}-[0-9a-f]{16}$/.test(name))
 }
 
-test('a repeated failure has a stable persisted identity across captures', async () => {
+test('a repeated capture of one incident has a stable persisted identity', async () => {
+  const fixture = await createDiagnosticsFixture()
+  try {
+    const config = await configFor(fixture)
+    const failing = { async upload() { throw new DiagnosticsError('NETWORK', { retryable: true }) } }
+    const incidentId = 'turn-20261128-120000-aaaaaaaa'
+    const first = await publishDiagnosticFailure(context({ incidentId }), {
+      config, transport: failing, skipRateLimit: true, now: NOW,
+    })
+    const second = await publishDiagnosticFailure(context({ incidentId }), {
+      config, transport: failing, skipRateLimit: true, now: NOW,
+    })
+    assert.equal(first.receipt?.bundleId, second.receipt?.bundleId)
+    assert.equal((await spoolIds(config.spoolDir)).length, 1)
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+test('two independent same-signature failures 99 seconds apart are not merged', async () => {
   const fixture = await createDiagnosticsFixture()
   try {
     const config = await configFor(fixture)
     const failing = { async upload() { throw new DiagnosticsError('NETWORK', { retryable: true }) } }
     const first = await publishDiagnosticFailure(context(), {
-      config, transport: failing, dedupe: false, skipRateLimit: true, now: NOW,
+      config, transport: failing, skipRateLimit: true, now: NOW,
     })
     const second = await publishDiagnosticFailure(context(), {
-      config, transport: failing, dedupe: false, skipRateLimit: true, now: NOW,
+      config, transport: failing, skipRateLimit: true, now: NOW + 99_000,
     })
-    assert.equal(first.receipt?.bundleId, second.receipt?.bundleId)
+    assert.equal(first.state, 'queued')
+    assert.equal(second.state, 'queued')
+    assert.notEqual(first.receipt?.bundleId, second.receipt?.bundleId)
+    // The first is still offline/retrying: the second must be enqueued, not dropped.
+    assert.equal(second.errorClass ?? 'NETWORK', 'NETWORK')
+    assert.equal((await spoolIds(config.spoolDir)).length, 2)
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+test('paired notifications for one incident share one receipt', async () => {
+  const fixture = await createDiagnosticsFixture()
+  try {
+    const config = await configFor(fixture)
+    const failing = { async upload() { throw new DiagnosticsError('NETWORK', { retryable: true }) } }
+    const incidentId = 'incident-paired-20261128'
+    const first = await publishDiagnosticFailure(context({ incidentId }), {
+      config, transport: failing, skipRateLimit: true, now: NOW,
+    })
+    const paired = await publishDiagnosticFailure(context({ incidentId }), {
+      config, transport: failing, skipRateLimit: true, now: NOW + 1,
+    })
+    assert.equal(first.receipt?.bundleId, paired.receipt?.bundleId)
+    assert.equal(paired.errorClass, 'DEDUPED')
+    assert.equal((await spoolIds(config.spoolDir)).length, 1)
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+test('a restart keeps retrying the same incident as the same bundle', async () => {
+  const fixture = await createDiagnosticsFixture()
+  try {
+    const config = await configFor(fixture)
+    const failing = { async upload() { throw new DiagnosticsError('NETWORK', { retryable: true }) } }
+    const incidentId = 'incident-restart-20261128'
+    const first = await publishDiagnosticFailure(context({ incidentId }), {
+      config, transport: failing, skipRateLimit: true, now: NOW,
+    })
+    const restartedSpool = new SpoolStore(config.spoolDir, { now: () => NOW + 10_000 })
+    const afterRestart = await publishDiagnosticFailure(context({ incidentId }), {
+      config, transport: failing, spool: restartedSpool, skipRateLimit: true, now: NOW + 10_000,
+    })
+    assert.equal(first.receipt?.bundleId, afterRestart.receipt?.bundleId)
+    assert.equal(afterRestart.errorClass, 'DEDUPED')
     assert.equal((await spoolIds(config.spoolDir)).length, 1)
   } finally {
     await fixture.cleanup()
@@ -76,6 +141,34 @@ test('distinct failure signatures are not merged', async () => {
       config, transport: failing, dedupe: false, skipRateLimit: true, now: NOW,
     })
     assert.equal((await spoolIds(config.spoolDir)).length, 3)
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+test('a local incident identity carries time and never reuses an occurrence', () => {
+  const first = createDiagnosticIncident(NOW)
+  const second = createDiagnosticIncident(NOW)
+  assert.notEqual(first, second)
+  assert.equal(first.startsWith(NOW.toString(36)), true)
+  assert.equal(/^[A-Za-z0-9._:-]{1,64}$/.test(first), true)
+})
+
+test('the local incident id never enters the spooled remote payload', async () => {
+  const fixture = await createDiagnosticsFixture()
+  try {
+    const config = await configFor(fixture)
+    const failing = { async upload() { throw new DiagnosticsError('NETWORK', { retryable: true }) } }
+    const incidentId = 'incident-local-secret-20261128'
+    const result = await publishDiagnosticFailure(context({ incidentId }), {
+      config, transport: failing, skipRateLimit: true, now: NOW,
+    })
+    const dir = join(config.spoolDir, result.receipt.bundleId)
+    const receipt = await readFile(join(dir, 'receipt.json'), 'utf8')
+    const manifest = await readFile(join(dir, 'manifest.json'), 'utf8')
+    assert.equal(receipt.includes(incidentId), false)
+    assert.equal(manifest.includes(incidentId), false)
+    assert.match(JSON.parse(receipt).failureId, /^[0-9a-f]{64}$/)
   } finally {
     await fixture.cleanup()
   }

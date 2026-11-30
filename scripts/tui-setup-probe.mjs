@@ -81,13 +81,14 @@ async function publishRemoteProbeFailure() {
   // works without an env opt-in, while an explicit env `0` still wins. A missing
   // or disabled configuration returns before any transport is constructed.
   try {
-    const { publishDiagnosticFailure } = await import('../lib/diagnostics/index.js')
+    const { createDiagnosticIncident, publishDiagnosticFailure } = await import('../lib/diagnostics/index.js')
     await publishDiagnosticFailure({
       kind: 'probe-failure',
       failureCode: 'PROBE_ASSERTION',
       phase: 'probe',
       exitCode: 1,
       problemClasses: ['ASSERTION'],
+      incidentId: createDiagnosticIncident(),
     }, { maxWaitMs: 1500 })
   } catch {
     // Optional evidence must never alter the probe result.

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readdir } from 'node:fs/promises'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { prepareBundle } from '../lib/diagnostics/bundle.js'
 import { SpoolStore, writeVerifiedCopy } from '../lib/diagnostics/spool.js'
@@ -150,6 +150,172 @@ test('the verified directory is bounded and keeps the newest copies', async () =
     assert.equal(dirs.length, 3)
     assert.equal(dirs.includes(ids[4]), true)
     assert.equal(dirs.includes(ids[0]), false)
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+function verifiedReceipt(bundleId, updatedAt = new Date().toISOString()) {
+  return {
+    bundleId,
+    state: 'verified',
+    destinationFingerprint: 'a'.repeat(64),
+    updatedAt,
+  }
+}
+
+test('a same-id verified upgrade counts the replacement delta and preserves the prior copy', async () => {
+  const fixture = await createDiagnosticsFixture()
+  try {
+    const verifiedDir = join(fixture.dir, 'verified')
+    const { spool } = await makeSpool(fixture)
+    const original = await makeBundle(fixture, 0)
+    await spool.enqueue(original, config({ maxSpoolEntries: 4 }), 1)
+    const bundleId = original.bundleId
+    const manifest = '{"schema":"test"}'
+    await writeVerifiedCopy(verifiedDir, bundleId, {
+      manifest,
+      envelope: Buffer.alloc(600_000, 1),
+      receipt: verifiedReceipt(bundleId),
+    }, { maxEntries: 4, maxBytes: 1_000_000 })
+    // The replacement adds a 500 KB archive on top of the retained 600 KB
+    // envelope; only the delta may be charged, and it still busts the cap.
+    await assert.rejects(
+      writeVerifiedCopy(verifiedDir, bundleId, {
+        archive: Buffer.alloc(500_000, 2),
+        manifest,
+        envelope: Buffer.alloc(600_000, 1),
+        receipt: verifiedReceipt(bundleId),
+      }, { maxEntries: 4, maxBytes: 1_000_000 }),
+      (error) => error.code === 'SPOOL_FAILED',
+    )
+    // Rejected writes never delete or truncate the previous verified copy.
+    assert.equal((await stat(join(verifiedDir, bundleId, 'envelope.bin'))).size, 600_000)
+    await assert.rejects(stat(join(verifiedDir, bundleId, 'bundle.tar.gz')))
+    assert.equal(await readFile(join(verifiedDir, bundleId, 'manifest.json'), 'utf8'), manifest)
+    // The original failure entry is never deleted or mutated by a rejected
+    // verified-copy admission.
+    const preserved = await spool.read(bundleId)
+    assert.equal(preserved.receipt.state, 'pending')
+    assert.equal((await stat(join(preserved.dir, 'envelope.bin'))).size, original.envelope.length)
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+test('a same-id verified upgrade that fits replaces the files and stays bounded across restart', async () => {
+  const fixture = await createDiagnosticsFixture()
+  try {
+    const verifiedDir = join(fixture.dir, 'verified')
+    const bundleId = '20261128-120001-000-0123456789abcdef'
+    const manifest = '{"schema":"test"}'
+    await writeVerifiedCopy(verifiedDir, bundleId, {
+      manifest,
+      envelope: Buffer.alloc(100_000, 1),
+      receipt: verifiedReceipt(bundleId),
+    }, { maxEntries: 4, maxBytes: 1_000_000 })
+    await writeVerifiedCopy(verifiedDir, bundleId, {
+      archive: Buffer.alloc(200_000, 2),
+      manifest,
+      envelope: Buffer.alloc(100_000, 3),
+      receipt: verifiedReceipt(bundleId),
+    }, { maxEntries: 4, maxBytes: 1_000_000 })
+    assert.equal((await stat(join(verifiedDir, bundleId, 'bundle.tar.gz'))).size, 200_000)
+    assert.equal((await stat(join(verifiedDir, bundleId, 'envelope.bin'))).size, 100_000)
+    // A lowered cap (and a "restarted" writer re-reading the same on-disk
+    // state) still counts the replacement delta and preserves the previous copy.
+    await assert.rejects(
+      writeVerifiedCopy(verifiedDir, bundleId, {
+        archive: Buffer.alloc(900_000, 4),
+        manifest,
+        envelope: Buffer.alloc(100_000, 5),
+        receipt: verifiedReceipt(bundleId),
+      }, { maxEntries: 4, maxBytes: 300_000 }),
+      (error) => error.code === 'SPOOL_FAILED',
+    )
+    assert.equal((await stat(join(verifiedDir, bundleId, 'bundle.tar.gz'))).size, 200_000)
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+test('verified copies have an explicit age lifecycle and are pruned on admission', async () => {
+  const fixture = await createDiagnosticsFixture()
+  try {
+    const verifiedDir = join(fixture.dir, 'verified')
+    const oldId = '20261028-120000-000-0123456789abcdef'
+    const freshId = '20261128-120000-000-fedcba9876543210'
+    await writeVerifiedCopy(verifiedDir, oldId, {
+      manifest: '{}',
+      envelope: Buffer.alloc(32, 1),
+      receipt: verifiedReceipt(oldId, new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString()),
+    }, { maxEntries: 8, maxBytes: 8 * 1024 * 1024 })
+    await writeVerifiedCopy(verifiedDir, freshId, {
+      manifest: '{}',
+      envelope: Buffer.alloc(32, 2),
+      receipt: verifiedReceipt(freshId),
+    }, { maxEntries: 8, maxBytes: 8 * 1024 * 1024 })
+    const names = (await readdir(verifiedDir)).filter((name) => /^[0-9]{8}-/.test(name))
+    assert.equal(names.includes(oldId), false)
+    assert.equal(names.includes(freshId), true)
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+test('blocked spool entries transition through an explicit retention lifecycle', async () => {
+  const fixture = await createDiagnosticsFixture()
+  try {
+    const { spool, setNow } = await makeSpool(fixture)
+    const bundle = await makeBundle(fixture, 3)
+    await spool.enqueue(bundle, config({ maxSpoolEntries: 4 }), 1)
+    const entry = await spool.read(bundle.bundleId)
+    const aged = new Date(NOW - 31 * 24 * 60 * 60 * 1000).toISOString()
+    entry.receipt.state = 'blocked'
+    entry.receipt.errorClass = 'AUTH_FAILED'
+    entry.receipt.createdAt = aged
+    entry.receipt.updatedAt = aged
+    await spool.update(entry.receipt)
+    await spool.pruneRetention()
+    const blocked = await spool.read(bundle.bundleId)
+    assert.equal(blocked.receipt.state, 'abandoned')
+    assert.equal(blocked.receipt.errorClass, 'EXPIRED')
+    // The original failure bytes are preserved through the transition.
+    assert.equal((await stat(join(blocked.dir, 'envelope.bin'))).size > 0, true)
+    // Seven further days of abandoned retention allow controlled cleanup.
+    setNow(NOW + 8 * 24 * 60 * 60 * 1000)
+    await spool.pruneRetention()
+    assert.equal(await spool.read(bundle.bundleId), undefined)
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+test('an envelope-only refresh counts a retained archive under a lowered cap', async () => {
+  const fixture = await createDiagnosticsFixture()
+  try {
+    const verifiedDir = join(fixture.dir, 'verified')
+    const bundleId = '20261128-120002-000-0123456789abcdef'
+    const manifest = '{"schema":"test"}'
+    await writeVerifiedCopy(verifiedDir, bundleId, {
+      archive: Buffer.alloc(500_000, 1),
+      manifest,
+      envelope: Buffer.alloc(200_000, 2),
+      receipt: verifiedReceipt(bundleId),
+    }, { maxEntries: 4, maxBytes: 1_000_000 })
+    // A later envelope-only refresh keeps the 500 KB archive on disk. Even
+    // though the incoming bytes are small and each file is replaced, the
+    // retained archive must keep the final total over the lowered cap.
+    await assert.rejects(
+      writeVerifiedCopy(verifiedDir, bundleId, {
+        manifest,
+        envelope: Buffer.alloc(200_000, 3),
+        receipt: verifiedReceipt(bundleId),
+      }, { maxEntries: 4, maxBytes: 600_000 }),
+      (error) => error.code === 'SPOOL_FAILED',
+    )
+    assert.equal((await stat(join(verifiedDir, bundleId, 'bundle.tar.gz'))).size, 500_000)
+    assert.equal((await stat(join(verifiedDir, bundleId, 'envelope.bin'))).size, 200_000)
   } finally {
     await fixture.cleanup()
   }

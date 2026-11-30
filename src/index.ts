@@ -32,7 +32,7 @@ function readAgentDefaultFromFile(): Record<string, unknown> | undefined {
   }
 }
 import { showSessionPicker } from './picker.js'
-import { drainDiagnosticsSpool, publishDiagnosticFailure } from './diagnostics/index.js'
+import { createDiagnosticIncident, drainDiagnosticsSpool, publishDiagnosticFailure } from './diagnostics/index.js'
 import { copyTrapHint } from './doctor.js'
 import { presetLabel } from './preset-label.js'
 
@@ -802,6 +802,7 @@ export function apply(ctx: Context, config: Config): void {
         phase: 'boot',
         exitCode: 1,
         problemClasses: ['UNKNOWN'],
+        incidentId: createDiagnosticIncident(),
       }, { maxWaitMs: 1500 }).catch(() => {})
       exitLauncher(1)
     })

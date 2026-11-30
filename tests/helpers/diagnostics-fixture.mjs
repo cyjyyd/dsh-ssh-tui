@@ -53,19 +53,25 @@ export async function createDiagnosticsFixture() {
   const otherClientKeyPem = pki.otherClientKeyPem
   const clientSpki = spkiFromCertificate(new X509Certificate(clientCertPem))
   const serverSpki = spkiFromCertificate(new X509Certificate(serverCertPem))
+  const secondClientSpki = spkiFromCertificate(new X509Certificate(pki.secondClientCertPem))
   const otherClientSpki = spkiFromCertificate(new X509Certificate(otherClientCertPem))
 
   const ed = generateKeyPairSync('ed25519')
+  const readerEd = generateKeyPairSync('ed25519')
   const serverEd = generateKeyPairSync('ed25519')
   const x = generateKeyPairSync('x25519')
   const edPrivatePem = ed.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+  const readerEdPrivatePem = readerEd.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
   const serverEdPrivatePem = serverEd.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
   const xPrivatePem = x.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
   const edPath = join(dir, 'client-ed25519.key')
+  const readerEdPath = join(dir, 'reader-ed25519.key')
   const xPath = join(dir, 'recipient-x25519.key')
   await writeFile(edPath, edPrivatePem, { mode: 0o600 })
+  await writeFile(readerEdPath, readerEdPrivatePem, { mode: 0o600 })
   await writeFile(xPath, xPrivatePem, { mode: 0o600 })
   await chmod(edPath, 0o600).catch(() => {})
+  await chmod(readerEdPath, 0o600).catch(() => {})
   await chmod(xPath, 0o600).catch(() => {})
 
   return {
@@ -83,16 +89,21 @@ export async function createDiagnosticsFixture() {
     otherClientKeyPem,
     clientSpki,
     serverSpki,
+    secondClientSpki,
     otherClientSpki,
     ed,
+    readerEd,
     serverEd,
     x,
     edPrivatePem,
+    readerEdPrivatePem,
     serverEdPrivatePem,
     xPrivatePem,
     edPath,
+    readerEdPath,
     xPath,
     edPublicRaw: rawPublicBase64(ed),
+    readerEdPublicRaw: rawPublicBase64(readerEd),
     serverEdPublicRaw: rawPublicBase64(serverEd),
     xPublicRaw: rawPublicBase64(x),
     async cleanup() {

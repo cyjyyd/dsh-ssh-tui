@@ -7,10 +7,11 @@
  * download/verify path shared by the CLI and CI.
  */
 import { randomBytes } from 'node:crypto'
-import { createPublicKey, type KeyObject } from 'node:crypto'
+import type { KeyObject } from 'node:crypto'
 import {
   loadDiagnosticsConfig,
   describeDiagnosticsConfig,
+  manifestVerificationPublicKey,
   type ResolveOptions,
 } from './config.js'
 import {
@@ -35,7 +36,6 @@ import { prepareBundle, validateManifest, verifyEncryptedBundle, verifyManifestS
 import { SpoolStore, writeVerifiedCopy } from './spool.js'
 import { DiagnosticsTransport } from './transport.js'
 
-const DEDUP_WINDOW_MS = 5_000
 let instanceId = randomBytes(8).toString('hex')
 
 export interface PublishOptions {
@@ -100,11 +100,28 @@ export function resetDiagnosticsStateForTests(options: { instanceId?: string } =
   instanceId = options.instanceId ?? randomBytes(8).toString('hex')
 }
 
-/** Stable identity for one failure signature; the observed time is not part of it. */
+const INCIDENT_ID_PATTERN = /^[A-Za-z0-9._:-]{1,64}$/
+
+/**
+ * Safe local per-occurrence identity.
+ *
+ * It carries the local observation time plus a random nonce. It is never sent
+ * remotely: only the derived hash (`failureId`) is persisted locally, while the
+ * remote payload keeps its existing fixed enums/hashes. `session`/`user`
+ * identifiers are deliberately not inputs.
+ */
+export function createDiagnosticIncident(now: number = Date.now()): string {
+  const stamp = Math.max(0, Math.floor(now)).toString(36)
+  return `${stamp}-${randomBytes(8).toString('hex')}`
+}
+
+export function validDiagnosticIncident(value: unknown): string | undefined {
+  return typeof value === 'string' && INCIDENT_ID_PATTERN.test(value) ? value : undefined
+}
+
+/** Stable identity for one failure occurrence; the local incident id is the occurrence key. */
 export function failureIdentity(context: FailureContext, config: DiagnosticsConfig): string {
-  const incidentId = typeof context.incidentId === 'string' && /^[A-Za-z0-9._:-]{1,64}$/.test(context.incidentId)
-    ? context.incidentId
-    : null
+  const incidentId = validDiagnosticIncident(context.incidentId) ?? null
   return sha256Hex(canonicalJson({
     schema: 'dsh-ssh-tui/diagnostics-failure/v1',
     kind: context.kind,
@@ -118,11 +135,6 @@ export function failureIdentity(context: FailureContext, config: DiagnosticsConf
       ? null
       : { runId: context.ci.runId, jobId: context.ci.jobId, attempt: context.ci.attempt },
   }))
-}
-
-function receiptDedupable(receipt: DiagnosticReceipt, now: number): boolean {
-  if (receipt.state === 'pending' || receipt.state === 'retry' || receipt.state === 'uploading') return true
-  return now - Date.parse(receipt.updatedAt) < DEDUP_WINDOW_MS
 }
 
 function dedupedResult(receipt: DiagnosticReceipt): PublishResult {
@@ -140,13 +152,7 @@ function dedupedResult(receipt: DiagnosticReceipt): PublishResult {
 
 /** Public key used to verify the sender's manifest and envelope binding. */
 export function manifestVerificationKey(config: DiagnosticsConfig): KeyObject {
-  if (config.clientEd25519PublicKey !== undefined && config.clientEd25519PublicKey.trim() !== '') {
-    return parsePublicKey(config.clientEd25519PublicKey, 'ed25519')
-  }
-  if (config.clientEd25519KeyPem !== undefined) {
-    return createPublicKey(parsePrivateKey(config.clientEd25519KeyPem, 'ed25519'))
-  }
-  throw new DiagnosticsError('CONFIG_INVALID')
+  return manifestVerificationPublicKey(config)
 }
 
 function asDiagnosticsError(error: unknown): DiagnosticsError {
@@ -192,13 +198,16 @@ async function executeUpload(
 ): Promise<PublishResult> {
   try {
     const result = await transport.upload(prepared)
-    const verifiedReceipt = await spool.markVerified(receipt, result.remote)
+    // Materialize the bounded verified copy *before* mutating the spool receipt:
+    // a capacity rejection must leave the original failure/retry receipt intact.
+    const candidate = spool.verifiedReceipt(receipt, result.remote)
     await writeVerifiedCopy(config.verifiedDir, prepared.bundleId, {
       archive: prepared.archive,
       manifest: canonicalJson(prepared.manifest),
       envelope: prepared.envelope,
-      receipt: verifiedReceipt,
+      receipt: candidate,
     }, { maxEntries: config.maxSpoolEntries, maxBytes: config.maxSpoolBytes })
+    const verifiedReceipt = await spool.markVerified(receipt, result.remote)
     return { state: 'verified', receipt: verifiedReceipt }
   } catch (error) {
     const mapped = asDiagnosticsError(error)
@@ -224,20 +233,26 @@ export async function publishDiagnosticFailure(
   }
   if (!config.enabled) return { state: 'disabled' }
 
-  const failureId = failureIdentity(context, config)
+  // Every capture is one occurrence. Paired notifications must pass the same
+  // `incidentId`; independent failures get a fresh, time-bearing identity even
+  // when their signature fields are identical.
+  const suppliedIncident = options.dedupe === false ? undefined : validDiagnosticIncident(context.incidentId)
+  const incidentId = suppliedIncident ?? createDiagnosticIncident(now)
+  const identityContext: FailureContext = { ...context, incidentId }
+  const failureId = failureIdentity(identityContext, config)
   const spool = options.spool ?? new SpoolStore(config.spoolDir, { now: () => now, random: options.random })
-  try {
-    const existing = await spool.findByFailureId(failureId, config)
-    if (existing !== undefined && receiptDedupable(existing.receipt, now)) {
-      return dedupedResult(existing.receipt)
+  if (options.dedupe !== false) {
+    try {
+      const existing = await spool.findByFailureId(failureId, config)
+      if (existing !== undefined) return dedupedResult(existing.receipt)
+    } catch {
+      // A corrupt entry must not stop a new capture; enqueue re-validates under lock.
     }
-  } catch {
-    // A corrupt entry must not stop a new capture; enqueue re-validates under lock.
   }
 
   let prepared: PreparedBundle
   try {
-    prepared = await prepare(context, config)
+    prepared = await prepare(identityContext, config)
   } catch (error) {
     const mapped = asDiagnosticsError(error)
     return { state: 'blocked', errorClass: mapped.code }
@@ -335,19 +350,23 @@ export async function drainDiagnosticsSpool(options: DrainOptions = {}): Promise
   let failed = 0
   let skipped = 0
   try {
+    // Explicit retention lifecycle for terminal spool entries runs even when
+    // no new capture happens (long unattended operation).
+    await spool.pruneRetention()
     const due = (await spool.due(config)).slice(0, options.maxEntries ?? 3)
     for (const entry of due) {
       attempted += 1
       try {
         const prepared = await readPreparedFromSpool(spool, entry.bundleId, config)
         const result = await transport.upload(prepared)
-        const updated = await spool.markVerified(entry.receipt, result.remote)
+        const candidate = spool.verifiedReceipt(entry.receipt, result.remote)
         await writeVerifiedCopy(config.verifiedDir, entry.bundleId, {
           archive: prepared.archive,
           manifest: canonicalJson(prepared.manifest),
           envelope: prepared.envelope,
-          receipt: updated,
+          receipt: candidate,
         }, { maxEntries: config.maxSpoolEntries, maxBytes: config.maxSpoolBytes })
+        await spool.markVerified(entry.receipt, result.remote)
         verified += 1
       } catch (error) {
         const mapped = asDiagnosticsError(error)

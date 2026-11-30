@@ -13,9 +13,11 @@ import { basename, dirname, join, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomBytes } from 'node:crypto'
 import {
+  DEFAULT_BLOCKED_MAX_AGE_MS,
   DEFAULT_MAX_SPOOL_BYTES,
   DEFAULT_MAX_SPOOL_ENTRIES,
   DEFAULT_SPOOL_MAX_AGE_MS,
+  DEFAULT_VERIFIED_MAX_AGE_MS,
   DiagnosticsError,
   RECEIPT_SCHEMA,
   type DiagnosticReceipt,
@@ -50,6 +52,8 @@ export interface SpoolOptions {
 export interface VerifiedLimits {
   maxEntries?: number
   maxBytes?: number
+  /** Explicit local retention for verified copies (default 30 days). */
+  maxAgeMs?: number
 }
 
 const BUNDLE_ID = /^[0-9]{8}-[0-9]{6}-[0-9]{3}-[0-9a-f]{16}$/
@@ -88,6 +92,20 @@ export async function writeAtomic(path: string, data: Buffer | string, mode = FI
 
 async function writeJson(path: string, value: unknown): Promise<void> {
   await writeAtomic(path, `${canonicalJson(value)}\n`)
+}
+
+/** Recount a directory tree the same way admission does; never follow links. */
+async function treeBytes(root: string, depth = 0): Promise<number> {
+  if (depth > 3) return 0
+  let bytes = 0
+  for (const child of await readdir(root).catch(() => [] as string[])) {
+    const childPath = join(root, child)
+    const info = await lstat(childPath).catch(() => undefined)
+    if (info === undefined || info.isSymbolicLink()) continue
+    if (info.isDirectory()) bytes += await treeBytes(childPath, depth + 1)
+    else if (info.isFile()) bytes += info.size
+  }
+  return bytes
 }
 
 /** Cross-process admission lock with bounded wait and stale-lock reclamation. */
@@ -206,34 +224,47 @@ export class SpoolStore {
       const info = await lstat(dir).catch(() => undefined)
       if (info === undefined) continue
       entries += 1
-      if (!info.isDirectory() || info.isSymbolicLink()) {
-        bytes += info.size
-        continue
-      }
-      const walk = async (current: string, depth: number): Promise<void> => {
-        if (depth > 3) return
-        const children = await readdir(current).catch(() => [] as string[])
-        for (const child of children) {
-          const childPath = join(current, child)
-          const childInfo = await lstat(childPath).catch(() => undefined)
-          if (childInfo === undefined || childInfo.isSymbolicLink()) continue
-          if (childInfo.isDirectory()) await walk(childPath, depth + 1)
-          else if (childInfo.isFile()) bytes += childInfo.size
-        }
-      }
-      await walk(dir, 0)
+      if (!info.isDirectory() || info.isSymbolicLink()) bytes += info.size
+      else bytes += await treeBytes(dir)
     }
     return { entries, bytes }
   }
 
-  /** Controlled cleanup: only terminal, expired spool copies; never active evidence. */
-  private async pruneExpired(maxAgeMs = DEFAULT_SPOOL_MAX_AGE_MS): Promise<void> {
+  /**
+   * Controlled terminal lifecycle; never touches active evidence:
+   *   pending/retry/uploading -> abandoned in `due()`;
+   *   blocked                 -> abandoned after 30 days (files retained);
+   *   abandoned/destination-changed/disabled -> removed 7 days later.
+   */
+  private async pruneExpired(): Promise<void> {
     const now = this.now()
     for (const entry of await this.list()) {
-      if (entry.receipt.state !== 'abandoned' && entry.receipt.state !== 'destination-changed') continue
-      if (now - Date.parse(entry.receipt.createdAt) <= maxAgeMs) continue
+      const receipt = entry.receipt
+      const created = Date.parse(receipt.createdAt)
+      const updated = Date.parse(receipt.updatedAt)
+      if (receipt.state === 'blocked') {
+        if (!Number.isFinite(created) || now - created <= DEFAULT_BLOCKED_MAX_AGE_MS) continue
+        receipt.state = 'abandoned'
+        receipt.errorClass = 'EXPIRED'
+        receipt.nextRetryAt = null
+        receipt.updatedAt = new Date(now).toISOString()
+        await this.update(receipt)
+        continue
+      }
+      if (receipt.state !== 'abandoned' && receipt.state !== 'destination-changed' && receipt.state !== 'disabled') {
+        continue
+      }
+      const basis = Number.isFinite(updated) ? updated : created
+      if (!Number.isFinite(basis) || now - basis <= DEFAULT_SPOOL_MAX_AGE_MS) continue
       await rm(entry.dir, { recursive: true, force: true })
     }
+  }
+
+  /** Public sweep for long-running drains that do not enqueue new captures. */
+  async pruneRetention(): Promise<void> {
+    await this.withAdmission(async () => {
+      await this.pruneExpired()
+    })
   }
 
   async findByFailureId(failureId: string, config: DiagnosticsConfig): Promise<SpoolEntry | undefined> {
@@ -245,10 +276,11 @@ export class SpoolStore {
     return matches[0]
   }
 
-  private dedupable(entry: SpoolEntry, now: number): boolean {
-    const state = entry.receipt.state
-    if (state === 'pending' || state === 'retry' || state === 'uploading') return true
-    return now - Date.parse(entry.receipt.updatedAt) < 5_000
+  private dedupable(_entry: SpoolEntry): boolean {
+    // `failureId` is now a per-occurrence identity: a retry of the same
+    // occurrence must find the same bundle even after a restart. Independent
+    // failures receive a fresh incident id instead of relying on a time window.
+    return true
   }
 
   async enqueue(
@@ -269,7 +301,7 @@ export class SpoolStore {
     return await this.withAdmission(async () => {
       await this.pruneExpired()
       const existing = await this.findByFailureId(stableFailureId, config)
-      if (existing !== undefined && this.dedupable(existing, now)) return existing.receipt
+      if (existing !== undefined && this.dedupable(existing)) return existing.receipt
 
       const incoming = bundle.archive.length + bundle.manifestBytes.length + bundle.envelope.length + 4 * 1024
       const usage = await this.usage()
@@ -500,13 +532,22 @@ export class SpoolStore {
     return receipt
   }
 
+  /** Pure view of the verified receipt, used before the bounded local copy exists. */
+  verifiedReceipt(receipt: DiagnosticReceipt, remote: RemoteLocator): DiagnosticReceipt {
+    const at = new Date(this.now()).toISOString()
+    return {
+      ...receipt,
+      state: 'verified',
+      errorClass: null,
+      remote,
+      verifiedAt: at,
+      updatedAt: at,
+      nextRetryAt: null,
+    }
+  }
+
   async markVerified(receipt: DiagnosticReceipt, remote: RemoteLocator): Promise<DiagnosticReceipt> {
-    receipt.state = 'verified'
-    receipt.errorClass = null
-    receipt.remote = remote
-    receipt.verifiedAt = new Date(this.now()).toISOString()
-    receipt.updatedAt = receipt.verifiedAt
-    receipt.nextRetryAt = null
+    Object.assign(receipt, this.verifiedReceipt(receipt, remote))
     await this.update(receipt)
     return receipt
   }
@@ -565,6 +606,38 @@ export async function writeVerifiedCopy(
   }
 }
 
+/**
+ * Remove verified copies whose local retention has elapsed. Runs inside the
+ * admission lock, before capacity is evaluated, so an unattended long-running
+ * deployment has an explicit lifecycle instead of unbounded growth.
+ */
+async function pruneVerifiedDirectories(
+  verifiedDir: string,
+  names: string[],
+  keep: string,
+  maxAgeMs: number,
+): Promise<void> {
+  const now = Date.now()
+  for (const name of [...names]) {
+    if (name === keep) continue
+    const dir = join(verifiedDir, name)
+    const info = await lstat(dir).catch(() => undefined)
+    if (info === undefined) continue
+    let basis = info.mtimeMs
+    try {
+      const receipt = JSON.parse(await readFile(join(dir, 'receipt.json'), 'utf8')) as { updatedAt?: unknown }
+      const updated = typeof receipt.updatedAt === 'string' ? Date.parse(receipt.updatedAt) : Number.NaN
+      if (Number.isFinite(updated)) basis = updated
+    } catch {
+      // A copy without a readable receipt falls back to its mtime.
+    }
+    if (!Number.isFinite(basis) || now - basis <= maxAgeMs) continue
+    await rm(dir, { recursive: true, force: true })
+    const index = names.indexOf(name)
+    if (index >= 0) names.splice(index, 1)
+  }
+}
+
 async function writeVerifiedCopyLocked(
   verifiedDir: string,
   bundleId: string,
@@ -574,38 +647,50 @@ async function writeVerifiedCopyLocked(
   const dir = join(verifiedDir, bundleId)
   const maxEntries = limits.maxEntries ?? Number.POSITIVE_INFINITY
   const maxBytes = limits.maxBytes ?? Number.POSITIVE_INFINITY
+  const maxAgeMs = limits.maxAgeMs ?? DEFAULT_VERIFIED_MAX_AGE_MS
   const incoming = (files.archive?.length ?? 0) + Buffer.byteLength(files.manifest, 'utf8') + files.envelope.length + 4 * 1024
   const names = (await readdir(verifiedDir).catch(() => [] as string[])).filter((name) => BUNDLE_ID.test(name))
-  if (!names.includes(bundleId)) {
-    const candidates: Array<{ name: string; bytes: number; mtimeMs: number }> = []
-    for (const name of names) {
-      const path = join(verifiedDir, name)
-      const info = await lstat(path).catch(() => undefined)
-      if (info === undefined) continue
-      let bytes = 0
-      const walk = async (current: string, depth: number): Promise<void> => {
-        if (depth > 3) return
-        for (const child of await readdir(current).catch(() => [] as string[])) {
-          const childPath = join(current, child)
-          const childInfo = await lstat(childPath).catch(() => undefined)
-          if (childInfo === undefined || childInfo.isSymbolicLink()) continue
-          if (childInfo.isDirectory()) await walk(childPath, depth + 1)
-          else if (childInfo.isFile()) bytes += childInfo.size
-        }
-      }
-      await walk(path, 0)
-      candidates.push({ name, bytes, mtimeMs: info.mtimeMs })
+  await pruneVerifiedDirectories(verifiedDir, names, bundleId, maxAgeMs)
+
+  const replacement = names.includes(bundleId)
+  const existingBytes = replacement ? await treeBytes(dir) : 0
+  // Only the delta may be charged on a same-id update. Files that will not be
+  // overwritten (for example a retained archive when an envelope-only fetch
+  // refreshes the same id) stay counted, so subtract only the sizes of the
+  // exact targets this write replaces.
+  let replacedBytes = 0
+  if (replacement) {
+    const targets = ['manifest.json', 'envelope.bin', 'receipt.json']
+    if (files.archive !== undefined) targets.push('bundle.tar.gz')
+    for (const target of targets) {
+      const info = await lstat(join(dir, target)).catch(() => undefined)
+      if (info !== undefined && info.isFile() && !info.isSymbolicLink()) replacedBytes += info.size
     }
-    let entries = candidates.length
-    let bytes = candidates.reduce((sum, entry) => sum + entry.bytes, 0)
-    while (entries + 1 > maxEntries || bytes + incoming > maxBytes) {
-      const oldest = candidates.sort((a, b) => a.mtimeMs - b.mtimeMs)[0]
-      if (oldest === undefined || oldest.name === bundleId) throw new DiagnosticsError('SPOOL_FAILED')
-      await rm(join(verifiedDir, oldest.name), { recursive: true, force: true })
-      candidates.splice(candidates.indexOf(oldest), 1)
-      entries -= 1
-      bytes -= oldest.bytes
+  }
+  const delta = incoming - replacedBytes
+  const candidates: Array<{ name: string; bytes: number; mtimeMs: number }> = []
+  let totalBytes = 0
+  for (const name of names) {
+    const path = join(verifiedDir, name)
+    const info = await lstat(path).catch(() => undefined)
+    if (info === undefined) continue
+    const bytes = name === bundleId ? existingBytes : await treeBytes(path)
+    candidates.push({ name, bytes, mtimeMs: info.mtimeMs })
+    totalBytes += bytes
+  }
+  let projectedEntries = candidates.length + (replacement ? 0 : 1)
+  const evictable = candidates
+    .filter((entry) => entry.name !== bundleId)
+    .sort((a, b) => a.mtimeMs - b.mtimeMs)
+  while (projectedEntries > maxEntries || totalBytes + delta > maxBytes) {
+    const oldest = evictable.shift()
+    if (oldest === undefined) {
+      // Rejected: the existing copy (and every retained file) is left untouched.
+      throw new DiagnosticsError('SPOOL_FAILED')
     }
+    await rm(join(verifiedDir, oldest.name), { recursive: true, force: true })
+    projectedEntries -= 1
+    totalBytes -= oldest.bytes
   }
   await ensureDir(dir)
   if (files.archive !== undefined) await writeAtomic(join(dir, 'bundle.tar.gz'), files.archive)
