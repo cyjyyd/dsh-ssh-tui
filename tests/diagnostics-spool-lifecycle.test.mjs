@@ -8,7 +8,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { prepareBundle } from '../lib/diagnostics/bundle.js'
@@ -559,6 +559,188 @@ test('an existing tombstone that is already outside its window cannot authorize 
     )
     assert.notEqual(await spool.read(bundle.bundleId), undefined, 'the original evidence is preserved')
     assert.ok((await retiredIds(cfg, spool)).includes(bundle.bundleId), 'the existing tombstone is left for inspection')
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+test('a corrupt existing tombstone cannot authorize interrupted recovery', async () => {
+  const fixture = await createDiagnosticsFixture()
+  try {
+    const cfg = config({
+      spoolDir: join(fixture.dir, 'spool'),
+      verifiedDir: join(fixture.dir, 'verified'),
+      maxSpoolEntries: 4,
+    })
+    const { spool, setNow } = await makeSpool(cfg)
+    const bundle = await makeBundle(fixture, 60)
+    await succeed(spool, bundle, cfg)
+    const entry = await spool.read(bundle.bundleId)
+    const copyReceipt = JSON.parse(await readFile(join(cfg.verifiedDir, bundle.bundleId, 'receipt.json'), 'utf8'))
+    const tombstone = {
+      schema: 'dsh-ssh-tui/diagnostics-retired-receipt/v1',
+      retiredAt: new Date(NOW + RETENTION + 1).toISOString(),
+      receipt: entry.receipt,
+      receiptSha256: sha256Hex(canonicalJson(entry.receipt)),
+      verifiedReceiptSha256: sha256Hex(canonicalJson(copyReceipt)),
+    }
+    await mkdir(join(cfg.spoolDir, '.retired'), { recursive: true })
+    const tombstonePath = join(cfg.spoolDir, '.retired', `${bundle.bundleId}.json`)
+
+    // Interrupted retirement: tombstone durable, original still present. Each
+    // tampering keeps the stored digest strings well-formed, so storage alone
+    // cannot be trusted: the payload digest, the record schema and the expected
+    // verified-copy digest are all revalidated before the unlink.
+    setNow(NOW + RETENTION + 1)
+    const tampers = [
+      ['payload digest', record => { record.receipt.failureId = 'e'.repeat(64) }],
+      ['expected copy digest', record => { record.verifiedReceiptSha256 = 'd'.repeat(64) }],
+      ['record schema', record => { record.schema = 'dsh-ssh-tui/diagnostics-retired-receipt/v0' }],
+    ]
+    for (const [label, mutate] of tampers) {
+      const tampered = JSON.parse(JSON.stringify(tombstone))
+      mutate(tampered)
+      await writeFile(tombstonePath, `${canonicalJson(tampered)}\n`)
+      await assert.rejects(
+        spool.retireVerified(bundle.bundleId, cfg),
+        error => error.code === 'SPOOL_FAILED',
+        `${label}: a corrupt existing tombstone must fail closed`,
+      )
+      assert.notEqual(await spool.read(bundle.bundleId), undefined, `${label}: the original evidence is preserved`)
+      assert.deepEqual(await retiredIds(cfg, spool), [bundle.bundleId], `${label}: the tombstone is left for inspection`)
+    }
+    const tampered = JSON.parse(JSON.stringify(tombstone))
+    tampered.receipt.failureId = 'e'.repeat(64)
+    assert.equal(await spool.findByFailureId(tampered.receipt.failureId, cfg), undefined, 'the tampered identity is not trusted')
+
+    // Restoring the authentic payload completes the interrupted recovery and
+    // keeps dedupe across a fresh SpoolStore (restart).
+    await writeFile(tombstonePath, `${canonicalJson(tombstone)}\n`)
+    const restarted = new SpoolStore(cfg.spoolDir, {
+      now: () => NOW + RETENTION + 1,
+      verifiedOriginalRetentionMs: RETENTION,
+      retiredMaxAgeMs: DEDUPE_WINDOW,
+      retiredMaxEntries: 8,
+      retiredMaxBytes: 64 * 1024,
+    })
+    assert.equal(await restarted.retireVerified(bundle.bundleId, cfg), true)
+    assert.equal(await restarted.read(bundle.bundleId), undefined, 'the recovered original is unlinked')
+    const found = await restarted.findByFailureId(entry.receipt.failureId, cfg)
+    assert.equal(found?.receipt.bundleId, bundle.bundleId)
+    const replay = await restarted.enqueue(bundle, cfg, 1, entry.receipt.failureId)
+    assert.equal(replay.failureId, entry.receipt.failureId)
+    assert.equal(replay.state, 'verified', 'a restart still dedupes through the compact tombstone')
+    assert.deepEqual(await spoolIds(cfg.spoolDir), [], 'dedupe does not recreate an active entry')
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+test('a competing verified-copy write cannot evict the copy during retirement', async () => {
+  const fixture = await createDiagnosticsFixture()
+  try {
+    const cfg = config({
+      spoolDir: join(fixture.dir, 'spool'),
+      verifiedDir: join(fixture.dir, 'verified'),
+      maxSpoolEntries: 4,
+    })
+    const { spool, setNow } = await makeSpool(cfg)
+    const victim = await makeBundle(fixture, 61)
+    const rival = await makeBundle(fixture, 62)
+    await succeed(spool, victim, cfg)
+    await succeed(spool, rival, cfg)
+    setNow(NOW + RETENTION + 1)
+
+    const originalMakeRoom = spool.makeRetiredRoom.bind(spool)
+    let competitorOutcome
+    spool.makeRetiredRoom = async bytes => {
+      // This hook runs after verification completes and before the tombstone
+      // and unlink. With the handoff lock held, the competing writer must time
+      // out instead of evicting the just-verified copy.
+      competitorOutcome = await writeVerifiedCopy(cfg.verifiedDir, rival.bundleId, {
+        archive: rival.archive,
+        manifest: canonicalJson(rival.manifest),
+        envelope: rival.envelope,
+        receipt: JSON.parse(await readFile(join(cfg.verifiedDir, rival.bundleId, 'receipt.json'), 'utf8')),
+      }, { maxEntries: 1, maxBytes: cfg.maxSpoolBytes }).then(() => 'evicted', error => error.code)
+      return originalMakeRoom(bytes)
+    }
+
+    assert.equal(await spool.retireVerified(victim.bundleId, cfg), true)
+    assert.equal(competitorOutcome, 'SPOOL_FAILED', 'the competing writer may not acquire the verified lock mid-handoff')
+    assert.notEqual(
+      await stat(join(cfg.verifiedDir, victim.bundleId, 'receipt.json')).catch(() => undefined),
+      undefined,
+      'the verified copy is still present when the original is removed',
+    )
+    assert.equal(await spool.read(victim.bundleId), undefined)
+    assert.ok((await retiredIds(cfg, spool)).includes(victim.bundleId))
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+test('retirement refuses to unlink when the verified copy disappears at commit', async () => {
+  const fixture = await createDiagnosticsFixture()
+  try {
+    const cfg = config({
+      spoolDir: join(fixture.dir, 'spool'),
+      verifiedDir: join(fixture.dir, 'verified'),
+      maxSpoolEntries: 4,
+    })
+    const { spool, setNow } = await makeSpool(cfg)
+    const victim = await makeBundle(fixture, 63)
+    await succeed(spool, victim, cfg)
+    setNow(NOW + RETENTION + 1)
+
+    const originalMakeRoom = spool.makeRetiredRoom.bind(spool)
+    spool.makeRetiredRoom = async bytes => {
+      await rm(join(cfg.verifiedDir, victim.bundleId), { recursive: true, force: true })
+      return originalMakeRoom(bytes)
+    }
+
+    await assert.rejects(
+      spool.retireVerified(victim.bundleId, cfg),
+      error => error.code === 'INTEGRITY_FAILED',
+      'a vanished copy must not become a silent deletion',
+    )
+    assert.notEqual(await spool.read(victim.bundleId), undefined, 'the original evidence is preserved')
+    assert.deepEqual(await retiredIds(cfg, spool), [], 'no tombstone is committed without the copy')
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+test('retirement respects the bounded verified-lock timeout and preserves the original', async () => {
+  const fixture = await createDiagnosticsFixture()
+  try {
+    const cfg = config({
+      spoolDir: join(fixture.dir, 'spool'),
+      verifiedDir: join(fixture.dir, 'verified'),
+      maxSpoolEntries: 4,
+    })
+    const { spool, setNow } = await makeSpool(cfg)
+    const bundle = await makeBundle(fixture, 64)
+    await succeed(spool, bundle, cfg)
+    setNow(NOW + RETENTION + 1)
+
+    const lockPath = join(cfg.verifiedDir, '.admission.lock')
+    const handle = await open(lockPath, 'wx', 0o600)
+    try {
+      await assert.rejects(
+        spool.retireVerified(bundle.bundleId, cfg),
+        error => error.code === 'SPOOL_FAILED',
+        'a held verified lock makes retirement fail closed within the bounded wait',
+      )
+      assert.notEqual(await spool.read(bundle.bundleId), undefined)
+      assert.deepEqual(await retiredIds(cfg, spool), [])
+    } finally {
+      await handle.close()
+      await rm(lockPath, { force: true })
+    }
+
+    assert.equal(await spool.retireVerified(bundle.bundleId, cfg), true)
+    assert.equal(await spool.read(bundle.bundleId), undefined)
   } finally {
     await fixture.cleanup()
   }

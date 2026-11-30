@@ -433,44 +433,52 @@ export class SpoolStore {
    * be the same identity/destination, and independently hash to the remote
    * locator recorded in the original receipt. Missing, corrupt or mismatched
    * copies throw and leave the original evidence untouched.
+   *
+   * The caller must hold the verified-copy admission lock. Keeping verification
+   * and the subsequent tombstone/unlink handoff under one lock prevents a
+   * competing `writeVerifiedCopy` from evicting the checked copy in between.
    */
-  private async verifyRetiredCopy(
+  private async verifyRetiredCopyLocked(
     entry: SpoolEntry,
     config: DiagnosticsConfig,
   ): Promise<{ receipt: DiagnosticReceipt; digest: string }> {
     const dir = join(config.verifiedDir, entry.bundleId)
-    await ensureDir(config.verifiedDir)
-    const release = await acquireLock(join(config.verifiedDir, '.admission.lock'))
+    const raw = await readFile(join(dir, 'receipt.json'), 'utf8').catch(() => undefined)
+    if (raw === undefined) throw new DiagnosticsError('INTEGRITY_FAILED')
+    let parsed: unknown
     try {
-      const raw = await readFile(join(dir, 'receipt.json'), 'utf8').catch(() => undefined)
-      if (raw === undefined) throw new DiagnosticsError('INTEGRITY_FAILED')
-      let parsed: unknown
-      try {
-        parsed = JSON.parse(raw)
-      } catch {
-        throw new DiagnosticsError('INTEGRITY_FAILED')
-      }
-      if (!isReceipt(parsed)) throw new DiagnosticsError('INTEGRITY_FAILED')
-      validateReceipt(parsed)
-      const expected = entry.receipt.remote
-      if (parsed.state !== 'verified' || parsed.bundleId !== entry.bundleId ||
-        parsed.destinationFingerprint !== entry.receipt.destinationFingerprint ||
-        parsed.remote === null || expected === null || !sameRemote(parsed.remote, expected)) {
-        throw new DiagnosticsError('INTEGRITY_FAILED')
-      }
-      const manifest = await readRegularFile(join(dir, 'manifest.json'))
-      const envelope = await readRegularFile(join(dir, 'envelope.bin'))
-      const archive = await readRegularFile(join(dir, 'bundle.tar.gz'))
-      if (sha256Hex(manifest) !== expected.manifestSha256 ||
-        sha256Hex(envelope) !== expected.envelopeSha256 ||
-        archive.length !== expected.archiveBytes ||
-        sha256Hex(archive) !== expected.archiveSha256) {
-        throw new DiagnosticsError('INTEGRITY_FAILED')
-      }
-      return { receipt: parsed, digest: sha256Hex(canonicalJson(parsed)) }
-    } finally {
-      await release()
+      parsed = JSON.parse(raw)
+    } catch {
+      throw new DiagnosticsError('INTEGRITY_FAILED')
     }
+    if (!isReceipt(parsed)) throw new DiagnosticsError('INTEGRITY_FAILED')
+    validateReceipt(parsed)
+    const expected = entry.receipt.remote
+    if (parsed.state !== 'verified' || parsed.bundleId !== entry.bundleId ||
+      parsed.destinationFingerprint !== entry.receipt.destinationFingerprint ||
+      parsed.remote === null || expected === null || !sameRemote(parsed.remote, expected)) {
+      throw new DiagnosticsError('INTEGRITY_FAILED')
+    }
+    const manifest = await readRegularFile(join(dir, 'manifest.json'))
+    const envelope = await readRegularFile(join(dir, 'envelope.bin'))
+    const archive = await readRegularFile(join(dir, 'bundle.tar.gz'))
+    if (sha256Hex(manifest) !== expected.manifestSha256 ||
+      sha256Hex(envelope) !== expected.envelopeSha256 ||
+      archive.length !== expected.archiveBytes ||
+      sha256Hex(archive) !== expected.archiveSha256) {
+      throw new DiagnosticsError('INTEGRITY_FAILED')
+    }
+    return { receipt: parsed, digest: sha256Hex(canonicalJson(parsed)) }
+  }
+
+  /** Every artifact of the checked copy must still be a regular file at commit. */
+  private async verifiedCopyPresent(entry: SpoolEntry, config: DiagnosticsConfig): Promise<boolean> {
+    const dir = join(config.verifiedDir, entry.bundleId)
+    for (const name of ['bundle.tar.gz', 'manifest.json', 'envelope.bin', 'receipt.json']) {
+      const info = await lstat(join(dir, name)).catch(() => undefined)
+      if (info === undefined || !info.isFile() || info.isSymbolicLink()) return false
+    }
+    return true
   }
 
   /** Retire one aged, verified original only after its verified copy checks out. */
@@ -484,49 +492,82 @@ export class SpoolStore {
     if (receipt.destinationFingerprint !== config.destinationFingerprint) return false
     const basis = Date.parse(receipt.verifiedAt ?? receipt.updatedAt)
     if (!Number.isFinite(basis) || now - basis <= this.verifiedOriginalRetentionMs) return false
-    const copy = await this.verifyRetiredCopy(entry, config)
-    const record: RetiredRecord = {
-      schema: RETIRED_SCHEMA,
-      retiredAt: new Date(now).toISOString(),
-      receipt: JSON.parse(JSON.stringify(receipt)) as DiagnosticReceipt,
-      receiptSha256: sha256Hex(canonicalJson(receipt)),
-      verifiedReceiptSha256: copy.digest,
-    }
-    const target = join(this.retiredDir, `${entry.bundleId}.json`)
-    const existingRaw = await readFile(target, 'utf8').catch(() => undefined)
-    let existingRecord: RetiredRecord | undefined
-    if (existingRaw !== undefined) {
-      let existing: unknown
-      try {
-        existing = JSON.parse(existingRaw)
-      } catch {
+
+    // Hold the verified-copy admission lock from independent re-verification
+    // through the durable tombstone commit and the original unlink. A competing
+    // writer therefore cannot evict the checked copy in the handoff window.
+    await ensureDir(config.verifiedDir)
+    const release = await acquireLock(join(config.verifiedDir, '.admission.lock'))
+    try {
+      const copy = await this.verifyRetiredCopyLocked(entry, config)
+      const record: RetiredRecord = {
+        schema: RETIRED_SCHEMA,
+        retiredAt: new Date(now).toISOString(),
+        receipt: JSON.parse(JSON.stringify(receipt)) as DiagnosticReceipt,
+        receiptSha256: sha256Hex(canonicalJson(receipt)),
+        verifiedReceiptSha256: copy.digest,
+      }
+      const target = join(this.retiredDir, `${entry.bundleId}.json`)
+      const existingRaw = await readFile(target, 'utf8').catch(() => undefined)
+      let existingRecord: RetiredRecord | undefined
+      if (existingRaw !== undefined) {
+        let existing: unknown
+        try {
+          existing = JSON.parse(existingRaw)
+        } catch {
+          throw new DiagnosticsError('SPOOL_FAILED')
+        }
+        if (!isRetiredRecord(existing)) throw new DiagnosticsError('SPOOL_FAILED')
+        // Never trust the stored digest strings alone: recompute the payload
+        // digest and require the tombstone to describe the same occurrence and
+        // the exact verified copy that was just re-checked. A crash may leave a
+        // durable tombstone next to the original; a corrupt one must fail closed
+        // and keep the only retryable evidence instead of unlinking it.
+        validateReceipt(existing.receipt)
+        if (sha256Hex(canonicalJson(existing.receipt)) !== existing.receiptSha256) {
+          throw new DiagnosticsError('SPOOL_FAILED')
+        }
+        if (existing.receiptSha256 !== record.receiptSha256 ||
+          existing.verifiedReceiptSha256 !== copy.digest ||
+          existing.receipt.bundleId !== receipt.bundleId ||
+          existing.receipt.failureId !== receipt.failureId ||
+          existing.receipt.destinationFingerprint !== receipt.destinationFingerprint ||
+          existing.receipt.state !== receipt.state ||
+          existing.receipt.remote === null || receipt.remote === null ||
+          !sameRemote(existing.receipt.remote, receipt.remote)) {
+          throw new DiagnosticsError('SPOOL_FAILED')
+        }
+        existingRecord = existing
+      }
+      // Never delete the original on the strength of a tombstone that is already
+      // outside its dedupe window (e.g. a malformed retiredAt fallback): that
+      // would leave the occurrence with zero retry identity. Keep the evidence
+      // and fail closed instead.
+      const tombstoneBasis = retiredBasis(existingRecord ?? record)
+      if (!Number.isFinite(tombstoneBasis) || now - tombstoneBasis > this.retiredMaxAgeMs) {
         throw new DiagnosticsError('SPOOL_FAILED')
       }
-      if (!isRetiredRecord(existing) ||
-        existing.receiptSha256 !== record.receiptSha256 ||
-        existing.verifiedReceiptSha256 !== record.verifiedReceiptSha256) {
-        throw new DiagnosticsError('SPOOL_FAILED')
+      if (existingRecord === undefined) {
+        const body = Buffer.from(`${canonicalJson(record)}\n`)
+        await ensureDir(this.retiredDir)
+        await this.makeRetiredRoom(body.length)
+        if (!(await this.verifiedCopyPresent(entry, config))) {
+          throw new DiagnosticsError('INTEGRITY_FAILED')
+        }
+        await writeAtomic(target, body)
       }
-      existingRecord = existing
+      // The tombstone is durable first; a crash before this unlink is recovered by
+      // the next sweep, which sees the same tombstone and retries the removal.
+      // Re-check under the still-held lock: a copy that vanished at commit must
+      // never turn retirement into a silent deletion.
+      if (!(await this.verifiedCopyPresent(entry, config))) {
+        throw new DiagnosticsError('INTEGRITY_FAILED')
+      }
+      await rm(entry.dir, { recursive: true, force: true })
+      return true
+    } finally {
+      await release()
     }
-    // Never delete the original on the strength of a tombstone that is already
-    // outside its dedupe window (e.g. a malformed retiredAt fallback): that
-    // would leave the occurrence with zero retry identity. Keep the evidence
-    // and fail closed instead.
-    const tombstoneBasis = retiredBasis(existingRecord ?? record)
-    if (!Number.isFinite(tombstoneBasis) || now - tombstoneBasis > this.retiredMaxAgeMs) {
-      throw new DiagnosticsError('SPOOL_FAILED')
-    }
-    if (existingRecord === undefined) {
-      const body = Buffer.from(`${canonicalJson(record)}\n`)
-      await ensureDir(this.retiredDir)
-      await this.makeRetiredRoom(body.length)
-      await writeAtomic(target, body)
-    }
-    // The tombstone is durable first; a crash before this unlink is recovered by
-    // the next sweep, which sees the same tombstone and retries the removal.
-    await rm(entry.dir, { recursive: true, force: true })
-    return true
   }
 
   private async retireAgedVerifiedLocked(config: DiagnosticsConfig, now: number): Promise<void> {
