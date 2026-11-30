@@ -9,7 +9,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { access, link, mkdir, open, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { access, link, mkdir, open, readFile, readdir, readlink, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -779,10 +780,10 @@ async function waitForExit(child, timeout = 10_000) {
   ]).finally(() => clearTimeout(timer))
 }
 
-function childProcess(script, args) {
+function childProcess(script, args, env = {}) {
   const child = spawn(process.execPath, [script, ...args], {
     cwd: process.cwd(),
-    env: process.env,
+    env: { ...process.env, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let stderr = ''
@@ -790,12 +791,27 @@ function childProcess(script, args) {
   return { child, stderr: () => stderr }
 }
 
-async function spawnEnqueueHolder(fixture, cfg, { name, bundleId, mode = 'hold', maxEntries = 8 }) {
+async function spawnEnqueueHolder(fixture, cfg, { name, bundleId, mode = 'hold', maxEntries = 8, env = {} }) {
   const script = join(fixture.dir, `lock-holder-${name}.mjs`)
   await writeFile(script, `
 import { access, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { SpoolStore } from ${JSON.stringify(SPOOL_LIB)}
+import * as spoolModule from ${JSON.stringify(SPOOL_LIB)}
+const { SpoolStore } = spoolModule
+
+if (process.env.DSH_LOCK_PROBE_READY) {
+  if (typeof spoolModule.setAdmissionLockProbeForTest === 'function') {
+    spoolModule.setAdmissionLockProbeForTest(async point => {
+      if (point !== process.env.DSH_LOCK_PROBE_POINT) return
+      await writeFile(process.env.DSH_LOCK_PROBE_READY, '')
+      for (;;) {
+        try { await access(process.env.DSH_LOCK_PROBE_GO); break } catch { await new Promise(resolve => setTimeout(resolve, 10)) }
+      }
+    })
+  } else {
+    await writeFile(process.env.DSH_LOCK_PROBE_READY + '.missing', '')
+  }
+}
 
 const [spoolDir, verifiedDir, ready, go, bundleId, mode, maxEntries, name] = process.argv.slice(2)
 const cfg = {
@@ -830,7 +846,7 @@ try {
 `)
   const ready = join(fixture.dir, `lock-ready-${name}`)
   const go = join(fixture.dir, `lock-go-${name}`)
-  const proc = childProcess(script, [cfg.spoolDir, cfg.verifiedDir, ready, go, bundleId, mode, String(maxEntries), name])
+  const proc = childProcess(script, [cfg.spoolDir, cfg.verifiedDir, ready, go, bundleId, mode, String(maxEntries), name], env)
   return { ...proc, name, ready, go }
 }
 
@@ -1089,14 +1105,16 @@ test('PID reuse is treated as abandonment while a matching PID stays live', { sk
   const token = 'cd'.repeat(16)
   const ownerPath = join(cfg.spoolDir, `.admission.lock.owner-${token}.json`)
   const bootId = (await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim()
+  const pidNs = await readlink('/proc/self/ns/pid')
   const owner = {
-    schema: 'dsh-ssh-tui/diagnostics-admission-owner/v1',
+    schema: 'dsh-ssh-tui/diagnostics-admission-owner/v2',
     token,
     pid: process.pid,
     // Same PID, different start time: the original process is gone and the
     // number was reused. A matching PID alone must not keep the lock.
     startTime: '0',
     bootId,
+    pidNs,
     createdAt: new Date().toISOString(),
   }
   try {
@@ -1209,6 +1227,406 @@ test('an aged live verified-copy owner cannot be displaced during retirement', a
       await stat(join(cfg.verifiedDir, victim.bundleId, 'receipt.json')).catch(() => undefined),
       undefined,
     )
+  } finally {
+    await stopChild(holder)
+    await fixture.cleanup()
+  }
+})
+
+// --- G6/F1M lock identity and transition fencing regressions ----------------
+
+const LOCK_OWNER_SCHEMA = 'dsh-ssh-tui/diagnostics-admission-owner/v2'
+const TRANSITION = '.admission.lock.transition'
+
+async function procIdentity() {
+  if (process.platform !== 'linux') return { startTime: null, bootId: null, pidNs: null }
+  const bootId = (await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim()
+  const pidNs = await readlink('/proc/self/ns/pid')
+  const raw = await readFile(`/proc/${process.pid}/stat`, 'utf8')
+  const close = raw.lastIndexOf(')')
+  const fields = raw.slice(close + 1).trim().split(/\s+/)
+  return { startTime: fields[19], bootId, pidNs }
+}
+
+async function lockOwnerBody(overrides = {}) {
+  const identity = await procIdentity()
+  return {
+    schema: LOCK_OWNER_SCHEMA,
+    token: randomBytes(16).toString('hex'),
+    pid: process.pid,
+    startTime: identity.startTime,
+    bootId: identity.bootId,
+    pidNs: identity.pidNs,
+    createdAt: new Date().toISOString(),
+    ...overrides,
+  }
+}
+
+async function writeCanonicalOwner(dir, name, body) {
+  const ownerPath = join(dir, `${name}.owner-${body.token}.json`)
+  await writeFile(ownerPath, `${JSON.stringify(body)}\n`)
+  const canonical = join(dir, name)
+  await rm(canonical, { force: true })
+  await link(ownerPath, canonical)
+  return { canonical, ownerPath }
+}
+
+async function enqueueRejected(spool, bundle, cfg) {
+  try {
+    await spool.enqueue(bundle, cfg, 1)
+    return false
+  } catch (error) {
+    return error.code === 'SPOOL_FAILED'
+  }
+}
+
+test('a malformed start time cannot reclaim a live owner', { skip: process.platform !== 'linux' }, async () => {
+  const fixture = await createDiagnosticsFixture()
+  const cfg = config({
+    spoolDir: join(fixture.dir, 'spool'),
+    verifiedDir: join(fixture.dir, 'verified'),
+    maxSpoolEntries: 2,
+  })
+  const { spool } = await makeSpool(cfg)
+  const holder = await spawnEnqueueHolder(fixture, cfg, { name: 'malformed-start', bundleId: lockBundleId(20) })
+  let ownerPath
+  try {
+    await waitForFile(holder.ready)
+    const lockPath = join(cfg.spoolDir, '.admission.lock')
+    const current = JSON.parse(await readFile(lockPath, 'utf8'))
+    const malformed = {
+      ...current,
+      // The shape is still readable by the F1L code: only the identity field is
+      // corrupt. An unvalidated start time compares unequal and looks like PID
+      // reuse even though the recorded child is alive.
+      schema: 'dsh-ssh-tui/diagnostics-admission-owner/v1',
+      token: 'ab'.repeat(16),
+      startTime: 'not-a-proc-starttime',
+    }
+    ;({ ownerPath } = await writeCanonicalOwner(cfg.spoolDir, '.admission.lock', malformed))
+    const bundle = await makeBundle(fixture, 20)
+    assert.equal(
+      await enqueueRejected(spool, bundle, cfg),
+      true,
+      'a malformed start time is not proof that the live child exited',
+    )
+    assert.equal(await pathExists(lockPath), true, 'the live owner lock is preserved')
+    assert.equal(holder.child.exitCode, null, 'the recorded child is still running')
+  } finally {
+    if (ownerPath !== undefined) await rm(ownerPath, { force: true })
+    await stopChild(holder)
+    await fixture.cleanup()
+  }
+})
+
+test('a malformed boot id cannot reclaim a live owner', { skip: process.platform !== 'linux' }, async () => {
+  const fixture = await createDiagnosticsFixture()
+  const cfg = config({
+    spoolDir: join(fixture.dir, 'spool'),
+    verifiedDir: join(fixture.dir, 'verified'),
+    maxSpoolEntries: 2,
+  })
+  const { spool } = await makeSpool(cfg)
+  const holder = await spawnEnqueueHolder(fixture, cfg, { name: 'malformed-boot', bundleId: lockBundleId(21) })
+  let ownerPath
+  try {
+    await waitForFile(holder.ready)
+    const lockPath = join(cfg.spoolDir, '.admission.lock')
+    const current = JSON.parse(await readFile(lockPath, 'utf8'))
+    const malformed = {
+      ...current,
+      schema: 'dsh-ssh-tui/diagnostics-admission-owner/v1',
+      token: 'bc'.repeat(16),
+      bootId: 'not-a-boot-uuid',
+    }
+    ;({ ownerPath } = await writeCanonicalOwner(cfg.spoolDir, '.admission.lock', malformed))
+    const bundle = await makeBundle(fixture, 21)
+    assert.equal(
+      await enqueueRejected(spool, bundle, cfg),
+      true,
+      'a malformed boot id is not proof of a different boot',
+    )
+    assert.equal(await pathExists(lockPath), true)
+    assert.equal(holder.child.exitCode, null)
+  } finally {
+    if (ownerPath !== undefined) await rm(ownerPath, { force: true })
+    await stopChild(holder)
+    await fixture.cleanup()
+  }
+})
+
+test('an old-schema owner record fails closed instead of being reclaimed', { skip: process.platform !== 'linux' }, async () => {
+  const fixture = await createDiagnosticsFixture()
+  const cfg = config({
+    spoolDir: join(fixture.dir, 'spool'),
+    verifiedDir: join(fixture.dir, 'verified'),
+    maxSpoolEntries: 2,
+  })
+  const { spool } = await makeSpool(cfg)
+  const identity = await procIdentity()
+  const owner = {
+    schema: 'dsh-ssh-tui/diagnostics-admission-owner/v1',
+    token: 'cd'.repeat(16),
+    pid: process.pid,
+    startTime: '0',
+    bootId: identity.bootId,
+    createdAt: new Date().toISOString(),
+  }
+  let ownerPath
+  try {
+    ;({ ownerPath } = await writeCanonicalOwner(cfg.spoolDir, '.admission.lock', owner))
+    const lockPath = join(cfg.spoolDir, '.admission.lock')
+    const bundle = await makeBundle(fixture, 22)
+    assert.equal(
+      await enqueueRejected(spool, bundle, cfg),
+      true,
+      'a pre-observation-domain record cannot prove abandonment',
+    )
+    assert.equal(await pathExists(lockPath), true, 'the old record is preserved for manual recovery')
+  } finally {
+    if (ownerPath !== undefined) await rm(ownerPath, { force: true })
+    await fixture.cleanup()
+  }
+})
+
+test('a v2 owner with a malformed start time cannot reclaim a live child', { skip: process.platform !== 'linux' }, async () => {
+  const fixture = await createDiagnosticsFixture()
+  const cfg = config({
+    spoolDir: join(fixture.dir, 'spool'),
+    verifiedDir: join(fixture.dir, 'verified'),
+    maxSpoolEntries: 2,
+  })
+  const { spool } = await makeSpool(cfg)
+  const holder = await spawnEnqueueHolder(fixture, cfg, { name: 'v2-malformed', bundleId: lockBundleId(23) })
+  let ownerPath
+  try {
+    await waitForFile(holder.ready)
+    const current = JSON.parse(await readFile(join(cfg.spoolDir, '.admission.lock'), 'utf8'))
+    const malformed = { ...current, token: 'de'.repeat(16), startTime: 'not-a-proc-starttime' }
+    ;({ ownerPath } = await writeCanonicalOwner(cfg.spoolDir, '.admission.lock', malformed))
+    assert.equal(await enqueueRejected(spool, await makeBundle(fixture, 23), cfg), true)
+    assert.equal(holder.child.exitCode, null)
+  } finally {
+    if (ownerPath !== undefined) await rm(ownerPath, { force: true })
+    await stopChild(holder)
+    await fixture.cleanup()
+  }
+})
+
+test('lock identity classification fails closed for unverifiable observations', { skip: process.platform !== 'linux' }, async () => {
+  const spoolModule = await import('../lib/diagnostics/spool.js')
+  assert.equal(
+    typeof spoolModule.classifyAdmissionLockOwner,
+    'function',
+    'the observation-domain classifier must be inspectable',
+  )
+  const identity = await procIdentity()
+  const owner = {
+    schema: LOCK_OWNER_SCHEMA,
+    token: 'ef'.repeat(16),
+    pid: process.pid,
+    startTime: identity.startTime,
+    bootId: identity.bootId,
+    pidNs: identity.pidNs,
+    createdAt: new Date().toISOString(),
+  }
+  const domain = { bootId: identity.bootId, pidNs: identity.pidNs }
+  const classify = spoolModule.classifyAdmissionLockOwner
+  const ok = { kind: 'ok', state: 'R', startTime: identity.startTime }
+  assert.equal(classify(owner, { ...domain, proc: ok }), 'live')
+  assert.equal(classify({ ...owner, startTime: '0' }, { ...domain, proc: ok }), 'abandoned')
+  assert.equal(classify({ ...owner, startTime: 'not-a-proc-starttime' }, { ...domain, proc: ok }), 'unknown')
+  assert.equal(classify({ ...owner, bootId: 'not-a-boot-uuid' }, { ...domain, proc: ok }), 'unknown')
+  assert.equal(classify({ ...owner, pidNs: 'pid:[1]' }, { ...domain, proc: ok }), 'unknown')
+  assert.equal(classify(owner, { ...domain, proc: { kind: 'denied', code: 'EACCES' } }), 'unknown')
+  assert.equal(classify(owner, { ...domain, proc: { kind: 'invalid' } }), 'unknown')
+  assert.equal(classify(owner, { ...domain, proc: { kind: 'error', code: 'EIO' } }), 'unknown')
+  assert.equal(
+    classify(owner, { bootId: '00000000-0000-0000-0000-000000000000', pidNs: identity.pidNs, proc: ok }),
+    'unknown',
+    'a mismatched boot is a different observation domain, not abandonment',
+  )
+  assert.equal(classify(owner, { ...domain, proc: { kind: 'absent' } }), 'abandoned')
+  assert.equal(classify({ ...owner, pidNs: null }, { ...domain, proc: ok }), 'unknown')
+  assert.equal(classify(owner, { bootId: null, pidNs: null, proc: ok }), 'unknown')
+})
+
+test('a held transition blocks supported admission until it is released', async () => {
+  const fixture = await createDiagnosticsFixture()
+  const cfg = config({
+    spoolDir: join(fixture.dir, 'spool'),
+    verifiedDir: join(fixture.dir, 'verified'),
+    maxSpoolEntries: 2,
+  })
+  const { spool } = await makeSpool(cfg)
+  const body = await lockOwnerBody()
+  const { canonical, ownerPath } = await writeCanonicalOwner(cfg.spoolDir, TRANSITION, body)
+  try {
+    const bundle = await makeBundle(fixture, 24)
+    const started = Date.now()
+    assert.equal(
+      await enqueueRejected(spool, bundle, cfg),
+      true,
+      'a held transition must serialize supported admission',
+    )
+    assert.ok(Date.now() - started >= 1_500, 'the bounded wait is preserved')
+    assert.equal(await pathExists(join(cfg.spoolDir, '.admission.lock')), false)
+    assert.equal(await spool.read(bundle.bundleId), undefined)
+    await rm(canonical, { force: true })
+    await rm(ownerPath, { force: true })
+    assert.equal((await spool.enqueue(bundle, cfg, 1)).state, 'pending', 'admission resumes after release')
+  } finally {
+    await rm(canonical, { force: true })
+    await rm(ownerPath, { force: true })
+    await fixture.cleanup()
+  }
+})
+
+test('an externally replaced release link is restored without a third acquisition', async () => {
+  const fixture = await createDiagnosticsFixture()
+  const cfg = config({
+    spoolDir: join(fixture.dir, 'spool'),
+    verifiedDir: join(fixture.dir, 'verified'),
+    maxSpoolEntries: 2,
+  })
+  const { spool } = await makeSpool(cfg)
+  const releasingBundle = lockBundleId(25)
+  const thirdBundle = lockBundleId(26)
+  const probeReady = join(fixture.dir, 'release-probe-ready')
+  const probeGo = join(fixture.dir, 'release-probe-go')
+  const holder = await spawnEnqueueHolder(fixture, cfg, {
+    name: 'release-barrier',
+    bundleId: releasingBundle,
+    env: {
+      DSH_LOCK_PROBE_READY: probeReady,
+      DSH_LOCK_PROBE_GO: probeGo,
+      DSH_LOCK_PROBE_POINT: 'release:owner-checked',
+    },
+  })
+  let third
+  let successorOwner
+  try {
+    await waitForFile(holder.ready)
+    await writeFile(holder.go, '')
+    await Promise.race([waitForFile(probeReady), waitForFile(`${probeReady}.missing`)])
+    assert.equal(
+      await pathExists(probeReady),
+      true,
+      'the release must expose a deterministic point between ownership check and mutation',
+    )
+    const lockPath = join(cfg.spoolDir, '.admission.lock')
+    const successor = await lockOwnerBody()
+    ;({ ownerPath: successorOwner } = await writeCanonicalOwner(cfg.spoolDir, '.admission.lock', successor))
+    third = await spawnEnqueueHolder(fixture, cfg, { name: 'after-restore', bundleId: thirdBundle })
+    await new Promise(resolve => setTimeout(resolve, 300))
+    await writeFile(probeGo, '')
+    const [holderExit, thirdExit] = await Promise.all([
+      waitForExit(holder.child),
+      waitForExit(third.child),
+    ])
+    assert.equal(holderExit.code, 0, `the releasing owner completes: ${holder.stderr()}`)
+    assert.equal(thirdExit.code, 2, 'the third acquisition times out and fails closed')
+    assert.equal(await readFile(join(cfg.spoolDir, '.lock-error-after-restore'), 'utf8'), 'SPOOL_FAILED')
+    assert.equal(await pathExists(lockPath), true, 'the successor lock is restored, not deleted')
+    assert.equal(
+      JSON.parse(await readFile(lockPath, 'utf8')).token,
+      successor.token,
+      'the successor identity survives the external replacement',
+    )
+    assert.equal(await pathExists(successorOwner), true)
+    assert.equal(await spool.read(thirdBundle), undefined, 'the third acquisition wrote no evidence')
+    assert.notEqual(await spool.read(releasingBundle), undefined, 'the release completed its own admission')
+  } finally {
+    await stopChild(third)
+    await stopChild(holder)
+    await fixture.cleanup()
+  }
+})
+
+test('an externally replaced reclaim link is restored before acquisition', { skip: process.platform !== 'linux' }, async () => {
+  const fixture = await createDiagnosticsFixture()
+  const cfg = config({
+    spoolDir: join(fixture.dir, 'spool'),
+    verifiedDir: join(fixture.dir, 'verified'),
+    maxSpoolEntries: 2,
+  })
+  const { spool } = await makeSpool(cfg)
+  const probeReady = join(fixture.dir, 'reclaim-probe-ready')
+  const probeGo = join(fixture.dir, 'reclaim-probe-go')
+  // A same-domain record whose start time does not match the live process is
+  // positive PID-reuse evidence on this exact base; the reclaim path then runs
+  // its check -> rename transition and must not capture a replacement.
+  const stale = await lockOwnerBody({ token: 'fa'.repeat(16), startTime: '0' })
+  const { ownerPath: staleOwner } = await writeCanonicalOwner(cfg.spoolDir, '.admission.lock', stale)
+  const holder = await spawnEnqueueHolder(fixture, cfg, {
+    name: 'reclaim-barrier',
+    bundleId: lockBundleId(27),
+    env: {
+      DSH_LOCK_PROBE_READY: probeReady,
+      DSH_LOCK_PROBE_GO: probeGo,
+      DSH_LOCK_PROBE_POINT: 'reclaim:owner-checked',
+    },
+  })
+  let successorOwner
+  try {
+    await Promise.race([waitForFile(probeReady), waitForFile(`${probeReady}.missing`)])
+    assert.equal(
+      await pathExists(probeReady),
+      true,
+      'the reclaim must expose a deterministic point between ownership check and mutation',
+    )
+    const lockPath = join(cfg.spoolDir, '.admission.lock')
+    const successor = await lockOwnerBody()
+    ;({ ownerPath: successorOwner } = await writeCanonicalOwner(cfg.spoolDir, '.admission.lock', successor))
+    await writeFile(probeGo, '')
+    const exit = await waitForExit(holder.child)
+    assert.equal(exit.code, 2, `the contender times out instead of stealing: ${holder.stderr()}`)
+    assert.equal(await readFile(join(cfg.spoolDir, '.lock-error-reclaim-barrier'), 'utf8'), 'SPOOL_FAILED')
+    assert.equal(await pathExists(lockPath), true)
+    assert.equal(
+      JSON.parse(await readFile(lockPath, 'utf8')).token,
+      successor.token,
+      'the replacement is restored instead of being captured',
+    )
+    assert.equal(await spool.read(lockBundleId(27)), undefined)
+  } finally {
+    await rm(staleOwner, { force: true })
+    await stopChild(holder)
+    await fixture.cleanup()
+  }
+})
+
+test('replacing the spool lock during retirement aborts before tombstone and unlink', async () => {
+  const fixture = await createDiagnosticsFixture()
+  const cfg = config({
+    spoolDir: join(fixture.dir, 'spool'),
+    verifiedDir: join(fixture.dir, 'verified'),
+    maxSpoolEntries: 4,
+  })
+  const { spool, setNow } = await makeSpool(cfg)
+  const bundle = await makeBundle(fixture, 28)
+  await succeed(spool, bundle, cfg)
+  setNow(NOW + RETENTION + 1)
+  const holder = await spawnRetireHolder(fixture, cfg, {
+    name: 'verified',
+    bundleId: bundle.bundleId,
+    fakeNow: NOW + RETENTION + 1,
+  })
+  let successorOwner
+  try {
+    await waitForFile(holder.ready)
+    const lockPath = join(cfg.spoolDir, '.admission.lock')
+    const successor = await lockOwnerBody()
+    ;({ ownerPath: successorOwner } = await writeCanonicalOwner(cfg.spoolDir, '.admission.lock', successor))
+    await writeFile(holder.go, '')
+    const exit = await waitForExit(holder.child)
+    assert.equal(exit.code, 2, `retirement must fail closed after losing the spool lock: ${holder.stderr()}`)
+    assert.equal(await readFile(join(cfg.spoolDir, '.lock-error-verified'), 'utf8'), 'SPOOL_FAILED')
+    assert.notEqual(await spool.read(bundle.bundleId), undefined, 'the original evidence is preserved')
+    assert.deepEqual(await retiredIds(cfg, spool), [], 'no tombstone is committed without spool ownership')
+    assert.equal(await pathExists(lockPath), true, 'the successor spool lock is left intact')
+    assert.equal(JSON.parse(await readFile(lockPath, 'utf8')).token, successor.token)
+    assert.equal(await pathExists(successorOwner), true)
   } finally {
     await stopChild(holder)
     await fixture.cleanup()
