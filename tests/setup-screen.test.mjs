@@ -709,3 +709,51 @@ test('programmatic openScreen cancels a pending Screen confirmation instead of o
   assert.equal(result, 'cancel')
   assert.equal(tui.screen?.title, 'next')
 })
+
+test('a saved wizard paints the workspace before the profile-reload transaction is released', async () => {
+  // The roster write is a structural profile change HMR watches. On Windows the
+  // reconcile could tear the display down while the save was still handing the
+  // workspace back, so the launcher exited 0 on a blank screen. The save must
+  // paint the confirmation and composer inside the reload transaction; only
+  // then may the transaction release and let HMR reconcile.
+  const events = []
+  const hmr = {
+    async runExclusive(run) {
+      events.push('transaction')
+      await run()
+      events.push('released')
+    },
+  }
+  const { tui } = makeTui({}, { hmr })
+  tui.onboarding = {
+    step: 'confirm',
+    providerType: 'official',
+    providerId: 'deepseek-official',
+    baseUrl: '',
+    key: 'sk-test',
+    models: ['deepseek-v4-pro'],
+    catalogPresets: undefined,
+    catalog: undefined,
+    providerCursor: 0,
+    saving: true,
+    field: '',
+    fieldCursor: 0,
+    resolve() {},
+  }
+  tui.openScreen({ kind: 'setup', title: t('onboard.title'), lines: [], offset: 0 })
+  tui.ensureProfileAgentPlane = async () => {
+    events.push('repair')
+    return 'written'
+  }
+  const paint = tui.paint.bind(tui)
+  tui.paint = () => {
+    events.push('paint')
+    paint()
+  }
+  await tui.onboardDone(t('onboard.officialDone', { model: 'deepseek-v4-pro' }))
+  assert.deepEqual(events, ['transaction', 'repair', 'paint', 'released'],
+    'the repair and the paint both happen before HMR is released')
+  assert.equal(tui.screen, undefined, 'the setup Screen is gone in the same transaction')
+  assert.ok(tui.rows.some(row => String(row.text ?? '').includes('配置完成')),
+    'the confirmation is a transcript row, not a frame the release can wipe')
+})
