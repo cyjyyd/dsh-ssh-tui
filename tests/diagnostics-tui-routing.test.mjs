@@ -18,11 +18,17 @@
  * accepted when their producer settled that way (for example, queued behind an
  * active upload lease); an open lease with no unsettled producer is a drain
  * failure, never a success.
+ *
+ * An unsafe settlement timeout is the one case where teardown must not clean
+ * up: a real producer is still live, so the fixture and environment are
+ * retained and the rest of this process is poisoned. Later fixture attempts
+ * fail before they can reset the observer or rebind `process.env`; only a
+ * fresh test process starts clean.
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { register } from 'node:module'
 import { join } from 'node:path'
 
@@ -45,6 +51,51 @@ import { DiagnosticsMockServer } from './helpers/diagnostics-server.mjs'
  */
 const OBSERVER_KEY = Symbol.for('dsh-ssh-tui.test.diagnostics-publish-observer')
 const REAL_DIAGNOSTICS_URL = new URL('../lib/diagnostics/index.js', import.meta.url).href
+
+/*
+ * F1P suite-isolation guard.
+ *
+ * A settlement timeout means a real publish promise is still outstanding. The
+ * old teardown only threw from that one test, so node:test continued with the
+ * next top-level test, which called `observer.reset()`, created another
+ * fixture and rebound `process.env` while the first producer was still live.
+ * The live record was erased and its eventual write went to the next fixture's
+ * environment.
+ *
+ * Once a timeout is observed inside a fixture, this process is poisoned for
+ * the rest of the test file: every reset, environment bind and new fixture is
+ * refused until the live producer has actually settled (the retained fixture
+ * is not cleaned while it is live). Only a fresh process starts clean.
+ */
+const suiteState = { poisoned: undefined, activeFixture: undefined }
+
+function suitePoisonedError() {
+  const error = new Error(
+    `diagnostics suite is poisoned by an unsafe settlement timeout at ${suiteState.poisoned.at}` +
+    ` (retained fixture ${suiteState.poisoned.fixtureDir ?? 'unknown'}, ` +
+    `${suiteState.poisoned.liveRecords} live publish promise(s)); refusing to reset the observer, ` +
+    'rebind the environment or create another fixture',
+  )
+  error.code = 'F1P_SUITE_POISONED'
+  error.poisoned = suiteState.poisoned
+  return error
+}
+
+function assertSuiteAvailable() {
+  if (suiteState.poisoned !== undefined) throw suitePoisonedError()
+}
+
+function poisonSuite(error, records) {
+  if (suiteState.poisoned !== undefined) return
+  suiteState.poisoned = {
+    at: new Date().toISOString(),
+    code: error.code,
+    message: error.message,
+    fixtureDir: suiteState.activeFixture?.fixture.dir,
+    spoolDir: suiteState.activeFixture?.env.DSH_DIAGNOSTICS_SPOOL_DIR,
+    liveRecords: records.filter(record => record.settled !== true).length,
+  }
+}
 
 const observer = (() => {
   const existing = globalThis[OBSERVER_KEY]
@@ -71,6 +122,7 @@ const observer = (() => {
       state.nextGate = undefined
     },
     reset() {
+      assertSuiteAvailable()
       state.records.length = 0
       state.gates.length = 0
       state.nextGate = undefined
@@ -267,6 +319,24 @@ function describeRecords(records) {
     .join(', ')
 }
 
+/**
+ * A stored rejection is not a legitimate queued/blocked result: those fulfil
+ * with a `state`. An unexpected rejection means the producer did not complete
+ * its durable handoff, so an empty spool must never turn it into expected-zero
+ * success.
+ */
+function assertNoRejectedPublishes(records) {
+  const rejected = records.filter(record => record.error !== undefined)
+  if (rejected.length === 0) return
+  const error = new Error(
+    `diagnostics publish rejected unexpectedly: ${rejected.length}/${records.length} ` +
+    `[${rejected.map(record => record.error?.message ?? String(record.error)).join('; ')}]`,
+  )
+  error.code = 'F1P_PUBLISH_REJECTED'
+  error.rejections = rejected.map(record => record.error)
+  throw error
+}
+
 function settlementTimeout(records, timeoutMs) {
   const pending = records.filter(record => !record.settled)
   const error = new Error(
@@ -274,6 +344,7 @@ function settlementTimeout(records, timeoutMs) {
     `${pending.length}/${records.length} unsettled [${describeRecords(pending)}]`,
   )
   error.code = 'F1O_PUBLISH_SETTLEMENT_TIMEOUT'
+  if (suiteState.activeFixture !== undefined) poisonSuite(error, records)
   return error
 }
 
@@ -288,6 +359,7 @@ async function waitForPublishSettlement(timeoutMs) {
   for (;;) {
     const records = observer.records
     const pending = records.filter(record => !record.settled)
+    assertNoRejectedPublishes(records)
     if (pending.length === 0 && records.length === seen) return records
     seen = records.length
     if (pending.length > 0) {
@@ -382,14 +454,34 @@ async function waitForSettledCaptures(env, want, timeoutMs = 10_000) {
   return snapshot.entries
 }
 
+/** Create a fixture only while no earlier unsafe timeout is still live. */
+async function createGuardedFixture() {
+  assertSuiteAvailable()
+  return await createDiagnosticsFixture()
+}
+
+/** Rebind process.env for a fixture only while the suite is safe. */
+function bindEnvironment(env) {
+  assertSuiteAvailable()
+  const saved = new Map()
+  for (const [key, value] of Object.entries(env)) {
+    saved.set(key, process.env[key])
+    process.env[key] = value
+  }
+  return saved
+}
+
 /**
  * `options.captures` is the exact number of real captures the body may start;
  * it is asserted after every recorded publish promise settles. `options.server`
- * starts a receiver whose port is injected into the fixture environment.
+ * starts a receiver whose port is injected into the fixture environment. An
+ * unsafe settlement timeout poisons the process instead of pretending teardown
+ * is complete (see `suiteState`).
  */
 async function withDiagnostics(fn, options = {}) {
+  assertSuiteAvailable()
   observer.reset()
-  const fixture = await createDiagnosticsFixture()
+  const fixture = await createGuardedFixture()
   let server
   // One transport attempt: this suite measures routing/pairing and producer
   // completion, not the unrelated network retry/backoff loop. The real publish
@@ -405,11 +497,8 @@ async function withDiagnostics(fn, options = {}) {
       DSH_DIAGNOSTICS_PORT: String(port),
     })
   }
-  const saved = new Map()
-  for (const [key, value] of Object.entries(env)) {
-    saved.set(key, process.env[key])
-    process.env[key] = value
-  }
+  const saved = bindEnvironment(env)
+  suiteState.activeFixture = { fixture, env }
   let failure
   try {
     await fn(fixture, env, server)
@@ -439,7 +528,9 @@ async function withDiagnostics(fn, options = {}) {
   }
   if (unsafe) {
     // A producer is still live. Do not restore the environment or remove the
-    // fixture under it; leave the evidence in place and fail closed.
+    // fixture under it; leave the evidence in place, poison every later fixture
+    // attempt and fail closed.
+    poisonSuite(drainFailure, observer.records)
     if (failure === undefined) failure = drainFailure
     else failure.drainError = drainFailure
     failure.retainedFixture = fixture.dir
@@ -467,6 +558,7 @@ async function withDiagnostics(fn, options = {}) {
       else failure.serverStopError = error
     }
   }
+  suiteState.activeFixture = undefined
   if (failure !== undefined) throw failure
 }
 
@@ -675,7 +767,7 @@ test('expected zero is exact even when the only producer was invisible at first'
 
 test('an empty spool with an active lease is not a successful drain', async () => {
   observer.reset()
-  const fixture = await createDiagnosticsFixture()
+  const fixture = await createGuardedFixture()
   try {
     const env = envFor(fixture)
     await mkdir(env.DSH_DIAGNOSTICS_SPOOL_DIR, { recursive: true })
@@ -705,6 +797,33 @@ test('an unsettled publish promise fails closed instead of passing an empty spoo
     })
   } finally {
     observer.reset()
+  }
+})
+
+test('an observed rejected publish promise cannot pass expected zero', async () => {
+  observer.reset()
+  const fixture = await createGuardedFixture()
+  try {
+    const env = envFor(fixture)
+    await mkdir(env.DSH_DIAGNOSTICS_SPOOL_DIR, { recursive: true })
+    // A rejection is stored on the record by the observer wrapper. It is not a
+    // legitimate queued/blocked result (those fulfil with a state), so an
+    // expected-zero drain must not accept the empty spool as success.
+    observer.records.push({
+      context: { kind: 'turn-error' },
+      startedAt: Date.now(),
+      settled: true,
+      error: new Error('unexpected producer rejection'),
+      promise: Promise.resolve(),
+    })
+    await assert.rejects(drainDiagnostics(env, 0, 100), error => {
+      assert.equal(error.code, 'F1P_PUBLISH_REJECTED')
+      assert.match(error.message, /unexpected producer rejection/u)
+      return true
+    })
+  } finally {
+    observer.reset()
+    await fixture.cleanup()
   }
 })
 
@@ -779,4 +898,74 @@ test('teardown drains an in-flight producer before env restore and cleanup, even
   assert.equal(error?.cleanupError, undefined, 'fixture cleanup did not race the producer')
   assert.equal(error?.serverStopError, undefined, 'receiver shut down cleanly')
   assert.equal(server.bundles.size, 1, 'the real producer committed its upload before cleanup')
+})
+
+test('an unsafe settlement timeout poisons the suite before a following fixture can reset the live producer', async () => {
+  let gate
+  let record
+  let fixtureDir
+  await withDiagnostics(async (_fixture, env) => {
+    fixtureDir = _fixture.dir
+    // A controlled barrier *before* the producer's first visible write. It is
+    // released only after the assertions at the end of the body: until then the
+    // real publish promise is live and the spool is empty.
+    gate = observer.holdNext()
+    const { tui, agent } = createTui()
+    tui.handleError({ agent, error: new Error('held across settlement timeout'), turn: 51 })
+    record = gate.record
+    assert.equal(record?.settled, false, 'the producer is tracked before its first write')
+    assert.deepEqual(await spoolIds(env), [], 'no visible write while the barrier is held')
+
+    // The barrier is intentionally still held here, so this is a real
+    // settlement timeout with one live producer, not a synthetic unresolved
+    // promise and not a sleep.
+    await assert.rejects(
+      drainDiagnostics(env, 1, 40),
+      error => error.code === 'F1O_PUBLISH_SETTLEMENT_TIMEOUT',
+      'a held producer cannot settle',
+    )
+
+    // The unsafe timeout must not erase or rebind anything while the record is
+    // live: the next fixture would otherwise reset the observer and move the
+    // environment out from under this producer.
+    assert.equal(observer.records.includes(record), true, 'the live record was not reset')
+    assert.equal(record.settled, false, 'the producer is still live')
+    assert.equal(
+      process.env.DSH_DIAGNOSTICS_SPOOL_DIR,
+      env.DSH_DIAGNOSTICS_SPOOL_DIR,
+      'the environment still points at the live fixture',
+    )
+    assert.ok((await stat(fixtureDir)).isDirectory(), 'the fixture is retained while the producer is live')
+
+    let nested
+    try {
+      await withDiagnostics(async () => {}, { captures: 0 })
+    } catch (error) {
+      nested = error
+    }
+    assert.equal(nested?.code, 'F1P_SUITE_POISONED', 'a nested fixture is refused before reset/env mutation')
+    assert.equal(observer.records.includes(record), true, 'the nested fixture did not reset the live record')
+    assert.equal(
+      process.env.DSH_DIAGNOSTICS_SPOOL_DIR,
+      env.DSH_DIAGNOSTICS_SPOOL_DIR,
+      'the nested fixture did not rebind the environment',
+    )
+
+    // Only now is it safe for teardown to release the test-owned barrier.
+    gate.release()
+  }, { captures: 1, server: GatedDiagnosticsServer })
+
+  assert.equal(record?.settled, true, 'teardown settled the live producer after the barrier was released')
+  assert.equal(record?.value?.state, 'verified', 'the real producer completed against the fixture')
+
+  // The suite stays poisoned after safe completion: a later test in this same
+  // process may not start a new fixture even though the old producer settled.
+  let following
+  try {
+    await withDiagnostics(async () => {}, { captures: 0 })
+  } catch (error) {
+    following = error
+  }
+  assert.equal(following?.code, 'F1P_SUITE_POISONED', 'a following fixture is refused before reset/env mutation')
+  assert.equal(observer.records.includes(record), true, 'the following fixture did not reset settled evidence')
 })
