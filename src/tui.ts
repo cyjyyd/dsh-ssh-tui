@@ -1855,7 +1855,18 @@ export class SshTui {
       this.resizeLastPaintAt = now
       this.render()
       // A deferred frame (an unattached display, a stall) is still owed.
-      if (this.dirty) this.armResizePaint(RESIZE_SETTLE_MS)
+      if (this.dirty) {
+        this.armResizePaint(RESIZE_SETTLE_MS)
+      } else if (this.resizeTailNarrowed) {
+        // The frame that just painted is narrowed, so the deadline is the only
+        // thing that will widen the transcript again. A burst that had settled and
+        // a resize arriving after it lands here: painting the first frame at once
+        // is right, but returning with the fold open and no timer leaves the screen
+        // folded until the cadence tick — the fallback, not this contract. (The
+        // Windows rc.1 paint-budget failure was exactly this state: budget 120
+        // with no deadline left to clear it.)
+        this.armResizePaint(Math.max(0, this.resizeLastEventAt + RESIZE_SETTLE_MS - now))
+      }
       return
     }
     const deadline = Math.min(
