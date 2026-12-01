@@ -15425,6 +15425,9 @@ export class SshTui {
       }
       this.showNextDialog()
       this.markDirty()
+      // A host without HMR still needs the saved frame before this method
+      // returns; with HMR, onboardDone painted it inside the transaction.
+      if (saved) this.paint()
     }
   }
 
@@ -15440,36 +15443,67 @@ export class SshTui {
   private async onboardDone(text: string): Promise<void> {
     const profile = profileFromArgv()
     let repairNote: string | undefined
-    try {
-      // The wizard wrote settings and the model selection through the profile
-      // patch. Only after those writes are complete does the agent-plane repair
-      // run, so it cannot be undone by the wizard's own patch update.
-      const repaired = await this.ensureProfileAgentPlane(profile)
-      if (repaired === 'written') {
-        repairNote = t('onboard.agentPlaneAdded', {
+    const finish = async (): Promise<void> => {
+      try {
+        // The wizard wrote settings and the model selection through the profile
+        // patch. Only after those writes are complete does the agent-plane repair
+        // run, so it cannot be undone by the wizard's own patch update.
+        const repaired = await this.ensureProfileAgentPlane(profile)
+        if (repaired === 'written') {
+          repairNote = t('onboard.agentPlaneAdded', {
+            path: rosterPatchPath(resolveDshHome(), profile),
+            profile,
+          })
+        } else if (this.settingsGeneration === 'forms' && !this.agentPlaneReady()) {
+          // The rows are there but this process was composed before them (or a
+          // row failed to activate). Saying "saved" alone would hide that the
+          // tools are still absent from this session.
+          repairNote = t('onboard.agentPlaneRestart', {
+            path: rosterPatchPath(resolveDshHome(), profile),
+            profile,
+          })
+        }
+      } catch (error) {
+        repairNote = t('onboard.agentPlaneFailed', {
+          error: errorChain(error),
           path: rosterPatchPath(resolveDshHome(), profile),
-          profile,
-        })
-      } else if (this.settingsGeneration === 'forms' && !this.agentPlaneReady()) {
-        // The rows are there but this process was composed before them (or a
-        // row failed to activate). Saying "saved" alone would hide that the
-        // tools are still absent from this session.
-        repairNote = t('onboard.agentPlaneRestart', {
-          path: rosterPatchPath(resolveDshHome(), profile),
-          profile,
         })
       }
-    } catch (error) {
-      repairNote = t('onboard.agentPlaneFailed', {
-        error: errorChain(error),
-        path: rosterPatchPath(resolveDshHome(), profile),
+      this.pushRow(represent('command-status', { kind: 'system', text }))
+      if (repairNote !== undefined) {
+        this.pushRow(represent('runtime-warning', { kind: 'system', text: repairNote }))
+      }
+      this.markDirty()
+      // The roster write above is a structural profile change HMR watches. Hand
+      // the saved workspace back while the repair's reload transaction is still
+      // held, so the confirmation and composer reach the reader before the tree
+      // is reconciled. Without this, Windows could tear the display down in the
+      // middle of the save and the launcher would exit 0 on a blank screen.
+      // `closeScreen` is a no-op when `/setup` had no Screen; the paint below is
+      // the saved workspace either way.
+      this.onboarding = undefined
+      this.closeScreen()
+      this.paint()
+    }
+    const hmr = this.ctx.get('hmr') as { runExclusive?: (run: () => Promise<void>) => Promise<void> } | undefined
+    if (hmr?.runExclusive === undefined) {
+      await finish()
+      return
+    }
+    let started = false
+    try {
+      await hmr.runExclusive(async () => {
+        started = true
+        await finish()
       })
+    } catch (error) {
+      if (!started && error instanceof Error
+        && /HMR transactions cannot be nested|HMR is disposed/u.test(error.message)) {
+        await finish()
+        return
+      }
+      throw error
     }
-    this.pushRow(represent('command-status', { kind: 'system', text }))
-    if (repairNote !== undefined) {
-      this.pushRow(represent('runtime-warning', { kind: 'system', text: repairNote }))
-    }
-    this.markDirty()
   }
 
   /** Store one credential, falling back to a launch-environment override on shadow/absence. */
