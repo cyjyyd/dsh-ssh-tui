@@ -1,11 +1,47 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { link, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
+import { register } from 'node:module'
 import { join } from 'node:path'
 import { prepareBundle } from '../lib/diagnostics/bundle.js'
-import { SpoolStore, writeVerifiedCopy } from '../lib/diagnostics/spool.js'
 import { DiagnosticsError } from '../lib/diagnostics/types.js'
 import { createDiagnosticsFixture } from './helpers/diagnostics-fixture.mjs'
+
+/*
+ * Controlled slow-I/O seam, test-only.
+ *
+ * The Windows failure this file records is an admission that spends its whole
+ * bounded wait on real filesystem work. A timer-based sleep in the test would
+ * prove nothing about that path, and a production knob would change the
+ * contract under test. This loader redirects *only* `node:fs/promises` as seen
+ * by `lib/diagnostics/spool.js`; every other module keeps the real builtin and
+ * the wrapper delegates every operation. When `delayMs` is zero (the default
+ * and every other test) `open` passes through unchanged.
+ */
+const SLOW_IO_KEY = Symbol.for('dsh-ssh-tui.test.spool-slow-io')
+globalThis[SLOW_IO_KEY] ??= { delayMs: 0 }
+
+const SLOW_FS_WRAPPER_URL = 'data:text/javascript;base64,' + Buffer.from(`
+import * as real from 'node:fs/promises'
+const state = globalThis[Symbol.for('dsh-ssh-tui.test.spool-slow-io')]
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
+export * from 'node:fs/promises'
+export async function open(path, flags, mode) {
+  if (state.delayMs > 0 && typeof path === 'string' && path.endsWith('.tmp')) await delay(state.delayMs)
+  return await real.open(path, flags, mode)
+}
+`).toString('base64')
+
+register('data:text/javascript;base64,' + Buffer.from(`
+export async function resolve(specifier, context, nextResolve) {
+  if (specifier === 'node:fs/promises' && context.parentURL?.endsWith('/lib/diagnostics/spool.js')) {
+    return { url: ${JSON.stringify(SLOW_FS_WRAPPER_URL)}, shortCircuit: true }
+  }
+  return nextResolve(specifier, context)
+}
+`).toString('base64'))
+
+const { SpoolStore, writeVerifiedCopy } = await import('../lib/diagnostics/spool.js')
 
 const NOW = Date.UTC(2026, 10, 28, 12, 0, 0)
 
@@ -51,6 +87,140 @@ async function makeSpool(fixture, options = {}) {
   return { spool, root, setNow: (value) => { clock = value } }
 }
 
+/**
+ * Bounded, sanitized stack locations: only `spool.js:<line>:<column>` and the
+ * fixed identifier of the frame. Never a filesystem path, user name, token,
+ * bundle id or payload text.
+ */
+function boundedLocations(error) {
+  const stack = typeof error?.stack === 'string' ? error.stack : ''
+  const locations = []
+  const pattern = /at (?:async )?([^\s(]+)[^\n]*?lib[\\/]diagnostics[\\/]spool\.js:(\d+):(\d+)/g
+  for (const match of stack.matchAll(pattern)) {
+    const frame = /^[A-Za-z_$][\w.$]*$/.test(match[1]) ? match[1] : '(anonymous)'
+    locations.push({ frame, at: `spool.js:${match[2]}:${match[3]}` })
+    if (locations.length === 3) break
+  }
+  return locations
+}
+
+/**
+ * Fixed result state/errorClass for one contender. Rejection classes are
+ * inferred only from fixed code identifiers and bounded stack frames; the raw
+ * message (which may carry a path or OS text) is never emitted.
+ */
+function classifyContender(result) {
+  if (result.status === 'fulfilled') {
+    return {
+      status: 'fulfilled',
+      state: result.receipt?.state ?? 'unknown',
+      errorClass: typeof result.receipt?.errorClass === 'string' ? result.receipt.errorClass : null,
+      elapsedMs: result.elapsedMs,
+    }
+  }
+  const locations = boundedLocations(result.error)
+  const phase = locations.some(location => /^acquire(AdmissionLockUntil|OwnerLockRaw)$/.test(location.frame))
+    ? 'admission-deadline'
+    : locations.some(location => /^SpoolStore\.(enqueue|withAdmission)$/.test(location.frame))
+      ? 'capacity-or-enqueue'
+      : 'other'
+  return {
+    status: 'rejected',
+    phase,
+    errorClass: typeof result.error?.code === 'string'
+      ? result.error.code
+      : (typeof result.error?.name === 'string' ? result.error.name : 'unknown'),
+    causeClass: typeof result.error?.cause?.code === 'string' ? result.error.cause.code : null,
+    elapsedMs: result.elapsedMs,
+    locations,
+  }
+}
+
+async function timedEnqueue(spool, bundle, overrides = {}) {
+  const started = Date.now()
+  try {
+    const receipt = await spool.enqueue(bundle, config(overrides), 1)
+    return { status: 'fulfilled', receipt, elapsedMs: Date.now() - started }
+  } catch (error) {
+    return { status: 'rejected', error, elapsedMs: Date.now() - started }
+  }
+}
+
+/**
+ * Snapshot used in assertion messages *before* fixture cleanup. `entries` and
+ * `receipts` are counts/states, `locks` is presence-only, and every contender
+ * is reduced to fixed state/errorClass/phase plus bounded locations.
+ */
+async function collectAdmissionEvidence(spool, results) {
+  const names = await readdir(spool.rootDir).catch(() => [])
+  const entryNames = names.filter(name => /^[0-9]{8}-[0-9]{6}-[0-9]{3}-[0-9a-f]{16}$/.test(name))
+  const receiptStates = []
+  for (const name of entryNames) {
+    const raw = await readFile(join(spool.rootDir, name, 'receipt.json'), 'utf8').catch(() => undefined)
+    if (raw === undefined) {
+      receiptStates.push('missing')
+      continue
+    }
+    try {
+      receiptStates.push(JSON.parse(raw)?.state ?? 'invalid')
+    } catch {
+      receiptStates.push('unreadable')
+    }
+  }
+  const present = receiptStates.filter(state => state !== 'missing' && state !== 'unreadable').length
+  const contenders = results.map(classifyContender)
+  return {
+    accepted: contenders.filter(contender => contender.status === 'fulfilled').length,
+    rejected: contenders.filter(contender => contender.status === 'rejected').length,
+    entries: entryNames.length,
+    receipts: { present, states: receiptStates.sort() },
+    locks: {
+      canonical: names.includes('.admission.lock'),
+      transition: names.includes('.admission.lock.transition'),
+      ownerRecords: names.filter(name => name.startsWith('.admission.lock.owner-')).length,
+    },
+    contenders,
+  }
+}
+
+function describeAdmission(evidence) {
+  const contenders = evidence.contenders.map((contender, index) => contender.status === 'fulfilled'
+    ? `#${index}:fulfilled/${contender.state}/${contender.errorClass ?? 'no-error'}/${contender.elapsedMs}ms`
+    : `#${index}:rejected/${contender.phase}/${contender.errorClass}` +
+      `${contender.causeClass === null ? '' : `<${contender.causeClass}>`}/` +
+      `${contender.elapsedMs}ms/${contender.locations.map(location => location.at).join('>') || 'no-location'}`)
+  return `accepted=${evidence.accepted} rejected=${evidence.rejected} entries=${evidence.entries} ` +
+    `receipts=${evidence.receipts.present}/${evidence.entries}[${evidence.receipts.states.join('|') || 'none'}] ` +
+    `locks[canonical=${evidence.locks.canonical} transition=${evidence.locks.transition} ` +
+    `ownerRecords=${evidence.locks.ownerRecords}] [${contenders.join('; ')}]`
+}
+
+/**
+ * Test-owned canonical lock whose owner has no positive liveness proof. The
+ * store must classify it as `unknown`, wait its whole bounded window and fail
+ * closed; it must never reclaim it. This is real lock-file I/O, no clock seam.
+ */
+async function holdUnknownAdmissionLock(root) {
+  const token = 'f'.repeat(32)
+  const ownerPath = join(root, `.admission.lock.owner-${token}.json`)
+  const canonicalPath = join(root, '.admission.lock')
+  const record = {
+    schema: 'dsh-ssh-tui/diagnostics-admission-owner/v2',
+    token,
+    pid: process.pid,
+    startTime: null,
+    bootId: null,
+    pidNs: null,
+    createdAt: new Date().toISOString(),
+  }
+  await writeFile(ownerPath, `${JSON.stringify(record)}\n`)
+  await link(ownerPath, canonicalPath)
+  return async () => {
+    await unlink(canonicalPath).catch(() => {})
+    await unlink(ownerPath).catch(() => {})
+  }
+}
+
 test('the spool rejects entry-count and byte-capacity overflow without deleting evidence', async () => {
   const fixture = await createDiagnosticsFixture()
   try {
@@ -79,11 +249,25 @@ test('concurrent admission is atomic and never exceeds the cap', async () => {
     const { spool } = await makeSpool(fixture)
     const bundles = []
     for (let index = 0; index < 10; index += 1) bundles.push(await makeBundle(fixture, index))
-    const results = await Promise.allSettled(
-      bundles.map((bundle) => spool.enqueue(bundle, config({ maxSpoolEntries: 3 }), 1)),
+    const results = await Promise.all(
+      bundles.map((bundle) => timedEnqueue(spool, bundle, { maxSpoolEntries: 3 })),
     )
-    assert.equal(results.filter((result) => result.status === 'fulfilled').length, 3)
-    assert.equal((await spool.list()).length, 3)
+    const evidence = await collectAdmissionEvidence(spool, results)
+    const report = describeAdmission(evidence)
+    assert.equal(evidence.accepted, 3, `concurrent admission must accept exactly the cap; ${report}`)
+    assert.equal((await spool.list()).length, 3, `exactly three durable entries; ${report}`)
+    assert.equal(evidence.receipts.present, 3, `every accepted entry keeps a receipt; ${report}`)
+    assert.equal(
+      evidence.locks.canonical || evidence.locks.transition,
+      false,
+      `no canonical/transition lock survives settled admission; ${report}`,
+    )
+    assert.equal(
+      evidence.contenders.filter(contender => contender.status === 'rejected')
+        .every(contender => contender.errorClass === 'SPOOL_FAILED' && contender.locations.length > 0),
+      true,
+      `every contender rejection is classified with a bounded location; ${report}`,
+    )
   } finally {
     await fixture.cleanup()
   }
@@ -317,6 +501,105 @@ test('an envelope-only refresh counts a retained archive under a lowered cap', a
     assert.equal((await stat(join(verifiedDir, bundleId, 'bundle.tar.gz'))).size, 500_000)
     assert.equal((await stat(join(verifiedDir, bundleId, 'envelope.bin'))).size, 200_000)
   } finally {
+    await fixture.cleanup()
+  }
+})
+
+test('admission diagnostics distinguish capacity refusal from a held-lock deadline', async () => {
+  const fixture = await createDiagnosticsFixture()
+  let releaseLock
+  try {
+    const { spool, root } = await makeSpool(fixture)
+    for (let index = 0; index < 3; index += 1) {
+      const receipt = await spool.enqueue(await makeBundle(fixture, index), config(), 1)
+      assert.equal(receipt.state, 'pending')
+    }
+
+    const capacityResults = [
+      await timedEnqueue(spool, await makeBundle(fixture, 10)),
+      await timedEnqueue(spool, await makeBundle(fixture, 11)),
+    ]
+    const capacityEvidence = await collectAdmissionEvidence(spool, capacityResults)
+    const capacityReport = describeAdmission(capacityEvidence)
+    assert.equal(capacityEvidence.accepted, 0, `a full spool admits nothing; ${capacityReport}`)
+    assert.equal(capacityEvidence.rejected, 2, `both contenders are rejected; ${capacityReport}`)
+    assert.equal(capacityEvidence.receipts.present, 3, `capacity refusal preserves existing receipts; ${capacityReport}`)
+    assert.equal(
+      capacityEvidence.contenders.every(contender =>
+        contender.status === 'rejected' &&
+        contender.errorClass === 'SPOOL_FAILED' &&
+        contender.phase === 'capacity-or-enqueue' &&
+        contender.locations.length > 0),
+      true,
+      `capacity refusals carry a bounded enqueue location; ${capacityReport}`,
+    )
+
+    releaseLock = await holdUnknownAdmissionLock(root)
+    const deadlineResult = await timedEnqueue(spool, await makeBundle(fixture, 12))
+    const deadlineEvidence = await collectAdmissionEvidence(spool, [deadlineResult])
+    const deadlineReport = describeAdmission(deadlineEvidence)
+    const [deadline] = deadlineEvidence.contenders
+    assert.equal(deadline.status, 'rejected', `a held unknown owner cannot be admitted; ${deadlineReport}`)
+    assert.equal(deadline.errorClass, 'SPOOL_FAILED', `deadline is still a fail-closed spool error; ${deadlineReport}`)
+    assert.equal(deadline.causeClass, null, `no invented OS cause is reported; ${deadlineReport}`)
+    assert.equal(deadline.phase, 'admission-deadline', `deadline is classified from its bounded frames; ${deadlineReport}`)
+    assert.equal(deadline.phase === capacityEvidence.contenders[0].phase, false,
+      `capacity and deadline must not collapse into one class; ${deadlineReport}`)
+    assert.ok(deadline.elapsedMs >= 1_800,
+      `the deadline contender really waited its bounded window (${deadline.elapsedMs}ms); ${deadlineReport}`)
+    assert.ok(deadline.locations.length > 0, `the deadline keeps a bounded location; ${deadlineReport}`)
+    assert.deepEqual(deadlineEvidence.locks, { canonical: true, transition: false, ownerRecords: 1 },
+      `canonical lock is present and no transition is stranded before cleanup; ${deadlineReport}`)
+    assert.equal(deadlineEvidence.entries, 3, `the deadline never removes admitted evidence; ${deadlineReport}`)
+    assert.equal(deadlineEvidence.receipts.present, 3, `the deadline never truncates receipts; ${deadlineReport}`)
+  } finally {
+    await releaseLock?.()
+    await fixture.cleanup()
+  }
+})
+
+test('controlled slow I/O under-admission reports sanitized contender classes', async () => {
+  const fixture = await createDiagnosticsFixture()
+  const slow = globalThis[SLOW_IO_KEY]
+  try {
+    const { spool } = await makeSpool(fixture)
+    const bundles = []
+    for (let index = 0; index < 10; index += 1) bundles.push(await makeBundle(fixture, index))
+    // Four atomic temp opens per admission, 250 ms each: one admission holds
+    // the canonical lock for about a second. With ten contenders and a 3-entry
+    // cap, later contenders reach the real 2 s admission bound and fail closed,
+    // exactly as the Windows rc.3 job does at 2200 ms. No production seam and
+    // no sleep in the assertion path: the delay is real write-path I/O.
+    slow.delayMs = 250
+    const results = await Promise.all(
+      bundles.map((bundle) => timedEnqueue(spool, bundle, { maxSpoolEntries: 3 })),
+    )
+    slow.delayMs = 0
+    const evidence = await collectAdmissionEvidence(spool, results)
+    const report = describeAdmission(evidence)
+    const rejected = evidence.contenders.filter(contender => contender.status === 'rejected')
+
+    assert.ok(evidence.accepted <= 3, `slow admission never exceeds the cap; ${report}`)
+    assert.equal(evidence.accepted + evidence.rejected, 10, `every contender has one fixed result; ${report}`)
+    assert.equal(evidence.entries, evidence.accepted, `only accepted contenders leave entries; ${report}`)
+    assert.equal(evidence.receipts.present, evidence.accepted, `every accepted entry keeps a receipt; ${report}`)
+    assert.ok(rejected.length > 0, `the bound must have rejected at least one contender; ${report}`)
+    assert.equal(
+      rejected.every(contender => contender.errorClass === 'SPOOL_FAILED' && contender.locations.length > 0),
+      true,
+      `every slow rejection is classified without raw text; ${report}`,
+    )
+    assert.ok(
+      rejected.some(contender => contender.elapsedMs >= 1_800),
+      `a real deadline-class contender is distinguished from fast capacity refusal; ${report}`,
+    )
+    assert.equal(
+      evidence.locks.canonical || evidence.locks.transition,
+      false,
+      `no canonical/transition lock remains after all contenders settle; ${report}`,
+    )
+  } finally {
+    slow.delayMs = 0
     await fixture.cleanup()
   }
 })
