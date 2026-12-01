@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { link, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
+import { link, mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { register } from 'node:module'
 import { join } from 'node:path'
 import { prepareBundle } from '../lib/diagnostics/bundle.js'
@@ -44,6 +44,42 @@ export async function resolve(specifier, context, nextResolve) {
 const { SpoolStore, writeVerifiedCopy } = await import('../lib/diagnostics/spool.js')
 
 const NOW = Date.UTC(2026, 10, 28, 12, 0, 0)
+
+// Fixed categories from src/diagnostics. A report may emit these identifiers;
+// any other string (error name/code/cause, receipt state/errorClass, frame
+// name) falls back to UNKNOWN rather than copying the input.
+const RESULT_STATES = new Set(['disabled', 'blocked', 'queued', 'uploaded', 'verified', 'failed'])
+const ERROR_CLASSES = new Set([
+  'DISABLED', 'NOT_CONFIGURED', 'CONFIG_INVALID', 'PUBLIC_ENDPOINT_REFUSED', 'TLS_FAILED',
+  'PIN_MISMATCH', 'AUTH_FAILED', 'SESSION_FAILED', 'AUTH_REPLAY_REFUSED', 'REDIRECT_REFUSED',
+  'TOO_LARGE', 'REDACTION_BLOCKED', 'INTEGRITY_FAILED', 'DOWNLOAD_FAILED', 'NETWORK', 'TIMEOUT',
+  'RATE_LIMITED', 'SERVER_ERROR', 'CLIENT_ERROR', 'SPOOL_FAILED', 'DESTINATION_CHANGED',
+  'UNSUPPORTED', 'DEDUPED', 'EXPIRED',
+])
+const RECEIPT_STATES = new Set([
+  'pending', 'uploading', 'uploaded', 'verified', 'envelope-verified', 'retry', 'blocked',
+  'abandoned', 'destination-changed', 'disabled',
+])
+const ADMISSION_FRAMES = new Set([
+  'acquireAdmissionLockUntil', 'acquireOwnerLockRaw', 'SpoolStore.enqueue', 'SpoolStore.withAdmission',
+])
+
+function boundedElapsed(value) {
+  return Number.isFinite(value) && value >= 0 ? Math.min(Math.round(value), 86_400_000) : 0
+}
+
+function fixedState(value) {
+  return typeof value === 'string' && RESULT_STATES.has(value) ? value : 'UNKNOWN'
+}
+
+function fixedClass(value) {
+  if (value === undefined || value === null) return null
+  return typeof value === 'string' && ERROR_CLASSES.has(value) ? value : 'UNKNOWN'
+}
+
+function fixedReceiptState(value) {
+  return typeof value === 'string' && RECEIPT_STATES.has(value) ? value : 'UNKNOWN'
+}
 
 function config(overrides = {}) {
   return {
@@ -97,8 +133,10 @@ function boundedLocations(error) {
   const locations = []
   const pattern = /at (?:async )?([^\s(]+)[^\n]*?lib[\\/]diagnostics[\\/]spool\.js:(\d+):(\d+)/g
   for (const match of stack.matchAll(pattern)) {
-    const frame = /^[A-Za-z_$][\w.$]*$/.test(match[1]) ? match[1] : '(anonymous)'
-    locations.push({ frame, at: `spool.js:${match[2]}:${match[3]}` })
+    const frame = ADMISSION_FRAMES.has(match[1]) ? match[1] : 'UNKNOWN'
+    const line = Math.min(Number(match[2]), 999_999)
+    const column = Math.min(Number(match[3]), 999_999)
+    locations.push({ frame, at: `spool.js:${line}:${column}` })
     if (locations.length === 3) break
   }
   return locations
@@ -113,25 +151,24 @@ function classifyContender(result) {
   if (result.status === 'fulfilled') {
     return {
       status: 'fulfilled',
-      state: result.receipt?.state ?? 'unknown',
-      errorClass: typeof result.receipt?.errorClass === 'string' ? result.receipt.errorClass : null,
-      elapsedMs: result.elapsedMs,
+      state: fixedState(result.receipt?.state),
+      errorClass: fixedClass(result.receipt?.errorClass),
+      elapsedMs: boundedElapsed(result.elapsedMs),
     }
   }
   const locations = boundedLocations(result.error)
-  const phase = locations.some(location => /^acquire(AdmissionLockUntil|OwnerLockRaw)$/.test(location.frame))
+  const frames = new Set(locations.map(location => location.frame))
+  const phase = frames.has('acquireAdmissionLockUntil') || frames.has('acquireOwnerLockRaw')
     ? 'admission-deadline'
-    : locations.some(location => /^SpoolStore\.(enqueue|withAdmission)$/.test(location.frame))
+    : frames.has('SpoolStore.enqueue') || frames.has('SpoolStore.withAdmission')
       ? 'capacity-or-enqueue'
       : 'other'
   return {
     status: 'rejected',
     phase,
-    errorClass: typeof result.error?.code === 'string'
-      ? result.error.code
-      : (typeof result.error?.name === 'string' ? result.error.name : 'unknown'),
-    causeClass: typeof result.error?.cause?.code === 'string' ? result.error.cause.code : null,
-    elapsedMs: result.elapsedMs,
+    errorClass: fixedClass(result.error?.code),
+    causeClass: fixedClass(result.error?.cause?.code),
+    elapsedMs: boundedElapsed(result.elapsedMs),
     locations,
   }
 }
@@ -162,7 +199,7 @@ async function collectAdmissionEvidence(spool, results) {
       continue
     }
     try {
-      receiptStates.push(JSON.parse(raw)?.state ?? 'invalid')
+      receiptStates.push(fixedReceiptState(JSON.parse(raw)?.state))
     } catch {
       receiptStates.push('unreadable')
     }
@@ -600,6 +637,57 @@ test('controlled slow I/O under-admission reports sanitized contender classes', 
     )
   } finally {
     slow.delayMs = 0
+    await fixture.cleanup()
+  }
+})
+
+test('admission reports sanitize synthetic classification canaries with UNKNOWN fallback', async () => {
+  const fixture = await createDiagnosticsFixture()
+  const canary = 'syntheticAdmissionCanary'
+  try {
+    const { spool, root } = await makeSpool(fixture)
+    await spool.enqueue(await makeBundle(fixture, 0), config(), 1)
+    const forged = '20261201-120000-000-0123456789abcdef'
+    await mkdir(join(root, forged), { recursive: true })
+    await writeFile(join(root, forged, 'receipt.json'), `${JSON.stringify({ state: canary, errorClass: canary })}\n`)
+    await writeFile(join(root, `.${canary}.tmp`), 'held')
+
+    const error = new Error(`message ${canary}`)
+    error.name = canary
+    error.code = canary
+    error.cause = { code: canary, message: canary }
+    error.stack = `Error: ${canary}\n` +
+      `    at ${canary} (${canary}/lib/diagnostics/spool.js:530:19)\n` +
+      `    at acquireAdmissionLockUntil (${canary}/lib/diagnostics/spool.js:530:19)`
+
+    const results = [
+      { status: 'fulfilled', receipt: { state: 'blocked', errorClass: 'SPOOL_FAILED' }, elapsedMs: 3 },
+      { status: 'fulfilled', receipt: { state: canary, errorClass: canary }, elapsedMs: 4 },
+      { status: 'rejected', error, elapsedMs: 5 },
+    ]
+    const evidence = await collectAdmissionEvidence(spool, results)
+    const report = describeAdmission(evidence)
+    assert.equal(report.includes(canary), false, 'the report does not include a raw classification canary')
+    assert.equal(JSON.stringify(evidence).includes(canary), false,
+      'nested evidence does not attach raw error fields, receipt values or names')
+    assert.equal(evidence.receipts.states.includes('UNKNOWN'), true,
+      'an arbitrary receipt state falls back to UNKNOWN')
+    assert.match(report, /#0:fulfilled\/blocked\/SPOOL_FAILED/u, 'known fixed state/class positive control')
+    assert.match(
+      report,
+      /#2:rejected\/admission-deadline\/UNKNOWN<UNKNOWN>\/5ms\/spool\.js:530:19/u,
+      'a known bounded frame stays visible while arbitrary code/cause fall back to UNKNOWN',
+    )
+
+    const malformed = classifyContender({
+      status: 'fulfilled',
+      receipt: { state: {}, errorClass: 42 },
+      elapsedMs: Number.NaN,
+    })
+    assert.equal(malformed.state, 'UNKNOWN', 'malformed state is not stringified')
+    assert.equal(malformed.errorClass, 'UNKNOWN', 'malformed class is not stringified')
+    assert.equal(malformed.elapsedMs, 0, 'malformed elapsed time is bounded to zero')
+  } finally {
     await fixture.cleanup()
   }
 })

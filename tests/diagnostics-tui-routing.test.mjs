@@ -76,11 +76,11 @@ const suiteState = { poisoned: undefined, activeFixture: undefined }
 function suitePoisonedError() {
   const error = new Error(
     `diagnostics suite is poisoned by an unsafe settlement timeout at ${suiteState.poisoned.at}` +
-    ` (retained fixture ${suiteState.poisoned.fixtureDir ?? 'unknown'}, ` +
-    `${suiteState.poisoned.liveRecords} live publish promise(s)); refusing to reset the observer, ` +
-    'rebind the environment or create another fixture',
+    ` (retained fixture path withheld, ${suiteState.poisoned.liveRecords} live publish promise(s)); ` +
+    'refusing to reset the observer, rebind the environment or create another fixture',
   )
   error.code = 'F1P_SUITE_POISONED'
+  error.fixtureRetained = true
   error.poisoned = suiteState.poisoned
   return error
 }
@@ -93,11 +93,9 @@ function poisonSuite(error, records) {
   if (suiteState.poisoned !== undefined) return
   suiteState.poisoned = {
     at: new Date().toISOString(),
-    code: error.code,
-    message: error.message,
-    fixtureDir: suiteState.activeFixture?.fixture.dir,
-    spoolDir: suiteState.activeFixture?.env.DSH_DIAGNOSTICS_SPOOL_DIR,
+    code: typeof error.code === 'string' && /^F1[OP]_[A-Z_]+$/u.test(error.code) ? error.code : 'UNKNOWN',
     liveRecords: records.filter(record => record.settled !== true).length,
+    fixtureRetained: suiteState.activeFixture !== undefined,
   }
 }
 
@@ -173,8 +171,8 @@ export function publishDiagnosticFailure(context, options) {
   }
   record.promise = promise
   promise.then(
-    value => { record.settled = true; record.value = value },
-    error => { record.settled = true; record.rejected = true; record.error = error },
+    value => { record.settled = true; record.settledAt = Date.now(); record.value = value },
+    error => { record.settled = true; record.settledAt = Date.now(); record.rejected = true; record.error = error },
   )
   return promise
 }
@@ -201,6 +199,21 @@ const REQUIRED_PAYLOAD = ['bundle.tar.gz', 'manifest.json', 'envelope.bin', 'rec
 const RECEIPT_STATES = new Set([
   'pending', 'uploading', 'retry', 'abandoned', 'blocked', 'disabled',
   'verified', 'uploaded', 'envelope-verified', 'destination-changed',
+])
+// Fixed categories emitted by src/diagnostics/index.ts. Anything else is
+// reduced to UNKNOWN; a raw state/class string is never copied into a report.
+const RESULT_STATES = new Set(['disabled', 'blocked', 'queued', 'uploaded', 'verified', 'failed'])
+const RESULT_ERROR_CLASSES = new Set([
+  'DISABLED', 'NOT_CONFIGURED', 'CONFIG_INVALID', 'PUBLIC_ENDPOINT_REFUSED', 'TLS_FAILED',
+  'PIN_MISMATCH', 'AUTH_FAILED', 'SESSION_FAILED', 'AUTH_REPLAY_REFUSED', 'REDIRECT_REFUSED',
+  'TOO_LARGE', 'REDACTION_BLOCKED', 'INTEGRITY_FAILED', 'DOWNLOAD_FAILED', 'NETWORK', 'TIMEOUT',
+  'RATE_LIMITED', 'SERVER_ERROR', 'CLIENT_ERROR', 'SPOOL_FAILED', 'DESTINATION_CHANGED',
+  'UNSUPPORTED', 'DEDUPED', 'EXPIRED',
+])
+const BUNDLE_KINDS = new Set(['turn-error', 'boot-error', 'probe-failure'])
+const REJECTION_NAMES = new Set([
+  'Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'EvalError',
+  'URIError', 'AggregateError', 'DiagnosticsError',
 ])
 
 function deferred() {
@@ -334,7 +347,10 @@ async function inspectSpool(env) {
   const root = env.DSH_DIAGNOSTICS_SPOOL_DIR
   const names = await readdir(root).catch(() => undefined)
   if (names === undefined) {
-    return { rootExists: false, entries: [], lease: false, admission: false, tmp: [] }
+    return {
+      rootExists: false, entries: [], lease: false, admission: false,
+      transition: false, ownerRecords: 0, tmp: [],
+    }
   }
   const entries = []
   for (const name of names.filter(candidate => ENTRY_NAME.test(candidate)).sort()) {
@@ -345,24 +361,85 @@ async function inspectSpool(env) {
     entries,
     lease: names.includes('.lease.json'),
     admission: names.includes('.admission.lock'),
+    transition: names.includes('.admission.lock.transition'),
+    ownerRecords: names.filter(name => name.startsWith('.admission.lock.owner-')).length,
     tmp: names.filter(name => name.endsWith('.tmp')),
   }
+}
+
+// Only these fixed values may appear in a failure report. Arbitrary strings
+// (an error name/code, a receipt state/errorClass, a context kind, a path or a
+// frame name) are reduced to UNKNOWN instead of being copied.
+function fixedValue(value, allowed) {
+  return typeof value === 'string' && allowed.has(value) ? value : 'UNKNOWN'
+}
+
+function fixedErrorClass(value) {
+  if (value === undefined || value === null) return 'none'
+  return fixedValue(value, RESULT_ERROR_CLASSES)
+}
+
+function fixedReceiptState(receipt) {
+  return receipt === undefined ? 'absent' : fixedValue(receipt?.state, RECEIPT_STATES)
+}
+
+function boundedElapsed(record) {
+  const end = Number.isFinite(record.settledAt) ? record.settledAt : Date.now()
+  const start = Number.isFinite(record.startedAt) ? record.startedAt : end
+  const elapsed = end - start
+  return Number.isFinite(elapsed) && elapsed >= 0 ? Math.min(Math.round(elapsed), 86_400_000) : 0
+}
+
+function recordStatus(record) {
+  if (record.rejected === true) return 'rejected'
+  return record.settled === true ? 'fulfilled' : 'unsettled'
+}
+
+function describeResult(record) {
+  if (record.rejected === true) return `class=${rejectionClass(record.error)}`
+  if (record.settled !== true) return 'pending'
+  const value = record.value
+  if (value === undefined) return 'no-result'
+  const result = value !== null && typeof value === 'object' ? value : undefined
+  return `state=${fixedValue(result?.state, RESULT_STATES)} ` +
+    `errorClass=${fixedErrorClass(result?.errorClass)} ` +
+    `receipt=${result?.receipt === undefined ? 'absent' : `present[${fixedReceiptState(result.receipt)}]`}`
+}
+
+/** One producer, reduced to fixed classification, presence and elapsed time. */
+function describeRecord(record) {
+  return `kind=${fixedValue(record.context?.kind, BUNDLE_KINDS)}:status=${recordStatus(record)}:` +
+    `${describeResult(record)}:elapsed=${boundedElapsed(record)}ms`
+}
+
+function describeRecords(records) {
+  return records.map(describeRecord).join('; ')
+}
+
+function boundedEntryReason(entry) {
+  if (entry.reason === 'entry-vanished' ||
+    entry.reason === 'atomic-write-in-progress' ||
+    entry.reason === 'receipt-unreadable') {
+    return entry.reason
+  }
+  if (typeof entry.reason === 'string' && entry.reason.startsWith('payload-missing')) return 'payload-missing'
+  if (typeof entry.reason === 'string' && entry.reason.startsWith('receipt-')) {
+    return `receipt-state:${fixedValue(entry.receipt?.state, RECEIPT_STATES)}`
+  }
+  return 'unreadable'
 }
 
 function describeSpool(snapshot) {
   if (snapshot === undefined) return 'spool unreadable'
   if (!snapshot.rootExists) return 'spool root absent'
   const entries = snapshot.entries
-    .map(entry => `${entry.name}[${entry.complete ? `durable:${entry.receipt.state}` : entry.reason}]`)
+    .map((entry, index) => `#${index}[${entry.complete
+      ? `durable:${fixedReceiptState(entry.receipt)}`
+      : boundedEntryReason(entry)}]`)
     .join(', ')
-  return `lease=${snapshot.lease} admission=${snapshot.admission} ` +
-    `tmp=${snapshot.tmp.join('|') || 'none'} entries=[${entries}]`
-}
-
-function describeRecords(records) {
-  return records
-    .map(record => `${record.context?.kind ?? 'unknown'}@${record.startedAt}${record.settled ? '' : ':unsettled'}`)
-    .join(', ')
+  return `lease=${snapshot.lease === true} admission=${snapshot.admission === true} ` +
+    `transition=${snapshot.transition === true} ownerRecords=${snapshot.ownerRecords ?? 0} ` +
+    `tmp=${snapshot.tmp.length} entries=[${entries}]`
 }
 
 /** Bounded, sanitized class of a rejection reason (never the raw value). */
@@ -370,8 +447,12 @@ function rejectionClass(reason) {
   if (reason === undefined) return 'undefined'
   if (reason === null) return 'null'
   if (typeof reason !== 'object') return typeof reason
-  const code = typeof reason.code === 'string' ? reason.code : undefined
-  const name = typeof reason.name === 'string' ? reason.name : 'Error'
+  const rawName = reason.name === undefined ? 'Error' : reason.name
+  const name = typeof rawName === 'string' && REJECTION_NAMES.has(rawName) ? rawName : 'UNKNOWN'
+  if (name === 'UNKNOWN') return 'UNKNOWN'
+  const code = typeof reason.code === 'string' && RESULT_ERROR_CLASSES.has(reason.code)
+    ? reason.code
+    : undefined
   return code === undefined ? name : `${name}/${code}`
 }
 
@@ -410,29 +491,31 @@ function injectRejectedRecord(reason) {
 function assertNoRejectedPublishes(records) {
   const rejected = rejectedRecords(records)
   if (rejected.length === 0) return
+  const classes = rejected.map(record => rejectionClass(record.error))
   const error = new Error(
     `diagnostics publish rejected unexpectedly: ${rejected.length}/${records.length} ` +
-    `[${rejected.map(record => record.error?.message ?? String(record.error)).join('; ')}]` +
-    ` classes=[${rejected.map(record => rejectionClass(record.error)).join(', ')}]`,
+    `classes=[${classes.join(', ')}] producers=[${describeRecords(records)}]`,
   )
   error.code = 'F1P_PUBLISH_REJECTED'
-  error.rejections = rejected.map(record => record.error)
-  error.rejectionClasses = rejected.map(record => rejectionClass(record.error))
+  error.rejectedCount = rejected.length
+  error.rejectionClasses = classes
+  error.producerResults = records.map(describeRecord)
   throw error
 }
 
 function settlementTimeout(records, timeoutMs) {
   const pending = records.filter(record => !record.settled)
   const rejected = rejectedRecords(records)
+  const classes = rejected.map(record => rejectionClass(record.error))
   const error = new Error(
     `diagnostics publish settlement timed out after ${timeoutMs}ms: ` +
     `${pending.length}/${records.length} unsettled [${describeRecords(pending)}]` +
-    `; ${rejected.length} already rejected ` +
-    `[${rejected.map(record => rejectionClass(record.error)).join(', ') || 'none'}]`,
+    `; ${rejected.length} already rejected classes=[${classes.join(', ') || 'none'}]`,
   )
   error.code = 'F1O_PUBLISH_SETTLEMENT_TIMEOUT'
-  error.rejections = rejected.map(record => record.error)
-  error.rejectionClasses = rejected.map(record => rejectionClass(record.error))
+  error.rejectedCount = rejected.length
+  error.rejectionClasses = classes
+  error.producerResults = records.map(describeRecord)
   error.liveRecords = pending.length
   if (suiteState.activeFixture !== undefined) poisonSuite(error, records)
   return error
@@ -519,21 +602,28 @@ async function verifyCommittedCapture(env, entry) {
  * assertions. A lease left behind without an unsettled producer is reported,
  * never accepted as success.
  */
-async function assertSettledSpool(env, expected) {
+async function assertSettledSpool(env, expected, records = []) {
   const snapshot = await inspectSpool(env)
   const problems = []
   if (snapshot.lease) problems.push('lease=true')
   if (snapshot.admission) problems.push('admission=true')
-  if (snapshot.tmp.length > 0) problems.push(`tmp=${snapshot.tmp.join('|')}`)
-  for (const entry of snapshot.entries) {
-    if (!entry.complete) problems.push(`${entry.name}:${entry.reason}`)
+  if (snapshot.transition) problems.push('transition=true')
+  if (snapshot.tmp.length > 0) problems.push(`tmp=${snapshot.tmp.length}`)
+  for (const [index, entry] of snapshot.entries.entries()) {
+    if (!entry.complete) problems.push(`entry#${index}:${boundedEntryReason(entry)}`)
   }
   if (snapshot.entries.length !== expected) {
     problems.push(`expected ${expected} capture(s), got ${snapshot.entries.length}`)
   }
   if (problems.length > 0) {
-    const error = new Error(`diagnostics drain failed: ${problems.join('; ')} (${describeSpool(snapshot)})`)
+    const error = new Error(
+      `diagnostics drain failed: ${problems.join('; ')} (${describeSpool(snapshot)}; ` +
+      `producers=[${describeRecords(records)}])`,
+    )
     error.code = 'F1O_DRAIN_INCOMPLETE'
+    error.expectedCaptures = expected
+    error.actualCaptures = snapshot.entries.length
+    error.producerResults = records.map(describeRecord)
     throw error
   }
   for (const entry of snapshot.entries) await verifyCommittedCapture(env, entry)
@@ -541,14 +631,14 @@ async function assertSettledSpool(env, expected) {
 }
 
 async function drainDiagnostics(env, expected, timeoutMs) {
-  await waitForPublishSettlement(timeoutMs)
-  return await assertSettledSpool(env, expected)
+  const records = await waitForPublishSettlement(timeoutMs)
+  return await assertSettledSpool(env, expected, records)
 }
 
 /** Bounded wait for exactly `want` durable captures, all producers settled. */
 async function waitForSettledCaptures(env, want, timeoutMs = 10_000) {
-  await waitForPublishSettlement(timeoutMs)
-  const snapshot = await assertSettledSpool(env, want)
+  const records = await waitForPublishSettlement(timeoutMs)
+  const snapshot = await assertSettledSpool(env, want, records)
   return snapshot.entries
 }
 
@@ -631,7 +721,7 @@ async function withDiagnostics(fn, options = {}) {
     )
     if (error !== drainFailure) error.code = 'F1P_TEARDOWN_LIVE_PRODUCER'
     const snapshot = await inspectSpool(env).catch(() => undefined)
-    error.message += `; fixture retained at ${fixture.dir}; ` +
+    error.message += '; fixture retained (path withheld); ' +
       `live=${liveRecords.length}/${observer.records.length} ` +
       `[${describeRecords(liveRecords)}]; ${describeSpool(snapshot)}`
     // A producer is still live. Do not restore the environment or remove the
@@ -640,7 +730,7 @@ async function withDiagnostics(fn, options = {}) {
     poisonSuite(error, observer.records)
     if (failure === undefined) failure = error
     else failure.drainError = error
-    failure.retainedFixture = fixture.dir
+    failure.fixtureRetained = true
     failure.liveRecords = liveRecords.length
     throw failure
   }
@@ -694,6 +784,73 @@ function createTui(events = []) {
 async function spoolIds(env) {
   const dir = env.DSH_DIAGNOSTICS_SPOOL_DIR
   return (await readdir(dir).catch(() => [])).filter(name => ENTRY_NAME.test(name))
+}
+
+const OBSERVED_ENTRY = '20261201-120000-000-0123456789abcdef'
+
+/**
+ * Seed one durable receipt without a producer. The count-failure report under
+ * test is about the producer result the observer saw, so an identical on-disk
+ * snapshot must not be the thing that distinguishes two outcomes.
+ */
+async function seedDurableReceipt(env, state = 'pending') {
+  const dir = join(env.DSH_DIAGNOSTICS_SPOOL_DIR, OBSERVED_ENTRY)
+  await mkdir(dir, { recursive: true })
+  for (const file of REQUIRED_PAYLOAD) await writeFile(join(dir, file), file)
+  await writeFile(join(dir, 'receipt.json'), `${JSON.stringify({
+    schema: RECEIPT_SCHEMA,
+    bundleId: OBSERVED_ENTRY,
+    failureId: 'a'.repeat(64),
+    createdAt: new Date(0).toISOString(),
+    updatedAt: new Date(0).toISOString(),
+    attempts: 0,
+    state,
+  })}\n`)
+  return OBSERVED_ENTRY
+}
+
+function settledValueRecord(value, kind = 'turn-error') {
+  return {
+    context: { kind },
+    startedAt: Date.now() - 7,
+    settled: true,
+    settledAt: Date.now(),
+    rejected: false,
+    value,
+    promise: Promise.resolve(value),
+  }
+}
+
+/** Every string reachable from an emitted error/report, including nested causes. */
+function diagnosticStrings(value, seen = new Set()) {
+  const strings = []
+  const walk = (current) => {
+    if (typeof current === 'string') {
+      strings.push(current)
+      return
+    }
+    if (current === null || typeof current !== 'object' || seen.has(current)) return
+    seen.add(current)
+    if (current instanceof Error) {
+      strings.push(current.message)
+      if (typeof current.stack === 'string') strings.push(current.stack)
+      if (current.cause !== undefined) walk(current.cause)
+    }
+    for (const key of Object.keys(current)) {
+      strings.push(key)
+      walk(current[key])
+    }
+  }
+  walk(value)
+  return strings
+}
+
+function assertNoCanary(value, canary) {
+  assert.equal(
+    diagnosticStrings(value).some(text => text.includes(canary)),
+    false,
+    'the emitted diagnostic leaked a synthetic canary value',
+  )
 }
 
 const event = (type, data, seq) => ({ type, seq, time: Date.now(), data })
@@ -927,7 +1084,9 @@ test('an observed rejected publish promise cannot pass expected zero', async () 
     })
     await assert.rejects(drainDiagnostics(env, 0, 100), error => {
       assert.equal(error.code, 'F1P_PUBLISH_REJECTED')
-      assert.match(error.message, /unexpected producer rejection/u)
+      assert.deepEqual(error.rejectionClasses, ['Error'])
+      assert.equal(error.message.includes('unexpected producer rejection'), false,
+        'the raw rejection message is not emitted')
       return true
     })
   } finally {
@@ -1031,14 +1190,161 @@ test('a rejection with an undefined reason is a rejection, not a settled success
     assert.equal(record.error, undefined)
     await assert.rejects(drainDiagnostics(env, 0, 100), error => {
       assert.equal(error.code, 'F1P_PUBLISH_REJECTED')
-      assert.equal(error.rejections.length, 1)
-      assert.equal(error.rejections[0], undefined)
+      assert.equal(error.rejectedCount, 1)
+      assert.equal('rejections' in error, false, 'raw rejected values are not attached')
       assert.deepEqual(error.rejectionClasses, ['undefined'])
       return true
     })
   } finally {
     observer.reset()
     await fixture.cleanup()
+  }
+})
+
+test('an identical one-receipt count failure distinguishes blocked admission from deduped pairing', async () => {
+  observer.reset()
+  const fixture = await createGuardedFixture()
+  try {
+    const env = envFor(fixture)
+    const entryName = await seedDurableReceipt(env)
+    const tmpCanary = 'syntheticRoutingTmpCanary'
+    await writeFile(join(env.DSH_DIAGNOSTICS_SPOOL_DIR, `.${tmpCanary}.tmp`), 'held')
+
+    observer.records.push(settledValueRecord({
+      state: 'blocked',
+      errorClass: 'SPOOL_FAILED',
+      receipt: { state: 'blocked', errorClass: 'SPOOL_FAILED' },
+    }))
+    let blockedError
+    try {
+      await waitForSettledCaptures(env, 2)
+    } catch (error) {
+      blockedError = error
+    }
+
+    observer.records.length = 0
+    observer.records.push(settledValueRecord({
+      state: 'queued',
+      errorClass: 'DEDUPED',
+      receipt: { state: 'pending', errorClass: null },
+    }))
+    let dedupedError
+    try {
+      await waitForSettledCaptures(env, 2)
+    } catch (error) {
+      dedupedError = error
+    }
+
+    assert.ok(blockedError !== undefined, 'the blocked scenario reaches the actual count assertion')
+    assert.ok(dedupedError !== undefined, 'the deduped scenario reaches the actual count assertion')
+    assert.notEqual(
+      blockedError.message,
+      dedupedError.message,
+      'a fulfilled blocked/SPOOL_FAILED result and a fulfilled queued/DEDUPED result must not be byte-identical',
+    )
+    assert.match(blockedError.message, /state=blocked/u, 'the blocked result state is reported')
+    assert.match(blockedError.message, /SPOOL_FAILED/u, 'the blocked result class is reported')
+    assert.match(dedupedError.message, /state=queued/u, 'the queued result state is reported')
+    assert.match(dedupedError.message, /DEDUPED/u, 'the deduped result class is reported')
+    for (const error of [blockedError, dedupedError]) {
+      assert.match(error.message, /producers=/u, 'the routing report keeps per-producer results')
+      assert.equal(error.message.includes(entryName), false, 'the raw entry id is not emitted')
+      assert.equal(error.message.includes(tmpCanary), false, 'the raw tmp name is not emitted')
+    }
+
+    observer.records.length = 0
+    const receiptCanary = 'syntheticReceiptCanary'
+    observer.records.push(settledValueRecord({
+      state: receiptCanary,
+      errorClass: receiptCanary,
+      receipt: { state: receiptCanary, errorClass: receiptCanary },
+    }))
+    let receiptError
+    try {
+      await waitForSettledCaptures(env, 2)
+    } catch (error) {
+      receiptError = error
+    }
+    assert.ok(receiptError !== undefined, 'the arbitrary receipt scenario reaches the actual count assertion')
+    assert.equal(receiptError.message.includes(receiptCanary), false,
+      'an arbitrary receipt state/errorClass is not copied into the count report')
+    assert.match(receiptError.message, /state=UNKNOWN/u, 'an arbitrary result state falls back to UNKNOWN')
+    assert.match(receiptError.message, /receipt=present\[UNKNOWN\]/u,
+      'an arbitrary receipt state falls back to UNKNOWN')
+  } finally {
+    observer.reset()
+    await fixture.cleanup()
+  }
+})
+
+test('routing rejection diagnostics sanitize synthetic error fields with an UNKNOWN fallback', () => {
+  const canary = 'syntheticRejectionCanary'
+  const nestedCause = Object.assign(new Error(`cause ${canary}`), { name: canary, code: canary })
+  const error = Object.assign(new Error(`message ${canary}`), {
+    name: canary,
+    code: canary,
+    cause: nestedCause,
+  })
+  const record = {
+    context: { kind: 'turn-error' },
+    startedAt: Date.now(),
+    settled: true,
+    settledAt: Date.now(),
+    rejected: true,
+    error,
+    promise: Promise.reject(error),
+  }
+  record.promise.catch(() => {})
+
+  assert.throws(() => assertNoRejectedPublishes([record]), (caught) => {
+    assert.equal(caught.code, 'F1P_PUBLISH_REJECTED')
+    assert.deepEqual(caught.rejectionClasses, ['UNKNOWN'], 'an arbitrary rejection class falls back to UNKNOWN')
+    assert.equal('rejections' in caught, false, 'raw rejected values are not attached to the emitted error')
+    assertNoCanary(caught, canary)
+    return true
+  })
+
+  const known = Object.assign(new Error('fixed classification'), { code: 'SPOOL_FAILED' })
+  const knownRecord = {
+    context: { kind: 'turn-error' },
+    startedAt: Date.now(),
+    settled: true,
+    settledAt: Date.now(),
+    rejected: true,
+    error: known,
+    promise: Promise.resolve(),
+  }
+  assert.throws(() => assertNoRejectedPublishes([knownRecord]), (caught) => {
+    assert.deepEqual(caught.rejectionClasses, ['Error/SPOOL_FAILED'], 'a known fixed class stays visible')
+    assert.match(caught.message, /Error\/SPOOL_FAILED/u, 'the positive control survives sanitization')
+    return true
+  })
+
+  assert.equal(rejectionClass({ name: {}, code: [] }), 'UNKNOWN', 'malformed object fields do not stringify')
+  assert.equal(rejectionClass(undefined), 'undefined')
+  assert.equal(rejectionClass(null), 'null')
+})
+
+test('routing settlement timeout withholds raw context and bounds elapsed time', async () => {
+  observer.reset()
+  const canary = 'syntheticContextCanary'
+  observer.records.push({
+    context: { kind: canary, failureCode: canary, incidentId: canary },
+    startedAt: Date.now() - 5,
+    settled: false,
+    promise: new Promise(() => {}),
+  })
+  try {
+    await assert.rejects(waitForPublishSettlement(20), (error) => {
+      assert.equal(error.code, 'F1O_PUBLISH_SETTLEMENT_TIMEOUT')
+      assert.match(error.message, /kind=UNKNOWN/u, 'an arbitrary context kind falls back to UNKNOWN')
+      assert.equal(error.message.includes(canary), false, 'raw context is not emitted')
+      assert.equal('rejections' in error, false, 'raw rejected values are not attached to the timeout error')
+      assertNoCanary(error, canary)
+      return true
+    })
+  } finally {
+    observer.reset()
   }
 })
 
@@ -1074,7 +1380,8 @@ test('a stored rejection is reported only after a gated real producer settles', 
       realGate.release()
       await assert.rejects(drain, error => {
         assert.equal(error.code, 'F1P_PUBLISH_REJECTED')
-        assert.equal(error.rejections.length, 1)
+        assert.equal(error.rejectedCount, 1)
+        assert.equal('rejections' in error, false, 'raw rejected values are not attached')
         assert.equal(realRecord.settled, true, 'the real producer settled before the rejection was reported')
         return true
       })
@@ -1154,9 +1461,9 @@ test('an unsafe settlement timeout poisons the suite before a following fixture 
         error => {
           assert.equal(error.code, 'F1O_PUBLISH_SETTLEMENT_TIMEOUT')
           assert.match(error.message, /1\/2 unsettled/u)
-          assert.match(error.message, /1 already rejected/u)
-          assert.equal(error.rejections.length, 1)
-          assert.equal(error.rejections[0], undefined)
+          assert.match(error.message, /1 already rejected classes=\[undefined\]/u)
+          assert.equal(error.rejectedCount, 1)
+          assert.equal('rejections' in error, false, 'raw rejected values are not attached')
           assert.deepEqual(error.rejectionClasses, ['undefined'])
           return true
         },
@@ -1182,6 +1489,14 @@ test('an unsafe settlement timeout poisons the suite before a following fixture 
         nested = error
       }
       assert.equal(nested?.code, 'F1P_SUITE_POISONED', 'a nested fixture is refused before reset/env mutation')
+      assert.equal(nested?.message.includes(fixtureDir), false,
+        'the poison error withholds the retained fixture path')
+      assert.equal(
+        diagnosticStrings(nested?.poisoned).some(text => text.includes(fixtureDir)),
+        false,
+        'the nested poison evidence does not attach the retained fixture path',
+      )
+      assert.equal(nested?.fixtureRetained, true, 'the emitted poison error records retention without the path')
       assert.equal(observer.records.includes(record), true, 'the nested fixture did not reset the live record')
       assert.equal(
         process.env.DSH_DIAGNOSTICS_SPOOL_DIR,
