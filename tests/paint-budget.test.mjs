@@ -574,18 +574,37 @@ test('a drag skips a frame while the previous one is still queued', async () => 
   assert.ok(frames() > queued, 'the held frame is painted once the wire drains')
 })
 
-test('a queue shorter than one frame does not hold a drag frame back', async () => {
+test('a queue shorter than one frame does not hold a drag frame back', async t => {
   const { tui, frames } = await resizableTui(400)
   // Under the floor the frame is not "queued behind" anything: pausing here would
   // cost the reader feedback for a wire that is keeping up, which is the whole
   // behaviour the per-event pacing exists to provide.
   tui.displayHost = { attached: true, pendingBytes: () => 1_500 }
+  // Per-event trace in the test's own output (no new CI machinery): the Windows
+  // legs are where timer quantisation is coarse, so this records which events
+  // painted at once and which handed the frame to a deadline, and with what fold.
+  const startedAt = Date.now()
+  const trace = []
   for (let index = 0; index < 4; index += 1) {
     process.stdout.columns = 120 + index
+    const painted = frames()
     tui.onDirectResize()
+    trace.push({
+      at: Date.now() - startedAt,
+      event: index,
+      painted: frames() - painted,
+      armed: tui.resizePaintTimer !== undefined,
+      budget: tui.paintTailBudget,
+      narrowed: tui.resizeTailNarrowed,
+    })
     await new Promise(resolve => setTimeout(resolve, 20))
   }
-  assert.ok(frames() >= 4, `a keeping-up wire must still paint: ${frames()} of 4`)
+  t.diagnostic(`resize per-event trace ${JSON.stringify(trace)}`)
+  // The cold session's first resize is the one the deadline owns (the burst it
+  // starts has not landed yet), so three of the four events are the immediate
+  // frames a keeping-up wire owes. A mid-drag settle frame is exactly what the
+  // recomputed deadline prevents: every event pushes it out to settle-after-last.
+  assert.ok(frames() >= 3, `a keeping-up wire must still paint: ${frames()} of 3`)
 })
 
 test('a chrome-only frame does not claim the transcript rows it left alone', async () => {
@@ -616,4 +635,84 @@ test('a chrome-only frame does not claim the transcript rows it left alone', asy
     Math.min(...rows) < height - 6,
     `the transcript rows were never owed: the frame started at row ${Math.min(...rows)}`,
   )
+})
+
+// --- the deadline a gap-after-settle resize owes ------------------------------
+//
+// The fold is a deadline's compromise: `narrowToResizeTail` caps a resize frame to
+// the transcript's tail, and only the resize timer widens it again. An immediate
+// frame is painted before any deadline could fire, so a successful one that leaves
+// the fold open must keep a deadline of its own — otherwise the transcript stays
+// folded until the cadence tick, which is a fallback, not the settle contract this
+// path promises. The Windows rc.1 job (paint-budget L394, budget 120 instead of 0)
+// is this state: a resize lands after a settled burst, paints at once, and the fold
+// it reopened has nothing left to close it.
+//
+// The clock is controlled here (node:test mock timers for `Date` and `setTimeout`),
+// so the sequence is exact on every runner: no real 18 ms sleep, no Windows timer
+// quantisation, and a red is the missing deadline rather than a slow tick.
+
+test('a resize after a settled burst keeps its settle deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000 })
+  const { tui, frames } = await resizableTui(400)
+
+  // A burst of two events inside one tick: collapsed to the frame it lands on.
+  process.stdout.columns = 120
+  tui.onDirectResize()
+  process.stdout.columns = 124
+  tui.onDirectResize()
+  assert.equal(frames(), 0, 'the burst paints nothing while it is still moving')
+  t.mock.timers.tick(40)
+  assert.equal(frames(), 1, 'the burst settles in exactly one frame')
+  assert.equal(tui.paintTailBudget, 0, 'and that settled frame is the whole transcript')
+  assert.equal(tui.resizePaintTimer, undefined, 'the burst is closed')
+
+  // Twenty milliseconds after the settle, a new resize arrives: more than
+  // RESIZE_MIN_INTERVAL_MS since the last frame, so it is painted at once (a window
+  // snap must not wait for a debounce nothing will join).
+  t.mock.timers.tick(20)
+  process.stdout.columns = 132
+  tui.onDirectResize()
+  assert.equal(frames(), 2, 'the gap is painted immediately, not deferred')
+  assert.equal(tui.lastPaintWidth, 132, 'at the geometry the terminal reports')
+  assert.ok(tui.paintTailBudget > 0, 'the immediate frame is composed from the tail')
+
+  // …and that frame is the one that must not orphan the fold: what is on screen is
+  // a compromised frame, and only a deadline will paint it whole.
+  assert.notEqual(
+    tui.resizePaintTimer,
+    undefined,
+    `a narrowed immediate frame keeps a settle deadline (budget=${tui.paintTailBudget})`,
+  )
+  t.mock.timers.tick(40)
+  assert.equal(tui.paintTailBudget, 0, 'the deadline lifts the fold within one settle window')
+  assert.equal(tui.resizeTailNarrowed, false, 'the fold is closed, not merely budgeted at zero')
+  assert.equal(tui.resizePaintTimer, undefined, 'and no second deadline is armed')
+  const settled = frames()
+  t.mock.timers.tick(400)
+  assert.equal(frames(), settled, 'nothing keeps rearming after the fold closed')
+})
+
+test('a resize inside the minimum interval defers and keeps its deadline (negative control)', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000 })
+  const { tui, frames } = await resizableTui(400)
+
+  process.stdout.columns = 120
+  tui.onDirectResize()
+  t.mock.timers.tick(40)
+  assert.equal(frames(), 1, 'the first resize settles in one frame')
+  assert.equal(tui.paintTailBudget, 0)
+
+  // Ten milliseconds after the settled frame is inside RESIZE_MIN_INTERVAL_MS, so
+  // this is the deferred branch: it was never the failing path, and it must keep
+  // working — the negative control for the regression above.
+  t.mock.timers.tick(10)
+  process.stdout.columns = 132
+  tui.onDirectResize()
+  assert.equal(frames(), 1, 'the short gap is collapsed into the deadline, not painted')
+  assert.notEqual(tui.resizePaintTimer, undefined, 'the deferred frame keeps its deadline')
+  t.mock.timers.tick(40)
+  assert.equal(frames(), 2, 'and it lands when the size stops moving')
+  assert.equal(tui.paintTailBudget, 0, 'with the transcript whole again')
+  assert.equal(tui.lastPaintWidth, 132, 'at the settled geometry')
 })
