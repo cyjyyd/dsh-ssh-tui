@@ -542,7 +542,56 @@ test('the outcome classifier never turns a launcher exit into a TUI exit', async
   assert.equal(classifyOutcome({ frameReady: false, launcherAlive: false, host: { identity: 'VERIFIED', alive: true } }), 'launcher-exited-host-alive')
   assert.equal(classifyOutcome({ frameReady: false, launcherAlive: false, host: { identity: 'VERIFIED', alive: false } }), 'host-exited')
   assert.equal(classifyOutcome({ frameReady: false, launcherAlive: true, host: unknown }), 'launcher-alive-frame-missing')
-  assert.equal(classifyOutcome({ frameReady: true, launcherAlive: false, host: unknown }), 'workspace-ready')
+  // The review counterexample: a retained ready frame, an exited launcher and a
+  // verified live Host. The frame must not override the disconnection.
+  assert.equal(classifyOutcome({ frameReady: true, launcherAlive: false, host: { identity: 'VERIFIED', alive: true } }), 'launcher-exited-host-alive')
+  assert.equal(classifyOutcome({ frameReady: true, launcherAlive: false, host: unknown }), 'launcher-exited-host-unknown')
+  assert.equal(classifyOutcome({ frameReady: true, launcherAlive: false, host: { identity: 'VERIFIED', alive: false } }), 'host-exited')
+  // Missing connection evidence cannot be workspace-ready either.
+  assert.equal(classifyOutcome({ frameReady: true }), 'indeterminate')
+  // The normal attached control still succeeds.
+  assert.equal(classifyOutcome({ frameReady: true, launcherAlive: true, host: unknown }), 'workspace-ready')
+})
+
+test('the FI1 verdict is the attached launcher, not a retained frame or a surviving Host', async () => {
+  const { resumedSaveVerdict } = await import('../scripts/probe-diagnostics.mjs')
+  const exitedCleanly = { alive: false, exit: { exitCode: 0, signal: null }, teardown: false }
+  const attached = { alive: true, exit: undefined, teardown: false }
+  const liveHost = { identity: 'VERIFIED', alive: true }
+  const unknownHost = { identity: 'UNKNOWN', alive: 'UNKNOWN' }
+  const deadHost = { identity: 'VERIFIED', alive: false }
+
+  // The review counterexample: an already-painted workspace and confirmation are
+  // on screen, the launcher exited 0, and the Host is verified alive. The retained
+  // frame and the Host must not waive the launcher exit.
+  const retained = resumedSaveVerdict({ frameReady: true, observed: exitedCleanly, host: liveHost })
+  assert.equal(retained.frameReady, true)
+  assert.equal(retained.launcherAlive, false)
+  assert.equal(retained.hostNotDead, true)
+  assert.equal(retained.outcome, 'launcher-exited-host-alive')
+  assert.notEqual(retained.outcome, 'host-exited', 'a launcher exit is not relabelled as a Host crash')
+
+  // Normal attached control.
+  const green = resumedSaveVerdict({ frameReady: true, observed: attached, host: liveHost })
+  assert.equal(green.launcherAlive, true)
+  assert.equal(green.hostNotDead, true)
+  assert.equal(green.outcome, 'workspace-ready')
+
+  // A verified-dead Host and an unobservable Host stay distinct; only the former
+  // fails the separate Host-not-dead observation.
+  const dead = resumedSaveVerdict({ frameReady: true, observed: exitedCleanly, host: deadHost })
+  assert.equal(dead.hostNotDead, false)
+  assert.equal(dead.outcome, 'host-exited')
+  const unknown = resumedSaveVerdict({ frameReady: true, observed: exitedCleanly, host: unknownHost })
+  assert.equal(unknown.hostNotDead, true)
+  assert.equal(unknown.outcome, 'launcher-exited-host-unknown')
+
+  // Missing frame or missing connection evidence cannot yield workspace-ready.
+  const heldFrame = resumedSaveVerdict({ frameReady: false, observed: attached, host: liveHost })
+  assert.equal(heldFrame.outcome, 'launcher-alive-frame-missing')
+  const missingConnection = resumedSaveVerdict({ frameReady: true, observed: undefined, host: liveHost })
+  assert.equal(missingConnection.launcherAlive, 'UNKNOWN')
+  assert.equal(missingConnection.outcome, 'indeterminate')
 })
 
 test('the stage timeline is allowlisted, monotonic and first-occurrence only', async () => {
