@@ -32,7 +32,6 @@ import { provisionProbeCredential } from './probe-home.mjs'
 // The pty in front may rewrite the frame shape these row checks read (see the export).
 import { PTY_IS_CONPTY } from './pty-window.mjs'
 import {
-  classifyOutcome,
   createTimeline,
   hostObservation,
   markTeardown,
@@ -41,6 +40,7 @@ import {
   patchFacts,
   recordStage,
   reportOutcome,
+  resumedSaveVerdict,
   runtimeFacts,
   safeDetail,
   safeExcerpt,
@@ -804,11 +804,12 @@ async function runProbe(argv) {
         } catch {
           host = hostObservation({ expectedSessionId: sessionId })
         }
-        const outcome = classifyOutcome({
+        const verdict = resumedSaveVerdict({
           frameReady: workspaceFrameReady(frame),
-          launcherAlive: observed.alive,
+          observed,
           host,
         })
+        const { outcome } = verdict
         saveFacts = {
           firstSave,
           configuredBootBeforeSave,
@@ -818,13 +819,18 @@ async function runProbe(argv) {
           host: { ...host, observedAfterLauncherExit: resumedState.exit !== undefined },
           outcome,
         }
-        check(workspaceFrameReady(frame),
+        check(verdict.frameReady,
           `the workspace frame is ready after the save (current-frame 目录 + composer; ${JSON.stringify(safeRowsDetail(frame, 4, { home: knownHome }))})`)
-        // A PTY launcher exit is not a TUI exit. If it exited, only a verified Host
-        // can keep the liveness claim; otherwise the honest verdict is UNKNOWN.
-        check(observed.alive || (host.identity === 'VERIFIED' && host.alive === true),
-          `the resumed TUI is not known to be alive after the save (${outcome}; launcher ${observed.alive ? 'alive' : `exited ${observed.exit?.exitCode ?? 'unknown'}`}; host ${host.identity}/${host.alive})`)
-        check(host.identity !== 'VERIFIED' || host.alive !== false,
+        // The FI1 success gate is the attached launcher, independently observed. A
+        // surviving Host process or a retained frame is not the user's connection.
+        const launcherWord = verdict.launcherAlive === true
+          ? 'alive'
+          : verdict.launcherAlive === false
+            ? `exited ${observed.exit?.exitCode ?? 'unknown'}`
+            : 'unknown'
+        check(verdict.launcherAlive === true,
+          `the resumed TUI's PTY launcher is alive after the save (${outcome}; launcher ${launcherWord}; host ${host.identity}/${host.alive})`)
+        check(verdict.hostNotDead,
           `the Host was observed gone after the save (${outcome})`)
         check(frame.some(row => /^\s*(?:❯|>)(?:\s|$)/u.test(row)),
           `the workspace composer comes back on its own after the save (${JSON.stringify(safeRowsDetail(frame, 4, { home: knownHome }))})`)

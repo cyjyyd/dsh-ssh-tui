@@ -480,16 +480,46 @@ export function hostObservation({
  * separate, possibly still-live process. The old probe checked only the launcher and
  * printed "the TUI stays alive", which is why the Windows RED could be read as a
  * product crash. `host` is the {@link hostObservation} result.
+ *
+ * Precedence matters: a retained workspace frame is not evidence of a live
+ * connection, so an exited launcher stays non-success even when the frame reader
+ * still holds the last painted grid and the separate Host is verified alive.
  */
 export function classifyOutcome({ frameReady, launcherAlive, host } = {}) {
-  if (frameReady === true) return 'workspace-ready'
   const identity = host?.identity ?? 'UNKNOWN'
   const hostAlive = host?.alive ?? 'UNKNOWN'
+  // A verified-dead Host is a failure whatever the frame or launcher show.
   if (identity === 'VERIFIED' && hostAlive === false) return 'host-exited'
-  if (launcherAlive === false && identity !== 'VERIFIED') return 'launcher-exited-host-unknown'
-  if (launcherAlive === false && hostAlive === true) return 'launcher-exited-host-alive'
-  if (launcherAlive === true) return 'launcher-alive-frame-missing'
-  return 'indeterminate'
+  // An exited launcher is a disconnection; name the launcher role, not a TUI crash.
+  if (launcherAlive === false) {
+    if (identity === 'VERIFIED' && hostAlive === true) return 'launcher-exited-host-alive'
+    return 'launcher-exited-host-unknown'
+  }
+  // No connection observation means no success claim, frame or not.
+  if (launcherAlive !== true) return 'indeterminate'
+  return frameReady === true ? 'workspace-ready' : 'launcher-alive-frame-missing'
+}
+
+/**
+ * The FI1 facts, computed together so the probe and its regression test cannot drift.
+ *
+ * `launcherAlive` is the independent success gate: only the attached PTY child is
+ * evidence that the interactive session is still connected. A surviving Host is a
+ * separate observation (`hostNotDead`); an unobservable Host is UNKNOWN, never a
+ * failure. `frameReady` is retained-frame evidence only, and {@link classifyOutcome}
+ * applies the precedence.
+ */
+export function resumedSaveVerdict({ frameReady, observed, host } = {}) {
+  const launcherAlive = observed?.alive === true
+    ? true
+    : observed?.alive === false ? false : 'UNKNOWN'
+  const hostNotDead = host?.identity !== 'VERIFIED' || host?.alive !== false
+  return {
+    frameReady: frameReady === true,
+    launcherAlive,
+    hostNotDead,
+    outcome: classifyOutcome({ frameReady, launcherAlive, host }),
+  }
 }
 
 /**
