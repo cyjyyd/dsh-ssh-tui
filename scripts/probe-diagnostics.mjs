@@ -325,6 +325,270 @@ export function markTeardown(state, now = Date.now()) {
   return state
 }
 
+/**
+ * The only stage names a public packet may carry.
+ *
+ * A probe timeline answers "how long after the spawn did the save/repair/frame
+ * happen", which is exactly what the packed Windows RED could not answer: the old
+ * packet had one child, one exit and no relative timing, so a launcher exit could
+ * read as a product exit. The list is closed on purpose: an unlisted stage is a
+ * caller defect, not free-form diagnostic text.
+ */
+export const TIMELINE_STAGES = Object.freeze([
+  'spawn',
+  'attach',
+  'save-request',
+  'row-insert',
+  'backup',
+  'confirmation',
+  'current-frame',
+  'launcher-exit',
+])
+
+/**
+ * Start a monotonic relative timeline for one PTY session.
+ *
+ * `performance.now()` is monotonic, unlike `Date.now()`: a clock correction during a
+ * long boot cannot make a later stage look earlier. A caller may pass `now` for a
+ * deterministic test.
+ */
+export function createTimeline(name, now = performance.now()) {
+  return { name: String(name ?? 'probe'), startedAt: now, lastMs: 0, stages: [] }
+}
+
+/**
+ * Record the first observation of an allowlisted stage.
+ *
+ * A repeated call keeps the first entry (the stage has happened), and a timestamp
+ * that moves backwards is clamped to the previous elapsed time so the packet never
+ * reorders itself. The returned entry is the one the packet will carry.
+ */
+export function recordStage(timeline, stage, now = performance.now()) {
+  if (!TIMELINE_STAGES.includes(stage)) {
+    throw new Error('diagnostic output is unsafe: timeline stage is not allowlisted')
+  }
+  if (timeline === null || typeof timeline !== 'object' || !Array.isArray(timeline.stages)) {
+    throw new Error('diagnostic output is unsafe: timeline is malformed')
+  }
+  const earlier = timeline.stages.find(entry => entry.stage === stage)
+  if (earlier !== undefined) return earlier
+  const elapsedMs = Math.max(
+    Number.isFinite(timeline.lastMs) ? timeline.lastMs : 0,
+    Math.max(0, Math.round(now - timeline.startedAt)),
+  )
+  timeline.lastMs = elapsedMs
+  const entry = { stage, elapsedMs }
+  timeline.stages.push(entry)
+  return entry
+}
+
+/**
+ * A packet-ready timeline. The name is a fixed label (`setup`, `resumed-save`), never
+ * caller content: an unexpected value fails the write instead of being published.
+ */
+export function timelineDocument(timeline) {
+  if (timeline === undefined || timeline === null) return undefined
+  const name = String(timeline.name ?? '')
+  if (!/^[a-z][a-z0-9-]{0,63}$/u.test(name)) {
+    throw new Error('diagnostic output is unsafe: timeline name is not a fixed label')
+  }
+  const stages = Array.isArray(timeline.stages) ? timeline.stages : []
+  return {
+    name,
+    stages: stages.map(entry => {
+      if (!TIMELINE_STAGES.includes(entry?.stage)) {
+        throw new Error('diagnostic output is unsafe: timeline stage is not allowlisted')
+      }
+      if (!Number.isInteger(entry.elapsedMs) || entry.elapsedMs < 0) {
+        throw new Error('diagnostic output is unsafe: timeline elapsed is not a non-negative integer')
+      }
+      return { stage: entry.stage, elapsedMs: entry.elapsedMs }
+    }),
+  }
+}
+
+const HOST_IDENTITIES = new Set(['VERIFIED', 'STALE', 'UNKNOWN'])
+const HOST_ALIVE = new Set([true, false, 'UNKNOWN'])
+const HOST_REASONS = new Set([
+  'missing',
+  'session-mismatch',
+  'stale-or-reused',
+  'unverifiable',
+  'process-gone',
+  'pid-gone-unverified',
+])
+
+/**
+ * Decide what a Host observation is allowed to claim.
+ *
+ * The lock is an identity hint, not a liveness proof: its pid may be recycled, and a
+ * missing lock is not an exit. `identityVerified` is the caller's OS-backed answer
+ * (`bootId` + `/proc/<pid>/stat` on POSIX, image + creation time on Windows). Only a
+ * verified identity may publish a Host pid or a boolean liveness. Everything else is
+ * `UNKNOWN`; a pid that is gone without a verified identity is `pidState: 'gone'`,
+ * never a Host exit.
+ */
+export function hostObservation({
+  lock,
+  expectedSessionId,
+  identityVerified,
+  alive,
+  pidGone = false,
+  now,
+} = {}) {
+  const base = { role: 'host' }
+  const observedAt = Number.isFinite(now) ? { observedAt: new Date(now).toISOString() } : {}
+  if (lock === undefined || lock === null || typeof lock !== 'object'
+    || !Number.isInteger(lock.pid) || lock.pid <= 0) {
+    return { ...base, identity: 'UNKNOWN', alive: 'UNKNOWN', reason: 'missing', ...observedAt }
+  }
+  if (typeof expectedSessionId === 'string' && expectedSessionId !== ''
+    && lock.sessionId !== expectedSessionId) {
+    return { ...base, identity: 'UNKNOWN', alive: 'UNKNOWN', reason: 'session-mismatch', ...observedAt }
+  }
+  if (identityVerified === false) {
+    return { ...base, identity: 'STALE', alive: 'UNKNOWN', reason: 'stale-or-reused', ...observedAt }
+  }
+  if (identityVerified !== true || typeof alive !== 'boolean') {
+    return {
+      ...base,
+      identity: 'UNKNOWN',
+      alive: 'UNKNOWN',
+      reason: pidGone ? 'pid-gone-unverified' : 'unverifiable',
+      ...(pidGone ? { pidState: 'gone' } : {}),
+      ...observedAt,
+    }
+  }
+  if (alive === false) {
+    return {
+      ...base,
+      identity: 'VERIFIED',
+      alive: false,
+      pidState: 'gone',
+      exit: 'UNKNOWN',
+      reason: 'process-gone',
+      ...observedAt,
+    }
+  }
+  return { ...base, identity: 'VERIFIED', alive: true, pid: lock.pid, ...observedAt }
+}
+
+/**
+ * One verdict for the save outcome, in the terms the evidence supports.
+ *
+ * A launcher (the PTY child that relays) exiting is not a Host exit: the Host is a
+ * separate, possibly still-live process. The old probe checked only the launcher and
+ * printed "the TUI stays alive", which is why the Windows RED could be read as a
+ * product crash. `host` is the {@link hostObservation} result.
+ */
+export function classifyOutcome({ frameReady, launcherAlive, host } = {}) {
+  if (frameReady === true) return 'workspace-ready'
+  const identity = host?.identity ?? 'UNKNOWN'
+  const hostAlive = host?.alive ?? 'UNKNOWN'
+  if (identity === 'VERIFIED' && hostAlive === false) return 'host-exited'
+  if (launcherAlive === false && identity !== 'VERIFIED') return 'launcher-exited-host-unknown'
+  if (launcherAlive === false && hostAlive === true) return 'launcher-exited-host-alive'
+  if (launcherAlive === true) return 'launcher-alive-frame-missing'
+  return 'indeterminate'
+}
+
+/**
+ * Patch facts: existence and counts only.
+ *
+ * The patch is the first-save repair's output. Its *content* can carry user rows and
+ * paths, so the packet never receives the text; the caller reads the file, passes it
+ * here, and only these derived facts are published. `patchDelta` is the change between
+ * the pre-`y` and post-outcome reads, which is what separates "the save repaired the
+ * agent plane" from "a previous configured boot had already done it".
+ */
+export function patchFacts({ exists = false, text = '', backupCount = 0 } = {}) {
+  const value = typeof text === 'string' ? text : ''
+  const count = id => [...value.matchAll(new RegExp(`^\\s*-\\s*id:\\s*['"]?${id}['"]?\\s*$`, 'gmu'))].length
+  return {
+    exists: exists === true,
+    rowCount: [...value.matchAll(/^\s*-\s*id:/gmu)].length,
+    toolAskUserCount: count('tool-ask-user'),
+    presentCount: count('present'),
+    agentDefaultModelRow: /^\s*-\s*id:\s*['"]?agent-default-model['"]?\s*$/mu.test(value),
+    backupCount: Number.isInteger(backupCount) && backupCount > 0 ? backupCount : 0,
+  }
+}
+
+/** The count delta between two {@link patchFacts} reads. */
+export function patchDelta(before, after) {
+  if (before === undefined || after === undefined) return undefined
+  return {
+    rowCount: after.rowCount - before.rowCount,
+    toolAskUserCount: after.toolAskUserCount - before.toolAskUserCount,
+    presentCount: after.presentCount - before.presentCount,
+    backupCount: after.backupCount - before.backupCount,
+  }
+}
+
+const PATCH_COUNT_KEYS = ['rowCount', 'toolAskUserCount', 'presentCount', 'backupCount']
+
+/** Normalise a patch-facts object to counts/booleans; malformed text never passes through. */
+function patchDocument(patch) {
+  if (patch === undefined || patch === null) return undefined
+  const facts = value => {
+    const source = value ?? {}
+    return {
+      exists: source.exists === true,
+      ...Object.fromEntries(PATCH_COUNT_KEYS.map(key => {
+        const count = source[key]
+        return [key, Number.isInteger(count) && count >= 0 ? count : 0]
+      })),
+      agentDefaultModelRow: source.agentDefaultModelRow === true,
+    }
+  }
+  const delta = patch.delta ?? {}
+  return {
+    firstSave: patch.firstSave === true,
+    configuredBootBeforeSave: patch.configuredBootBeforeSave === true,
+    before: facts(patch.before),
+    after: facts(patch.after),
+    ...(patch.delta === undefined || patch.delta === null ? {} : {
+      delta: Object.fromEntries(PATCH_COUNT_KEYS.map(key => {
+        const count = delta[key]
+        return [key, Number.isInteger(count) ? count : 0]
+      })),
+    }),
+  }
+}
+
+/** Packet-ready host facts: only the allowlisted shape, never a raw lock field. */
+function hostDocument(host) {
+  if (host === undefined || host === null) return undefined
+  const identity = HOST_IDENTITIES.has(host.identity) ? host.identity : 'UNKNOWN'
+  const alive = HOST_ALIVE.has(host.alive) ? host.alive : 'UNKNOWN'
+  const document = {
+    role: 'host',
+    identity,
+    alive,
+    ...(identity === 'VERIFIED' && alive === true && Number.isInteger(host.pid) && host.pid > 0
+      ? { pid: host.pid }
+      : {}),
+    ...(host.pidState === 'gone' ? { pidState: 'gone' } : {}),
+    ...(host.exit === 'UNKNOWN' ? { exit: 'UNKNOWN' } : {}),
+    ...(HOST_REASONS.has(host.reason) ? { reason: host.reason } : {}),
+    ...(typeof host.observedAt === 'string' && !Number.isNaN(Date.parse(host.observedAt))
+      ? { observedAt: new Date(host.observedAt).toISOString() }
+      : {}),
+    ...(host.observedAfterLauncherExit === true ? { observedAfterLauncherExit: true } : {}),
+  }
+  assertDiagnosticSafe(JSON.stringify(document))
+  return document
+}
+
+const OUTCOMES = new Set([
+  'workspace-ready',
+  'host-exited',
+  'launcher-exited-host-unknown',
+  'launcher-exited-host-alive',
+  'launcher-alive-frame-missing',
+  'indeterminate',
+])
+
 /** Normalise a tracked state or an already-frozen observation for the bundle. */
 function childDocument(child, home) {
   if (child === undefined || child === null) return undefined
@@ -348,6 +612,7 @@ function childDocument(child, home) {
   const name = assertDiagnosticSafe(sanitizeText(String(child.name ?? observed.name ?? 'child'), { home }), { home })
   return {
     name,
+    role: 'pty-launcher',
     pid: child.pid ?? observed.pid,
     alive,
     spontaneous: alive === false,
@@ -376,6 +641,10 @@ export function writeDiagnosticBundle({
   output = '',
   screen = '',
   child,
+  timeline,
+  host,
+  patch,
+  outcome,
   elapsedMs = 0,
   runtime = runtimeFacts(),
   now = new Date(),
@@ -389,6 +658,10 @@ export function writeDiagnosticBundle({
   const safeScreen = tail(clean(String(screen ?? '')), 32 * 1024)
   const safeTranscript = tail(clean(String(output ?? '')), 64 * 1024)
   const safeChild = childDocument(child, home)
+  const safeTimeline = timelineDocument(timeline)
+  const safeHost = hostDocument(host)
+  const safePatch = patchDocument(patch)
+  const safeOutcome = OUTCOMES.has(outcome) ? outcome : outcome === undefined ? undefined : 'indeterminate'
   const safeRuntime = {
     node: clean(runtime.node),
     npm: clean(runtime.npm),
@@ -403,6 +676,10 @@ export function writeDiagnosticBundle({
     elapsedMs,
     problems: safeProblems,
     child: safeChild,
+    ...(safeTimeline === undefined ? {} : { timeline: safeTimeline }),
+    ...(safeHost === undefined ? {} : { host: safeHost }),
+    ...(safePatch === undefined ? {} : { patch: safePatch }),
+    ...(safeOutcome === undefined ? {} : { outcome: safeOutcome }),
     runtime: safeRuntime,
     files: {
       screen: 'screen.txt',
