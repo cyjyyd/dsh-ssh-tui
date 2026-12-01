@@ -15,6 +15,7 @@ import {
   hostImageName,
   inspectLiveHost,
   legacySessionLockPath,
+  PID_REUSE_SLACK_MS,
   parseWindowsProcessIdentity,
   listAttachableHosts,
   parseSessionLock,
@@ -370,14 +371,38 @@ test('win32: a recycled pid does not keep a dead lock alive',
   { skip: process.platform !== 'win32' }, async t => {
     const home = await makeHome(t)
     const sid = 'main-session-recycled'
-    // This test process is alive, but the lock says it was written a minute
-    // before the process started — exactly what pid reuse looks like. Without
-    // the identity probe that reads as a live-but-silent Host ("zombie") and
-    // blocks --resume until the lock is deleted by hand.
+    // The old fixture reused this test process's pid and assumed the process
+    // was younger than the lock's one-minute-old startedAt. A slow worker is
+    // older than that, so the probe correctly saw the original Host and the
+    // assertion failed. Stamp the lock first, then create the process it
+    // names: the child's OS creation is necessarily after the stamp, with the
+    // full minute as margin over the probe's 5s slack. The real
+    // inspectLiveHost below can only return undefined for this live child if
+    // it read a creation time later than the lock; an unverifiable identity
+    // would keep it as a zombie, so a failed probe cannot pass this test.
+    const lockStartedAt = Date.now() - 60_000
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      stdio: 'ignore', windowsHide: true,
+    })
+    t.after(() => child.kill('SIGKILL'))
+    await new Promise((resolve, reject) => {
+      child.once('spawn', resolve)
+      child.once('error', reject)
+    })
+    assert.ok(Date.now() - lockStartedAt > PID_REUSE_SLACK_MS + 30_000,
+      'the fresh child must have been created well after the lock stamp')
     await writeFile(lockFile(home, sid),
-      lockJson(sid, process.pid, sessionSockPath(sid, home),
-        { startedAt: new Date(Date.now() - 60_000).toISOString() }))
+      lockJson(sid, child.pid, sessionSockPath(sid, home),
+        { startedAt: new Date(lockStartedAt).toISOString() }))
     assert.equal(await inspectLiveHost(sid, home), undefined)
+    assert.equal(child.exitCode, null,
+      'the child must still be alive: a dead pid would pass for the wrong reason')
+
+    // Positive control on the same live child: with the lock written after the
+    // child existed, the probe keeps it as a live-but-silent Host.
+    await writeFile(lockFile(home, sid),
+      lockJson(sid, child.pid, sessionSockPath(sid, home)))
+    assert.equal((await inspectLiveHost(sid, home))?.kind, 'zombie')
   })
 
 // The Windows probe itself only runs there; its decision table is portable.
