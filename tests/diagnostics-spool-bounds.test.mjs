@@ -48,7 +48,11 @@ const NOW = Date.UTC(2026, 10, 28, 12, 0, 0)
 // Fixed categories from src/diagnostics. A report may emit these identifiers;
 // any other string (error name/code/cause, receipt state/errorClass, frame
 // name) falls back to UNKNOWN rather than copying the input.
-const RESULT_STATES = new Set(['disabled', 'blocked', 'queued', 'uploaded', 'verified', 'failed'])
+//
+// A receipt's own state is the ReceiptState enum, not the narrower PublishResult
+// state: a real enqueue returns `pending`, and the documented lifecycle moves it
+// through uploading/retry/abandoned. Applying the result enum here turned every
+// one of those normal receipts into UNKNOWN.
 const ERROR_CLASSES = new Set([
   'DISABLED', 'NOT_CONFIGURED', 'CONFIG_INVALID', 'PUBLIC_ENDPOINT_REFUSED', 'TLS_FAILED',
   'PIN_MISMATCH', 'AUTH_FAILED', 'SESSION_FAILED', 'AUTH_REPLAY_REFUSED', 'REDIRECT_REFUSED',
@@ -60,6 +64,12 @@ const RECEIPT_STATES = new Set([
   'pending', 'uploading', 'uploaded', 'verified', 'envelope-verified', 'retry', 'blocked',
   'abandoned', 'destination-changed', 'disabled',
 ])
+// Fixed, non-secret OS error identifiers. Their presence in `error.cause` is
+// causal evidence of an I/O failure; an arbitrary cause string stays UNKNOWN.
+const OS_ERRORS = new Set([
+  'EPERM', 'EACCES', 'ENOSPC', 'EEXIST', 'ENOENT', 'EIO', 'EROFS', 'ENOTDIR', 'EISDIR',
+  'EMFILE', 'ENFILE', 'ENOMEM',
+])
 const ADMISSION_FRAMES = new Set([
   'acquireAdmissionLockUntil', 'acquireOwnerLockRaw', 'SpoolStore.enqueue', 'SpoolStore.withAdmission',
 ])
@@ -68,13 +78,14 @@ function boundedElapsed(value) {
   return Number.isFinite(value) && value >= 0 ? Math.min(Math.round(value), 86_400_000) : 0
 }
 
-function fixedState(value) {
-  return typeof value === 'string' && RESULT_STATES.has(value) ? value : 'UNKNOWN'
-}
-
 function fixedClass(value) {
   if (value === undefined || value === null) return null
   return typeof value === 'string' && ERROR_CLASSES.has(value) ? value : 'UNKNOWN'
+}
+
+function fixedCause(value) {
+  if (value === undefined || value === null) return null
+  return typeof value === 'string' && OS_ERRORS.has(value) ? value : 'UNKNOWN'
 }
 
 function fixedReceiptState(value) {
@@ -143,31 +154,43 @@ function boundedLocations(error) {
 }
 
 /**
- * Fixed result state/errorClass for one contender. Rejection classes are
- * inferred only from fixed code identifiers and bounded stack frames; the raw
+ * Fixed result state/errorClass for one contender. A fulfilled receipt keeps its
+ * ReceiptState; a rejection is classified from causal evidence only. The raw
  * message (which may carry a path or OS text) is never emitted.
+ *
+ * A bounded acquisition frame proves where an error was thrown, not why: the
+ * same `acquireAdmissionLockUntil`/`acquireOwnerLockRaw` frames can fail
+ * immediately on a non-EEXIST link error and can also exit the 2 s bounded
+ * wait. So a deadline is never inferred from a frame or from elapsed time.
+ * An allowlisted OS code in `cause` is causal and classifies as `io-error`;
+ * with no such evidence the phase stays UNKNOWN and the observed bounded
+ * locations remain in `locations`. `capacity-or-enqueue` is the existing
+ * disjunction for the enqueue path and does not claim which of the two failed.
  */
 function classifyContender(result) {
   if (result.status === 'fulfilled') {
     return {
       status: 'fulfilled',
-      state: fixedState(result.receipt?.state),
+      state: fixedReceiptState(result.receipt?.state),
       errorClass: fixedClass(result.receipt?.errorClass),
       elapsedMs: boundedElapsed(result.elapsedMs),
     }
   }
   const locations = boundedLocations(result.error)
   const frames = new Set(locations.map(location => location.frame))
-  const phase = frames.has('acquireAdmissionLockUntil') || frames.has('acquireOwnerLockRaw')
-    ? 'admission-deadline'
-    : frames.has('SpoolStore.enqueue') || frames.has('SpoolStore.withAdmission')
-      ? 'capacity-or-enqueue'
-      : 'other'
+  const causeClass = fixedCause(result.error?.cause?.code)
+  const phase = causeClass !== null && causeClass !== 'UNKNOWN'
+    ? 'io-error'
+    : frames.has('acquireAdmissionLockUntil') || frames.has('acquireOwnerLockRaw')
+      ? 'UNKNOWN'
+      : frames.has('SpoolStore.enqueue') || frames.has('SpoolStore.withAdmission')
+        ? 'capacity-or-enqueue'
+        : 'UNKNOWN'
   return {
     status: 'rejected',
     phase,
     errorClass: fixedClass(result.error?.code),
-    causeClass: fixedClass(result.error?.cause?.code),
+    causeClass,
     elapsedMs: boundedElapsed(result.elapsedMs),
     locations,
   }
@@ -579,7 +602,8 @@ test('admission diagnostics distinguish capacity refusal from a held-lock deadli
     assert.equal(deadline.status, 'rejected', `a held unknown owner cannot be admitted; ${deadlineReport}`)
     assert.equal(deadline.errorClass, 'SPOOL_FAILED', `deadline is still a fail-closed spool error; ${deadlineReport}`)
     assert.equal(deadline.causeClass, null, `no invented OS cause is reported; ${deadlineReport}`)
-    assert.equal(deadline.phase, 'admission-deadline', `deadline is classified from its bounded frames; ${deadlineReport}`)
+    assert.equal(deadline.phase, 'UNKNOWN',
+      `a bounded acquisition frame is a location, not causal deadline evidence; ${deadlineReport}`)
     assert.equal(deadline.phase === capacityEvidence.contenders[0].phase, false,
       `capacity and deadline must not collapse into one class; ${deadlineReport}`)
     assert.ok(deadline.elapsedMs >= 1_800,
@@ -675,8 +699,8 @@ test('admission reports sanitize synthetic classification canaries with UNKNOWN 
     assert.match(report, /#0:fulfilled\/blocked\/SPOOL_FAILED/u, 'known fixed state/class positive control')
     assert.match(
       report,
-      /#2:rejected\/admission-deadline\/UNKNOWN<UNKNOWN>\/5ms\/spool\.js:530:19/u,
-      'a known bounded frame stays visible while arbitrary code/cause fall back to UNKNOWN',
+      /#2:rejected\/UNKNOWN\/UNKNOWN<UNKNOWN>\/5ms\/spool\.js:530:19/u,
+      'a known bounded location stays visible while arbitrary code/cause fall back to UNKNOWN',
     )
 
     const malformed = classifyContender({
@@ -690,4 +714,57 @@ test('admission reports sanitize synthetic classification canaries with UNKNOWN 
   } finally {
     await fixture.cleanup()
   }
+})
+
+test('a fulfilled receipt keeps its fixed ReceiptState instead of UNKNOWN', async () => {
+  const fixture = await createDiagnosticsFixture()
+  try {
+    const { spool } = await makeSpool(fixture)
+    const pending = await spool.enqueue(await makeBundle(fixture, 0), config(), 1)
+    assert.equal(pending.state, 'pending', 'a real enqueue returns a pending receipt')
+    const results = [
+      { status: 'fulfilled', receipt: pending, elapsedMs: 4 },
+      { status: 'fulfilled', receipt: { state: 'uploading', errorClass: null }, elapsedMs: 5 },
+      { status: 'fulfilled', receipt: { state: 'retry', errorClass: 'RATE_LIMITED' }, elapsedMs: 6 },
+      { status: 'fulfilled', receipt: { state: 'abandoned', errorClass: 'NETWORK' }, elapsedMs: 7 },
+    ]
+    const evidence = await collectAdmissionEvidence(spool, results)
+    const report = describeAdmission(evidence)
+    assert.deepEqual(
+      evidence.contenders.map(contender => contender.state),
+      ['pending', 'uploading', 'retry', 'abandoned'],
+      `receipt states use the ReceiptState enum, not the PublishResult enum; ${report}`,
+    )
+    assert.match(report, /#2:fulfilled\/retry\/RATE_LIMITED/u, `known receipt states stay visible; ${report}`)
+    assert.equal(report.includes('UNKNOWN'), false, `no normal receipt state falls back to UNKNOWN; ${report}`)
+  } finally {
+    await fixture.cleanup()
+  }
+})
+
+test('a rejection is not labelled a deadline from a stack frame alone', () => {
+  const located = (cause) => {
+    const error = new Error('SPOOL_FAILED')
+    error.name = 'DiagnosticsError'
+    error.code = 'SPOOL_FAILED'
+    if (cause !== undefined) error.cause = cause
+    error.stack = 'DiagnosticsError: SPOOL_FAILED\n' +
+      '    at acquireAdmissionLockUntil (/tmp/lib/diagnostics/spool.js:613:13)\n' +
+      '    at SpoolStore.withAdmission (/tmp/lib/diagnostics/spool.js:730:12)'
+    return { status: 'rejected', error }
+  }
+
+  const io = classifyContender({
+    ...located(Object.assign(new Error('EPERM'), { code: 'EPERM' })),
+    elapsedMs: 5,
+  })
+  assert.equal(io.phase, 'io-error', 'an allowlisted OS cause is causal evidence of an I/O failure')
+  assert.equal(io.causeClass, 'EPERM', 'a fixed OS code is safe to report')
+  assert.ok(io.locations.length > 0, 'the observed location is still bounded and reported')
+
+  const noCause = classifyContender({ ...located(), elapsedMs: 2_000 })
+  assert.equal(noCause.phase, 'UNKNOWN',
+    'an acquisition frame proves a location, not that the bounded deadline expired')
+  assert.equal(noCause.causeClass, null, 'no invented cause is reported')
+  assert.ok(noCause.locations.length > 0, 'the observed location is still bounded and reported')
 })
