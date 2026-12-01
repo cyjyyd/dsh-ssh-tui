@@ -24,6 +24,7 @@
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import process from 'node:process'
+import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 
@@ -31,8 +32,14 @@ import { provisionProbeCredential } from './probe-home.mjs'
 // The pty in front may rewrite the frame shape these row checks read (see the export).
 import { PTY_IS_CONPTY } from './pty-window.mjs'
 import {
+  classifyOutcome,
+  createTimeline,
+  hostObservation,
   markTeardown,
   observeChild,
+  patchDelta,
+  patchFacts,
+  recordStage,
   reportOutcome,
   runtimeFacts,
   safeDetail,
@@ -165,6 +172,167 @@ function newestSessionId(home) {
     .sort((a, b) => b.at - a.at)[0].name
 }
 
+/**
+ * The patch facts the first-save gate needs, without the patch text.
+ *
+ * `cordis.patch.yml` can carry user rows, model choices, paths and (in a pathological
+ * fixture) a pasted key. The packet only ever receives {@link patchFacts} counts; the
+ * text is read here, used for counts, and dropped. `backupCount` is a directory listing,
+ * not a file read.
+ */
+function readPatchFacts(home) {
+  const dir = join(home, 'profiles', 'tui')
+  const path = join(dir, 'cordis.patch.yml')
+  let exists = false
+  let text = ''
+  let backupCount = 0
+  try {
+    text = readFileSync(path, 'utf8')
+    exists = true
+  } catch {
+    // A missing patch is a fact ("the wizard has not written yet"), not an error.
+  }
+  try {
+    backupCount = readdirSync(dir).filter(name => name.startsWith('cordis.patch.yml.bak-')).length
+  } catch {
+    // The profile may not be scaffolded yet; the fact is zero backups.
+  }
+  return patchFacts({ exists, text, backupCount })
+}
+
+/** `/proc/<pid>/stat` field 22 (starttime) or undefined. */
+function procStarttime(pid) {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+    const close = stat.lastIndexOf(')')
+    if (close === -1) return undefined
+    return stat.slice(close + 2).split(' ')[22 - 3]
+  } catch {
+    return undefined
+  }
+}
+
+/** True when `pid` still exists (best effort; EPERM means someone's process). */
+function pidIsAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error?.code === 'EPERM'
+  }
+}
+
+/**
+ * The OS-backed half of Host identity, never the lock's word alone.
+ *
+ * POSIX: the lock's `bootId` + `pidStart` must match this boot and this pid's procfs
+ * starttime — a recycled pid or a lock from another boot fails. Windows: `Get-Process`
+ * supplies the image name and creation time; a process created after the lock cannot
+ * be its owner. Anything unreadable is `identityVerified: undefined` (UNKNOWN), not a
+ * mismatch: mistaking noise for a stale Host would be worse than saying UNKNOWN.
+ */
+function hostProcessEvidence(lock) {
+  if (process.platform === 'win32') {
+    const root = process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows'
+    const exe = `${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`
+    const script = `$p = Get-Process -Id ${lock.pid} -ErrorAction SilentlyContinue; `
+      + `if ($null -eq $p) { 'gone' } else { `
+      + `$st = ''; try { $st = $p.StartTime.ToUniversalTime().ToString('yyyy-MM-dd\\THH\\:mm\\:ss.fff\\Z', [System.Globalization.CultureInfo]::InvariantCulture) } catch {}; `
+      + `$p.ProcessName.ToLower() + [char]9 + $st }`
+    const result = spawnSync(exe, ['-NoProfile', '-NonInteractive', '-Command', script], {
+      encoding: 'utf8',
+      timeout: 5_000,
+      windowsHide: true,
+      maxBuffer: 64 * 1024,
+    })
+    if (result.error !== undefined || result.status !== 0) {
+      return { identityVerified: undefined, alive: undefined }
+    }
+    const line = String(result.stdout ?? '')
+      .split('\n')
+      .map(entry => entry.replace(/\r$/u, ''))
+      .reverse()
+      .find(entry => entry.trim() !== '')
+    if (line === undefined || line.trim() === 'gone') {
+      return { identityVerified: undefined, alive: false, pidGone: true }
+    }
+    const tab = line.trimStart().indexOf('\t')
+    if (tab <= 0) return { identityVerified: undefined, alive: true }
+    const name = line.trimStart().slice(0, tab).trim().toLowerCase()
+    const created = Date.parse(line.trimStart().slice(tab + 1).trim())
+    const lockStarted = Date.parse(lock.startedAt)
+    const expected = basename(process.execPath).replace(/\.exe$/iu, '').toLowerCase()
+    const identityVerified = Number.isFinite(created) && Number.isFinite(lockStarted)
+      ? name === expected && created <= lockStarted + 5_000
+      : undefined
+    return { identityVerified, alive: true }
+  }
+
+  if (!pidIsAlive(lock.pid)) return { identityVerified: undefined, alive: false, pidGone: true }
+  try {
+    if (typeof lock.bootId === 'string' && typeof lock.pidStart === 'string') {
+      const bootId = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim()
+      return {
+        identityVerified: lock.bootId === bootId && procStarttime(lock.pid) === lock.pidStart,
+        alive: true,
+      }
+    }
+  } catch {
+    // procfs unavailable: the lock is a hint, not proof.
+  }
+  return { identityVerified: undefined, alive: true }
+}
+
+/** The lock for `sessionId`, parsed to the identity fields only. */
+function readHostLock(home, sessionId) {
+  const dir = join(home, 'tui-locks')
+  let names
+  try {
+    names = readdirSync(dir)
+  } catch {
+    return undefined
+  }
+  const candidates = []
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue
+    const path = join(dir, name)
+    try {
+      const entry = statSync(path)
+      if (entry.size > 64 * 1024) continue
+      const parsed = JSON.parse(readFileSync(path, 'utf8'))
+      if (parsed?.sessionId !== sessionId) continue
+      if (!Number.isInteger(parsed.pid) || parsed.pid <= 0) continue
+      candidates.push({
+        at: entry.mtimeMs,
+        lock: {
+          pid: parsed.pid,
+          sessionId,
+          startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : '',
+          ...(typeof parsed.bootId === 'string' ? { bootId: parsed.bootId } : {}),
+          ...(typeof parsed.pidStart === 'string' ? { pidStart: parsed.pidStart } : {}),
+        },
+      })
+    } catch {
+      // A malformed or unreadable lock is not an identity.
+    }
+  }
+  if (candidates.length === 0) return undefined
+  candidates.sort((a, b) => b.at - a.at)
+  return candidates[0].lock
+}
+
+/** A packet-ready Host observation. A missing lock is UNKNOWN, never "exited". */
+function observeHost(home, sessionId) {
+  const lock = readHostLock(home, sessionId)
+  if (lock === undefined) return hostObservation({ expectedSessionId: sessionId, now: Date.now() })
+  return hostObservation({
+    lock,
+    expectedSessionId: sessionId,
+    ...hostProcessEvidence(lock),
+    now: Date.now(),
+  })
+}
+
 /** The wizard frame the probe drives, and the step it is on. */
 function wizardOf(output) {
   const text = plain(output)
@@ -224,6 +392,9 @@ async function runProbe(argv) {
   const successLines = []
   const startedAt = Date.now()
   let phase = 'first-run'
+  // The resumed-save facts (patch before/after `y`, Host identity, outcome class) are
+  // written into the packet even though the success line has to wait for the checks.
+  let saveFacts
   // A child that exits between a write and the next read used to look exactly like
   // a slow frame: the wait loop only read bytes. Keep the exit status so a failure
   // can say which one happened, and freeze the observation before cleanup so a
@@ -231,16 +402,22 @@ async function runProbe(argv) {
   const trackChild = (name, child) => {
     const state = {
       name,
+      role: 'pty-launcher',
       pid: child.pid,
       child,
       startedAt: Date.now(),
       exit: undefined,
       observed: undefined,
       teardown: false,
+      // Monotonic relative stages: spawn, a provable attach, then whatever this
+      // session's caller observes. The launcher is the PTY child, never the Host.
+      timeline: createTimeline(name),
     }
+    recordStage(state.timeline, 'spawn')
     child.onExit(({ exitCode, signal }) => {
       if (state.exit !== undefined) return
       state.exit = { exitCode: exitCode ?? null, signal: signal ?? null, at: Date.now() }
+      recordStage(state.timeline, 'launcher-exit')
     })
     return state
   }
@@ -306,6 +483,9 @@ async function runProbe(argv) {
       await delay(50)
     }
     await waitFor(wizard, 1_000, 'the setup Screen')
+    // The wizard is Host-painted UI: a launcher splash cannot fake it. This is the
+    // earliest frame that proves the relay attached to a live Host.
+    recordStage(termState.timeline, 'attach')
     const start = output.length
     check(!/\x1b\[\?1049l/u.test(output.slice(start)), 'the wizard does not leave the alternate screen')
     check(!/[╭]/u.test(plain(output.slice(start - 400))), 'no workspace composer is painted under it')
@@ -479,12 +659,14 @@ async function runProbe(argv) {
         await delay(100)
       }
       const text = plain(secondOutput)
+      // The workspace footer/transcript text is Host-painted; a launcher splash is not.
+      if (/目录:|目录：/u.test(text)) recordStage(secondState.timeline, 'attach')
       // Freeze the child at the read that decides the assertions; `finally` will
       // then stop it on purpose and must not rewrite this observation.
       const observed = secondState.observed ?? (secondState.observed = observeChild(secondState))
       check(/目录:|目录：/u.test(text), 'the second boot reaches the workspace')
       check(observed.alive,
-        `the second boot stays alive until the workspace is read (observed ${observed.alive ? 'alive' : 'exited'}; exit ${observed.exit?.exitCode ?? 'none'}, signal ${observed.exit?.signal ?? 'none'}, teardown ${observed.teardown})`)
+        `the second boot's PTY launcher stays alive until the workspace is read (launcher observed ${observed.alive ? 'alive' : 'exited'}; exit ${observed.exit?.exitCode ?? 'none'}, signal ${observed.exit?.signal ?? 'none'}, teardown ${observed.teardown})`)
       check(!/安装向导|选择提供商/u.test(text), 'and does not open the wizard again')
       successLines.push(`second boot on the configured home: ${/目录:|目录：/u.test(text) ? 'workspace, no wizard' : 'no workspace'}`)
     } catch (error) {
@@ -542,7 +724,7 @@ async function runProbe(argv) {
         while (Date.now() < deadline) {
           if (resumedState.exit !== undefined) {
             if (resumedState.observed === undefined) resumedState.observed = observeChild(resumedState)
-            throw new Error(`the TUI exited while waiting for step ${want.join('/')} (${label}); exit ${resumedState.exit.exitCode}, signal ${resumedState.exit.signal}\n--- captured ---\n${safeDetail(wizardOf(thirdOutput).text, 1200, { home: knownHome })}`)
+            throw new Error(`the PTY launcher exited while waiting for step ${want.join('/')} (${label}); launcher exit ${resumedState.exit.exitCode}, signal ${resumedState.exit.signal}; Host state is not inferred from it\n--- captured ---\n${safeDetail(wizardOf(thirdOutput).text, 1200, { home: knownHome })}`)
           }
           if (want.includes(wizardOf(thirdOutput).step)) return
           await delay(100)
@@ -554,6 +736,9 @@ async function runProbe(argv) {
         const deadline = Date.now() + 60_000
         while (Date.now() < deadline && wizardOf(thirdOutput).step === 0) await delay(100)
         check(wizardOf(thirdOutput).step === 1, `a resumed first run opens the wizard at step 1 (at ${wizardOf(thirdOutput).step})`)
+        // A Host-painted wizard frame proves the relay attached; the launcher's own
+        // boot splash cannot paint step 1.
+        if (wizardOf(thirdOutput).step !== 0) recordStage(resumedState.timeline, 'attach')
         resumed.write('\r') // the highlighted provider
         await waitForStep([4], 'the key step')
         resumed.write('\x1b[200~sk-probe-saved-key\x1b[201~') // a key is pasted, not typed
@@ -568,7 +753,14 @@ async function runProbe(argv) {
           resumed.write('\r') // keep the inferred window
           await waitForStep([9], 'the confirmation')
         }
+        // FI1's whole point is that the first real save is this one. Capture the patch
+        // state *before* `y`, and again after the outcome, before any configured boot
+        // could repair it. Only counts/existence leave this function; never the text.
+        const firstSave = process.env.PROBE_FI1_FIRST_SAVE === '1'
+        const configuredBootBeforeSave = !firstSave
+        const patchBefore = readPatchFacts(home)
         const beforeSave = thirdOutput.length
+        recordStage(resumedState.timeline, 'save-request')
         resumed.write('y') // save — and nothing is pressed after this
         const back = Date.now() + 30_000
         // The workspace is ready only when the *current visible grid* carries the
@@ -577,19 +769,63 @@ async function runProbe(argv) {
         // forever; this one replays the stream into the terminal grid the reader is
         // actually looking at.
         const currentFrame = frameReader(() => thirdOutput)
+        let patchAfter = patchBefore
+        const notePatchStages = () => {
+          patchAfter = readPatchFacts(home)
+          if (patchAfter.rowCount > patchBefore.rowCount) recordStage(resumedState.timeline, 'row-insert')
+          if (patchAfter.backupCount > patchBefore.backupCount) recordStage(resumedState.timeline, 'backup')
+        }
+        let sawConfirmation = false
         while (Date.now() < back) {
-          if (workspaceFrameReady(await currentFrame())) break
+          const frame = await currentFrame()
+          notePatchStages()
+          if (!sawConfirmation && /配置完成/u.test(plain(thirdOutput))) {
+            recordStage(resumedState.timeline, 'confirmation')
+            sawConfirmation = true
+          }
+          if (workspaceFrameReady(frame)) {
+            recordStage(resumedState.timeline, 'current-frame')
+            break
+          }
           if (resumedState.exit !== undefined) break
           await delay(100)
+        }
+        notePatchStages()
+        if (!sawConfirmation && /配置完成/u.test(plain(thirdOutput))) {
+          recordStage(resumedState.timeline, 'confirmation')
         }
         // Freeze liveness at the observation, before `finally` stops the child.
         const observed = resumedState.observed ?? (resumedState.observed = observeChild(resumedState))
         const frame = await currentFrame()
         const after = plain(thirdOutput.slice(beforeSave))
+        let host
+        try {
+          host = observeHost(home, sessionId)
+        } catch {
+          host = hostObservation({ expectedSessionId: sessionId })
+        }
+        const outcome = classifyOutcome({
+          frameReady: workspaceFrameReady(frame),
+          launcherAlive: observed.alive,
+          host,
+        })
+        saveFacts = {
+          firstSave,
+          configuredBootBeforeSave,
+          before: patchBefore,
+          after: patchAfter,
+          delta: patchDelta(patchBefore, patchAfter),
+          host: { ...host, observedAfterLauncherExit: resumedState.exit !== undefined },
+          outcome,
+        }
         check(workspaceFrameReady(frame),
           `the workspace frame is ready after the save (current-frame 目录 + composer; ${JSON.stringify(safeRowsDetail(frame, 4, { home: knownHome }))})`)
-        check(observed.alive,
-          `the TUI stays alive after the save (observed ${observed.alive ? 'alive' : 'exited'}; exit ${observed.exit?.exitCode ?? 'none'}, signal ${observed.exit?.signal ?? 'none'}, teardown ${observed.teardown})`)
+        // A PTY launcher exit is not a TUI exit. If it exited, only a verified Host
+        // can keep the liveness claim; otherwise the honest verdict is UNKNOWN.
+        check(observed.alive || (host.identity === 'VERIFIED' && host.alive === true),
+          `the resumed TUI is not known to be alive after the save (${outcome}; launcher ${observed.alive ? 'alive' : `exited ${observed.exit?.exitCode ?? 'unknown'}`}; host ${host.identity}/${host.alive})`)
+        check(host.identity !== 'VERIFIED' || host.alive !== false,
+          `the Host was observed gone after the save (${outcome})`)
         check(frame.some(row => /^\s*(?:❯|>)(?:\s|$)/u.test(row)),
           `the workspace composer comes back on its own after the save (${JSON.stringify(safeRowsDetail(frame, 4, { home: knownHome }))})`)
         check(!/安装向导\s*9\/9/u.test(after), 'and the wizard is not still on screen')
@@ -626,6 +862,14 @@ async function runProbe(argv) {
         output: plain(active.output()),
         screen: screen.join('\n'),
         child: active.child,
+        // The child is the PTY launcher; the timeline and Host facts are separate.
+        // A Host is only present when its identity was independently verified.
+        timeline: active.child.timeline,
+        ...(saveFacts === undefined ? {} : {
+          host: saveFacts.host,
+          patch: saveFacts,
+          outcome: saveFacts.outcome,
+        }),
         elapsedMs: Date.now() - startedAt,
         runtime: runtimeFacts(),
         home: knownHome,
@@ -634,6 +878,15 @@ async function runProbe(argv) {
       const say = problems.length > 0 ? console.error : console.log
       say(diagnosticLine(bundle.dir))
       if (problems.length > 0) {
+        // The launcher/Host distinction and the stage timings are the first things a
+        // reader needs; they are fixed labels and counts, never a lock or a path.
+        if (saveFacts !== undefined) {
+          console.error(`outcome: ${saveFacts.outcome}`)
+          console.error(`launcher: ${active.child.name} (pty-launcher) ${active.child.observed?.alive === false ? `exited ${active.child.observed.exit?.exitCode ?? 'unknown'}` : 'alive'}`)
+          console.error(`host: identity=${saveFacts.host.identity} alive=${saveFacts.host.alive}${saveFacts.host.reason === undefined ? '' : ` reason=${saveFacts.host.reason}`}`)
+          const stages = active.child.timeline?.stages ?? []
+          if (stages.length > 0) console.error(`stages: ${stages.map(entry => `${entry.stage}@${entry.elapsedMs}ms`).join(' ')}`)
+        }
         // Sanitise the whole values first, then take the log excerpt. Slicing first
         // would let a cut through `sk-` turn the payload into unredacted text.
         console.error('--- captured screen (last 12 rows) ---')
@@ -692,6 +945,27 @@ async function runDiagnosticSelfTest() {
   const observed = observeChild(state)
   state.observed = observed
   markTeardown(state) // after the observation: the bundle must keep teardown false
+  // The self-test also exercises the new structured fields with synthetic-only data:
+  // a launcher-shaped child, an UNKNOWN Host (no lock is not an exit), an allowlisted
+  // monotonic timeline, and patch counts whose text carries a canary.
+  const timeline = createTimeline('self-test', 1_000)
+  recordStage(timeline, 'spawn', 1_000)
+  recordStage(timeline, 'save-request', 1_500)
+  recordStage(timeline, 'launcher-exit', 2_000)
+  const host = hostObservation({ expectedSessionId: 'synthetic-session', now: 2_000 })
+  const patchBefore = patchFacts({ exists: true })
+  const patchAfter = patchFacts({
+    exists: true,
+    text: '- id: tool-ask-user\n- id: present\n',
+    backupCount: 1,
+  })
+  const patch = {
+    firstSave: true,
+    configuredBootBeforeSave: false,
+    before: patchBefore,
+    after: patchAfter,
+    delta: patchDelta(patchBefore, patchAfter),
+  }
   // A zero-width split prefix is the reporter fail-closed control: the writer must
   // keep class-only metadata and the reporter must never echo the synthetic value.
   const splitKey = 'sk-\u200bSYNTHETIC-ONLY-SPLIT-CONTROL'
@@ -704,6 +978,10 @@ async function runDiagnosticSelfTest() {
       output: transcript,
       screen,
       child: state.observed,
+      timeline,
+      host,
+      patch,
+      outcome: 'launcher-exited-host-unknown',
       elapsedMs: 1_234,
       runtime: runtimeFacts(),
       home,
@@ -724,6 +1002,18 @@ async function runDiagnosticSelfTest() {
   const json = JSON.parse(readFileSync(join(bundle.dir, 'diagnostics.json'), 'utf8'))
   if (json.child?.teardown !== false || json.child?.exit?.exitCode !== 0) {
     throw new Error('self-test lost the pre-teardown child observation')
+  }
+  if (json.child?.role !== 'pty-launcher') throw new Error('self-test lost the launcher role')
+  if (json.host?.identity !== 'UNKNOWN' || json.host?.alive !== 'UNKNOWN') {
+    throw new Error('self-test invented Host identity or liveness')
+  }
+  if (json.timeline?.stages?.[0]?.stage !== 'spawn'
+    || json.timeline.stages.some((entry, index, all) => index > 0 && entry.elapsedMs < all[index - 1].elapsedMs)) {
+    throw new Error('self-test timeline is missing or not monotonic')
+  }
+  if (json.patch?.firstSave !== true || json.patch?.before?.toolAskUserCount !== 0
+    || json.patch?.after?.toolAskUserCount !== 1 || json.patch?.delta?.backupCount !== 1) {
+    throw new Error('self-test patch facts are missing or wrong')
   }
   console.error('--- synthetic failure log excerpt ---')
   console.error(safeExcerpt(`synthetic log line: ${key} home ${home}`, 400, { home }))

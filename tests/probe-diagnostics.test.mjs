@@ -425,6 +425,199 @@ test('a spontaneous child exit is frozen before teardown', () => {
   }
 })
 
+test('the packet keeps the PTY launcher distinct from the Host (the Windows packed RED shape)', () => {
+  const base = mkdtempSync(join(tmpdir(), 'dsh-probe-diag-role-'))
+  try {
+    // The Windows packed RED shape: the launcher exits 0 while no workspace frame is
+    // ready and the Host was never identified. The packet used to carry one anonymous
+    // `child` and a `spontaneous` exit, which read as "the TUI exited"; the launcher's
+    // exit says nothing about the Host.
+    const bundle = writeDiagnosticBundle({
+      dir: base,
+      phase: 'resumed-save',
+      problems: ['the launcher exited before the workspace frame was ready'],
+      child: { name: 'resumed-save', pid: 4242, exit: { exitCode: 0, signal: null }, teardown: false },
+      timeline: {
+        name: 'resumed-save',
+        stages: [
+          { stage: 'spawn', elapsedMs: 0 },
+          { stage: 'save-request', elapsedMs: 4_200 },
+          { stage: 'launcher-exit', elapsedMs: 4_310 },
+        ],
+      },
+      host: { role: 'host', identity: 'UNKNOWN', alive: 'UNKNOWN', reason: 'missing' },
+      patch: {
+        firstSave: true,
+        configuredBootBeforeSave: false,
+        before: { exists: true, rowCount: 3, toolAskUserCount: 0, presentCount: 0, agentDefaultModelRow: true, backupCount: 0 },
+        after: { exists: true, rowCount: 5, toolAskUserCount: 1, presentCount: 1, agentDefaultModelRow: true, backupCount: 1 },
+        delta: { rowCount: 2, toolAskUserCount: 1, presentCount: 1, backupCount: 1 },
+      },
+      outcome: 'launcher-exited-host-unknown',
+      now: new Date('2026-11-26T02:30:00Z'),
+    })
+    const json = JSON.parse(readFileSync(join(bundle.dir, 'diagnostics.json'), 'utf8'))
+    assert.equal(json.child.role, 'pty-launcher', 'the PTY child is labelled by its role')
+    assert.equal(json.host.role, 'host')
+    assert.equal(json.host.identity, 'UNKNOWN', 'a launcher-only observation cannot identify the Host')
+    assert.equal(json.host.alive, 'UNKNOWN', 'and cannot claim Host liveness')
+    assert.equal(json.host.pid, undefined, 'no Host pid is published without verified identity')
+    assert.equal(json.outcome, 'launcher-exited-host-unknown', 'the outcome names the launcher, not the TUI')
+    assert.deepEqual(json.timeline.stages.map(stage => stage.stage), ['spawn', 'save-request', 'launcher-exit'])
+    assert.equal(json.patch.firstSave, true)
+    assert.equal(json.patch.before.toolAskUserCount, 0)
+    assert.equal(json.patch.after.toolAskUserCount, 1)
+    assert.equal(json.patch.delta.backupCount, 1)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('a Host is UNKNOWN unless its lock identity is independently verified', async () => {
+  const { hostObservation } = await import('../scripts/probe-diagnostics.mjs')
+  // A missing lock is not a dead Host: lock disappearance is not an exit observation.
+  const missing = hostObservation({ expectedSessionId: 'session-synthetic' })
+  assert.equal(missing.identity, 'UNKNOWN')
+  assert.equal(missing.alive, 'UNKNOWN')
+  assert.equal(missing.pid, undefined)
+
+  // A live pid with a mismatched/stale identity is a recycled-pid control, not a Host.
+  const stale = hostObservation({
+    lock: { pid: 99, sessionId: 'session-synthetic' },
+    expectedSessionId: 'session-synthetic',
+    identityVerified: false,
+    alive: true,
+  })
+  assert.equal(stale.identity, 'STALE')
+  assert.equal(stale.alive, 'UNKNOWN')
+  assert.equal(stale.pid, undefined, 'a stale pid is never published as the Host')
+
+  const unverifiable = hostObservation({
+    lock: { pid: 99, sessionId: 'session-synthetic' },
+    expectedSessionId: 'session-synthetic',
+    identityVerified: undefined,
+    alive: true,
+  })
+  assert.equal(unverifiable.identity, 'UNKNOWN')
+  assert.equal(unverifiable.alive, 'UNKNOWN')
+
+  const verified = hostObservation({
+    lock: { pid: 99, sessionId: 'session-synthetic' },
+    expectedSessionId: 'session-synthetic',
+    identityVerified: true,
+    alive: true,
+  })
+  assert.equal(verified.identity, 'VERIFIED')
+  assert.equal(verified.alive, true)
+  assert.equal(verified.pid, 99)
+
+  const gone = hostObservation({
+    lock: { pid: 99, sessionId: 'session-synthetic' },
+    expectedSessionId: 'session-synthetic',
+    identityVerified: undefined,
+    alive: false,
+    pidGone: true,
+  })
+  assert.equal(gone.identity, 'UNKNOWN', 'a gone pid without identity is not a verified Host exit')
+  assert.equal(gone.alive, 'UNKNOWN')
+  assert.equal(gone.pidState, 'gone')
+  assert.equal(gone.exit, undefined)
+
+  // Lock-only fields (tty/sock/session id) must never reach the packet.
+  const privateLock = hostObservation({
+    lock: { pid: 99, sessionId: 'session-synthetic', tty: '/dev/pts/7', sock: '/home/alice/secret.sock' },
+    expectedSessionId: 'session-synthetic',
+    identityVerified: true,
+    alive: true,
+  })
+  assert.ok(!JSON.stringify(privateLock).includes('/home/alice'))
+  assert.ok(!JSON.stringify(privateLock).includes('/dev/pts'))
+  assert.ok(!JSON.stringify(privateLock).includes('session-synthetic'))
+})
+
+test('the outcome classifier never turns a launcher exit into a TUI exit', async () => {
+  const { classifyOutcome } = await import('../scripts/probe-diagnostics.mjs')
+  const unknown = { identity: 'UNKNOWN', alive: 'UNKNOWN' }
+  assert.equal(classifyOutcome({ frameReady: false, launcherAlive: false, host: unknown }), 'launcher-exited-host-unknown')
+  assert.equal(classifyOutcome({ frameReady: false, launcherAlive: false, host: { identity: 'VERIFIED', alive: true } }), 'launcher-exited-host-alive')
+  assert.equal(classifyOutcome({ frameReady: false, launcherAlive: false, host: { identity: 'VERIFIED', alive: false } }), 'host-exited')
+  assert.equal(classifyOutcome({ frameReady: false, launcherAlive: true, host: unknown }), 'launcher-alive-frame-missing')
+  assert.equal(classifyOutcome({ frameReady: true, launcherAlive: false, host: unknown }), 'workspace-ready')
+})
+
+test('the stage timeline is allowlisted, monotonic and first-occurrence only', async () => {
+  const { createTimeline, recordStage, timelineDocument, TIMELINE_STAGES } = await import('../scripts/probe-diagnostics.mjs')
+  assert.deepEqual([...TIMELINE_STAGES], [
+    'spawn', 'attach', 'save-request', 'row-insert', 'backup', 'confirmation', 'current-frame', 'launcher-exit',
+  ])
+  const timeline = createTimeline('resumed-save', 1_000)
+  assert.equal(recordStage(timeline, 'spawn', 1_000).elapsedMs, 0)
+  assert.equal(recordStage(timeline, 'attach', 1_250).elapsedMs, 250)
+  // A wall clock that goes backwards must not reorder the timeline.
+  assert.equal(recordStage(timeline, 'save-request', 1_200).elapsedMs, 250)
+  // A repeated observation keeps the first elapsed time.
+  assert.equal(recordStage(timeline, 'attach', 1_400).elapsedMs, 250)
+  assert.throws(() => recordStage(timeline, 'raw-transcript', 1_500), /allowlist/u,
+    'a stage that is not allowlisted cannot be added to a public packet')
+  const document = timelineDocument(timeline)
+  assert.deepEqual(document.stages, [
+    { stage: 'spawn', elapsedMs: 0 },
+    { stage: 'attach', elapsedMs: 250 },
+    { stage: 'save-request', elapsedMs: 250 },
+  ])
+})
+
+test('patch facts are counts and existence only, never the patch value', async () => {
+  const { patchFacts, patchDelta } = await import('../scripts/probe-diagnostics.mjs')
+  const canary = 'sk-SYNTHETIC-ONLY-PATCH-1234567890'
+  const text = [
+    '- id: tool-ask-user',
+    "  name: '@deepseek-ai/dsh-tool-ask-user'",
+    '- id: present',
+    "  name: '@deepseek-ai/dsh-tool-present'",
+    '- id: agent-default-model',
+    `# ${canary} /home/synthetic-user/project`,
+  ].join('\n')
+  const before = patchFacts({ exists: false })
+  const after = patchFacts({ exists: true, text, backupCount: 1 })
+  assert.deepEqual(after, {
+    exists: true,
+    rowCount: 3,
+    toolAskUserCount: 1,
+    presentCount: 1,
+    agentDefaultModelRow: true,
+    backupCount: 1,
+  })
+  assert.deepEqual(patchDelta(before, after), {
+    rowCount: 3,
+    toolAskUserCount: 1,
+    presentCount: 1,
+    backupCount: 1,
+  })
+  const serialized = JSON.stringify(after)
+  assert.ok(!serialized.includes('SYNTHETIC-ONLY'), 'patch facts leaked the canary')
+  assert.ok(!serialized.includes('/home/'), 'patch facts leaked a path')
+
+  const duplicate = patchFacts({ exists: true, text: `${text}\n- id: present\n`, backupCount: 2 })
+  assert.equal(duplicate.presentCount, 2, 'a duplicate row is counted, not hidden')
+})
+
+test('the new structured fields fail closed instead of publishing an unsafe value', () => {
+  const base = mkdtempSync(join(tmpdir(), 'dsh-probe-diag-field-safe-'))
+  try {
+    assert.throws(() => writeDiagnosticBundle({
+      dir: base,
+      problems: ['unsafe timeline name'],
+      output: 'safe synthetic transcript',
+      screen: 'safe synthetic screen',
+      timeline: { name: 'sk-SYNTHETIC-ONLY-TIMELINE', stages: [] },
+    }), /unsafe/u)
+    assert.deepEqual(readdirSync(base), [], 'a rejected packet leaves no file behind')
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
 test('the synthetic failure packet is written sanitised and exits nonzero', () => {
   const root = mkdtempSync(join(tmpdir(), 'dsh-probe-diag-e2e-'))
   const home = join(root, 'synthetic-home')
@@ -462,9 +655,16 @@ test('the synthetic failure packet is written sanitised and exits nonzero', () =
     }
     const json = JSON.parse(readFileSync(join(dir, 'diagnostics.json'), 'utf8'))
     assert.equal(json.phase, 'self-test')
+    assert.equal(json.child.role, 'pty-launcher')
     assert.equal(json.child.alive, false)
     assert.equal(json.child.teardown, false)
     assert.equal(json.child.exit.exitCode, 0)
+    assert.equal(json.timeline.stages[0].stage, 'spawn')
+    assert.equal(json.host.identity, 'UNKNOWN')
+    assert.equal(json.host.alive, 'UNKNOWN')
+    assert.equal(json.patch.firstSave, true)
+    assert.equal(json.patch.before.toolAskUserCount, 0)
+    assert.equal(json.patch.after.toolAskUserCount, 1)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
