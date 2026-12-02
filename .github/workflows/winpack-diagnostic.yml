@@ -1,8 +1,10 @@
 name: winpack-diagnostic
 
-# #94 DEV091-MAIN.WINPACK.D2.F1 — one branch-scoped Windows rc.2 diagnostic, NOT
-# the 16-leg release matrix and NOT release evidence. This workflow lives only
-# on `agent/dev091-winpack-d2f1`; it is read-only and uses no secrets. It runs
+# #94 DEV091-MAIN.WINPACK.D2.F1 carrier, repaired offline by
+# DEV091-MAIN.WINPACK.MANIFEST.F1; NOT the 16-leg release matrix and NOT release
+# evidence. The push trigger stays scoped to `agent/dev091-winpack-d2f1` and is
+# deliberately not widened to the offline repair branch; it is read-only and
+# uses no secrets. It runs
 # the ordinary linked/home wizard probe and the packed-artifact ConPTY smoke
 # with the env-gated fixed-schema lifecycle trace armed, keeps both green and red
 # packets via PROBE_DIAG_ALWAYS=1, and gives each arm its own evidence root so
@@ -72,9 +74,10 @@ jobs:
       # Evidence collection: both arm roots, one diagnostics packet each, an
       # exact captured trace summary and matching bounded JSONL per arm.
       # Unsafe paths, symlinks, control bytes, oversized files and unknown
-      # schema/events are rejected. The step writes the safe allowlisted paths
-      # to GITHUB_OUTPUT before it can fail, so the upload below still preserves
-      # whatever safe metadata exists when a probe or the gate itself is red.
+      # schema/events are rejected. Only files that pass both the bounded read
+      # and their own full schema are admitted to GITHUB_OUTPUT, so the upload
+      # still preserves individually validated partial metadata when a probe,
+      # one arm, or the gate itself is red.
       - name: Collect safe evidence manifest
         id: evidence_collect
         if: always()
@@ -83,10 +86,11 @@ jobs:
         run: |
           $code = @'
           'use strict'
-          // #94 D2.F1 evidence gate. This exact body is embedded in the Windows
+          // #94 MANIFEST.F1 evidence gate. This exact body is embedded in the Windows
           // diagnostic workflow; the local fixture runner extracts it from the YAML.
-          // It never reads screen/transcript/versions, never follows symlinks, and only
-          // emits workspace-relative allowlisted metadata paths for the upload step.
+          // It never reads screen/transcript/versions, never follows symlinks, and admits
+          // a file to the upload manifest only after its own bytes, size and full schema
+          // have been validated. An unsafe root is never scanned.
           const fs = require('node:fs')
           const path = require('node:path')
           const crypto = require('node:crypto')
@@ -104,9 +108,9 @@ jobs:
           const MAX_EVENTS = 512
           const MAX_PROBLEMS = 256
           const MAX_STRING = 128 * 1024
+          const MAX_PATH_SEGMENTS = 10
+          const MAX_REL_CHARS = 400
 
-          // Fixed event dictionary copied from src/tui.ts WINPACK_TRACE_SCHEMA. An
-          // unknown event/field or an out-of-enum value is not valid evidence.
           const TRACE_EVENTS = {
             'tui.mount.start': {},
             'tui.mount.dispose': {},
@@ -137,6 +141,15 @@ jobs:
             'trace.limit': { events: 'num', bytes: 'num' },
           }
 
+          const CHILD_KEYS = new Set(['name', 'role', 'pid', 'alive', 'spontaneous', 'exit', 'teardown', 'teardownAt', 'exitAfterTeardown', 'observedAt', 'observedMs'])
+          const EXIT_KEYS = new Set(['exitCode', 'signal', 'at'])
+          const HOST_KEYS = new Set(['role', 'identity', 'alive', 'pid', 'pidState', 'exit', 'reason', 'observedAt', 'observedAfterLauncherExit'])
+          const HOST_REASONS = new Set(['missing', 'session-mismatch', 'stale-or-reused', 'unverifiable', 'process-gone', 'pid-gone-unverified'])
+          const PATCH_KEYS = new Set(['firstSave', 'configuredBootBeforeSave', 'before', 'after', 'delta'])
+          const PATCH_FACT_KEYS = new Set(['exists', 'rowCount', 'toolAskUserCount', 'presentCount', 'backupCount', 'agentDefaultModelRow'])
+          const PATCH_DELTA_KEYS = new Set(['rowCount', 'toolAskUserCount', 'presentCount', 'backupCount'])
+          const OUTCOMES = new Set(['workspace-ready', 'host-exited', 'launcher-exited-host-unknown', 'launcher-exited-host-alive', 'launcher-alive-frame-missing', 'indeterminate'])
+
           const workspace = path.resolve(process.env.GITHUB_WORKSPACE || process.cwd())
           const root = path.resolve(process.argv[2] || process.env.EVIDENCE_ROOT || path.join(workspace, '.ci-diagnostics'))
           const safeFiles = []
@@ -150,77 +163,117 @@ jobs:
             const r = path.relative(base, p)
             return r !== '' && !r.startsWith('..') && !path.isAbsolute(r)
           }
-          const fail = (code, detail) => {
-            failures.push(`${code} ${detail}`)
-            console.log(`EVIDENCE_FAIL ${code} ${detail}`)
-          }
           const safeName = s => typeof s === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(s)
+          const safeLabel = s => typeof s === 'string' && /^[A-Za-z0-9._-]{1,160}$/.test(s)
+          const displayPath = p => {
+            const r = rel(p)
+            return r.length <= MAX_REL_CHARS && r.split('/').every(safeLabel) ? r : '<unsafe-path>'
+          }
+          const rootLabel = inside(workspace, root) ? displayPath(root) : '<unsafe-root>'
+          const fail = (code, detail) => {
+            const safe = String(detail).replace(/[^\x20-\x7e]/gu, '?').slice(0, 240)
+            failures.push(`${code} ${safe}`)
+            console.log(`EVIDENCE_FAIL ${code} ${safe}`)
+          }
+          // Only fixed lower-case category tokens thrown by the validators reach the log;
+          // parser/assertion messages may quote rejected data and are never emitted.
+          const category = error => {
+            const message = error && typeof error.message === 'string' ? error.message : ''
+            return /^[a-z][a-z0-9-]{0,40}$/u.test(message) ? message : 'invalid'
+          }
+          function safeRel(file) {
+            const r = rel(file)
+            const rootRel = rel(root)
+            if (r.length === 0 || r.length > MAX_REL_CHARS) return undefined
+            if (rootRel.length === 0 || !rootRel.split('/').every(safeLabel)) return undefined
+            if (!r.startsWith(rootRel + '/')) return undefined
+            const rest = r.slice(rootRel.length + 1)
+            const parts = rest.split('/')
+            if (parts.length < 2 || parts.length > MAX_PATH_SEGMENTS) return undefined
+            for (const part of parts) if (!safeName(part)) return undefined
+            return r
+          }
 
-          function regularFile(file, cap, label) {
-            if (!inside(root, file)) { fail('unsafe-path', `${label} escapes ${rel(root)}`); return false }
+          // Basic read/safety checks only. Nothing here mutates the manifest; admission is
+          // a separate step that runs after the individual file has passed its schema.
+          function readCandidate(file, cap, label) {
+            if (!inside(root, file)) { fail('unsafe-path', `${label} outside-root`); return undefined }
+            const shown = displayPath(file)
             let st
-            try { st = fs.lstatSync(file) } catch { fail('missing', `${label} ${rel(file)}`); return false }
-            if (st.isSymbolicLink()) { fail('unsafe-symlink', `${label} ${rel(file)}`); return false }
-            if (!st.isFile()) { fail('unsafe-type', `${label} ${rel(file)}`); return false }
-            if (st.size === 0) { fail('empty', `${label} ${rel(file)}`); return false }
-            if (st.size > cap) { fail('oversize', `${label} ${rel(file)} bytes=${st.size} cap=${cap}`); return false }
-            if (selectedBytes + st.size > MAX_TOTAL_BYTES) { fail('oversize-total', `${label} ${rel(file)}`); return false }
-            try {
-              if (!inside(fs.realpathSync(root), fs.realpathSync(file))) {
-                fail('unsafe-realpath', `${label} ${rel(file)}`); return false
-              }
-            } catch { fail('unreadable', `${label} ${rel(file)}`); return false }
+            try { st = fs.lstatSync(file) } catch { fail('missing', `${label} ${shown}`); return undefined }
+            if (st.isSymbolicLink()) { fail('unsafe-symlink', `${label} ${shown}`); return undefined }
+            if (!st.isFile()) { fail('unsafe-type', `${label} ${shown}`); return undefined }
+            if (st.size === 0) { fail('empty', `${label} ${shown}`); return undefined }
+            if (st.size > cap) { fail('oversize', `${label} ${shown}`); return undefined }
+            let realRoot
+            let realFile
+            try { realRoot = fs.realpathSync(root); realFile = fs.realpathSync(file) } catch { fail('unreadable', `${label} ${shown}`); return undefined }
+            if (!inside(realRoot, realFile)) { fail('unsafe-realpath', `${label} ${shown}`); return undefined }
             let raw
-            try { raw = fs.readFileSync(file) } catch { fail('unreadable', `${label} ${rel(file)}`); return false }
+            try { raw = fs.readFileSync(file) } catch { fail('unreadable', `${label} ${shown}`); return undefined }
             for (let i = 0; i < raw.length; i++) {
               const b = raw[i]
               if (b < 0x20 && b !== 0x0a && b !== 0x0d && b !== 0x09) {
-                fail('unsafe-content', `${label} ${rel(file)} control-byte=0x${b.toString(16)}`); return false
+                fail('unsafe-content', `${label} ${shown}`)
+                return undefined
               }
             }
-            selectedBytes += st.size
-            safeFiles.push(file)
-            console.log(`EVIDENCE_FILE path=${rel(file)} bytes=${st.size} sha256=${sha256(raw)}`)
+            return { file, raw, size: st.size, label }
+          }
+
+          // The single admission point. Only a candidate that already passed both the
+          // safety read and its own semantic validation may reach this function.
+          function admit(candidate) {
+            const r = safeRel(candidate.file)
+            if (r === undefined) { fail('unsafe-name', `${candidate.label} path`); return false }
+            if (selectedBytes + candidate.size > MAX_TOTAL_BYTES) { fail('oversize-total', `${candidate.label} ${r}`); return false }
+            selectedBytes += candidate.size
+            safeFiles.push({ file: candidate.file, rel: r, raw: candidate.raw, size: candidate.size })
+            console.log(`EVIDENCE_FILE path=${r} bytes=${candidate.size} sha256=${sha256(candidate.raw)}`)
             return true
           }
 
-          function eventDocument(e, where) {
-            if (!plain(e)) throw new Error(`${where}: event is not an object`)
+          function onlyKeys(obj, allowed, token) {
+            for (const key of Object.keys(obj)) if (!allowed.has(key)) throw new Error(token)
+          }
+
+          function eventDocument(e) {
+            if (!plain(e)) throw new Error('event-shape')
             const keys = Object.keys(e).sort().join(',')
-            if (keys !== 'event,fields,seq,t,v') throw new Error(`${where}: event keys ${keys}`)
-            if (e.v !== 1) throw new Error(`${where}: v ${e.v}`)
-            if (!Number.isSafeInteger(e.seq) || e.seq < 1 || e.seq > MAX_EVENTS + 1) throw new Error(`${where}: seq ${e.seq}`)
-            if (typeof e.t !== 'number' || !Number.isFinite(e.t) || e.t < 0 || e.t > 1e9) throw new Error(`${where}: t ${e.t}`)
-            if (typeof e.event !== 'string' || !Object.hasOwn(TRACE_EVENTS, e.event)) throw new Error(`${where}: event ${e.event}`)
-            if (!plain(e.fields)) throw new Error(`${where}: fields not an object`)
+            if (keys !== 'event,fields,seq,t,v') throw new Error('event-keys')
+            if (e.v !== 1) throw new Error('event-version')
+            if (!Number.isSafeInteger(e.seq) || e.seq < 1 || e.seq > MAX_EVENTS + 1) throw new Error('event-seq')
+            if (typeof e.t !== 'number' || !Number.isFinite(e.t) || e.t < 0 || e.t > 1e9) throw new Error('event-time')
+            if (typeof e.event !== 'string' || !Object.hasOwn(TRACE_EVENTS, e.event)) throw new Error('event-name')
+            if (!plain(e.fields)) throw new Error('event-fields')
             const spec = TRACE_EVENTS[e.event]
             for (const [key, value] of Object.entries(e.fields)) {
-              if (!Object.hasOwn(spec, key)) throw new Error(`${where}: unknown field ${key}`)
+              if (!Object.hasOwn(spec, key)) throw new Error('event-field')
               const kind = spec[key]
-              if (kind === 'bool' && typeof value !== 'boolean') throw new Error(`${where}: ${key} not bool`)
-              if (kind === 'num' && (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > 1e6)) {
-                throw new Error(`${where}: ${key} not bounded num`)
-              }
-              if (Array.isArray(kind) && (typeof value !== 'string' || !kind.includes(value))) throw new Error(`${where}: ${key} enum`)
+              if (kind === 'bool' && typeof value !== 'boolean') throw new Error('event-type')
+              if (kind === 'num' && (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > 1e6)) throw new Error('event-value')
+              if (Array.isArray(kind) && (typeof value !== 'string' || !kind.includes(value))) throw new Error('event-value')
             }
             return e
           }
 
-          function parseJsonl(raw, where) {
+          function parseJsonl(raw) {
             const out = []
             let previousSeq = 0
             let previousT = -Infinity
             for (const line of raw.split('\n')) {
               if (line === '') continue
-              const event = eventDocument(JSON.parse(line), where)
-              if (event.seq <= previousSeq) throw new Error(`${where}: seq order`)
-              if (event.t < previousT) throw new Error(`${where}: time order`)
+              let value
+              try { value = JSON.parse(line) } catch { throw new Error('json-parse') }
+              const event = eventDocument(value)
+              if (event.seq <= previousSeq) throw new Error('seq-order')
+              if (event.t < previousT) throw new Error('time-order')
               previousSeq = event.seq
               previousT = event.t
               out.push(event)
             }
-            if (out.length === 0) throw new Error(`${where}: no events`)
-            if (out.length > MAX_EVENTS + 1) throw new Error(`${where}: too many events ${out.length}`)
+            if (out.length === 0) throw new Error('no-events')
+            if (out.length > MAX_EVENTS + 1) throw new Error('too-many-events')
             return out
           }
 
@@ -230,78 +283,153 @@ jobs:
             return counts
           }
 
-          function validateDiagnostics(raw, file) {
-            const doc = JSON.parse(raw.toString('utf8'))
-            if (!plain(doc)) throw new Error('not an object')
+          function exitValue(value) {
+            if (value === undefined || value === null) return
+            if (!plain(value)) throw new Error('child-exit')
+            onlyKeys(value, EXIT_KEYS, 'child-exit-key')
+            if (value.exitCode !== null && !Number.isInteger(value.exitCode)) throw new Error('child-exit-code')
+            if (value.signal !== null && typeof value.signal !== 'string') throw new Error('child-exit-signal')
+            if (value.at !== undefined && typeof value.at !== 'number' && typeof value.at !== 'string') throw new Error('child-exit-at')
+          }
+
+          function validateChild(doc) {
+            if (!plain(doc)) throw new Error('child')
+            onlyKeys(doc, CHILD_KEYS, 'child-key')
+            if (typeof doc.name !== 'string' || doc.name.length > MAX_STRING) throw new Error('child-name')
+            if (doc.role !== 'pty-launcher') throw new Error('child-role')
+            if (doc.pid !== undefined && (!Number.isInteger(doc.pid) || doc.pid < 0)) throw new Error('child-pid')
+            if (doc.alive !== undefined && typeof doc.alive !== 'boolean' && doc.alive !== 'UNKNOWN') throw new Error('child-alive')
+            if (doc.spontaneous !== undefined && typeof doc.spontaneous !== 'boolean') throw new Error('child-spontaneous')
+            exitValue(doc.exit)
+            exitValue(doc.exitAfterTeardown)
+            if (doc.teardown !== undefined && typeof doc.teardown !== 'boolean') throw new Error('child-teardown')
+            for (const key of ['teardownAt', 'observedAt']) {
+              if (doc[key] !== undefined && (typeof doc[key] !== 'string' || Number.isNaN(Date.parse(doc[key])))) throw new Error('child-time')
+            }
+            if (doc.observedMs !== undefined && (typeof doc.observedMs !== 'number' || !Number.isFinite(doc.observedMs) || doc.observedMs < 0 || doc.observedMs > 3600000)) {
+              throw new Error('child-observed-ms')
+            }
+          }
+
+          function validateTimeline(doc) {
+            if (!plain(doc)) throw new Error('timeline')
+            onlyKeys(doc, new Set(['name', 'stages']), 'timeline-key')
+            if (!safeName(doc.name)) throw new Error('timeline-name')
+            if (!Array.isArray(doc.stages) || doc.stages.length > 64) throw new Error('timeline-stages')
+            for (const entry of doc.stages) {
+              if (!plain(entry)) throw new Error('timeline-stage')
+              onlyKeys(entry, new Set(['stage', 'elapsedMs']), 'timeline-stage-key')
+              if (!safeName(entry.stage)) throw new Error('timeline-stage-name')
+              if (typeof entry.elapsedMs !== 'number' || !Number.isFinite(entry.elapsedMs) || entry.elapsedMs < 0 || entry.elapsedMs > 3600000) throw new Error('timeline-elapsed')
+            }
+          }
+
+          function validateHost(doc) {
+            if (!plain(doc)) throw new Error('host')
+            onlyKeys(doc, HOST_KEYS, 'host-key')
+            if (doc.role !== 'host') throw new Error('host-role')
+            if (!['VERIFIED', 'STALE', 'UNKNOWN'].includes(doc.identity)) throw new Error('host-identity')
+            if (typeof doc.alive !== 'boolean' && doc.alive !== 'UNKNOWN') throw new Error('host-alive')
+            if (doc.pid !== undefined && (!Number.isInteger(doc.pid) || doc.pid <= 0)) throw new Error('host-pid')
+            if (doc.pidState !== undefined && doc.pidState !== 'gone') throw new Error('host-pid-state')
+            if (doc.exit !== undefined && doc.exit !== 'UNKNOWN') throw new Error('host-exit')
+            if (doc.reason !== undefined && !HOST_REASONS.has(doc.reason)) throw new Error('host-reason')
+            if (doc.observedAt !== undefined && (typeof doc.observedAt !== 'string' || Number.isNaN(Date.parse(doc.observedAt)))) throw new Error('host-time')
+            if (doc.observedAfterLauncherExit !== undefined && doc.observedAfterLauncherExit !== true) throw new Error('host-observed')
+          }
+
+          function validatePatchFacts(doc, delta) {
+            if (!plain(doc)) throw new Error('patch-facts')
+            onlyKeys(doc, delta ? PATCH_DELTA_KEYS : PATCH_FACT_KEYS, delta ? 'patch-delta-key' : 'patch-fact-key')
+            if (!delta) {
+              if (typeof doc.exists !== 'boolean') throw new Error('patch-exists')
+              if (typeof doc.agentDefaultModelRow !== 'boolean') throw new Error('patch-model-row')
+              for (const key of ['rowCount', 'toolAskUserCount', 'presentCount', 'backupCount']) {
+                if (!Number.isInteger(doc[key]) || doc[key] < 0) throw new Error('patch-count')
+              }
+            } else {
+              for (const key of PATCH_DELTA_KEYS) {
+                if (!Number.isInteger(doc[key])) throw new Error('patch-delta')
+              }
+            }
+          }
+
+          function validatePatch(doc) {
+            if (!plain(doc)) throw new Error('patch')
+            onlyKeys(doc, PATCH_KEYS, 'patch-key')
+            if (typeof doc.firstSave !== 'boolean') throw new Error('patch-first-save')
+            if (typeof doc.configuredBootBeforeSave !== 'boolean') throw new Error('patch-boot')
+            validatePatchFacts(doc.before, false)
+            validatePatchFacts(doc.after, false)
+            if (doc.delta !== undefined) validatePatchFacts(doc.delta, true)
+          }
+
+          function validateDiagnostics(raw) {
+            let doc
+            try { doc = JSON.parse(raw.toString('utf8')) } catch { throw new Error('json-parse') }
+            if (!plain(doc)) throw new Error('not-object')
             const allowed = new Set(['schema', 'createdAt', 'phase', 'elapsedMs', 'problems', 'child', 'timeline', 'host', 'patch', 'outcome', 'runtime', 'files'])
-            for (const key of Object.keys(doc)) if (!allowed.has(key)) throw new Error(`unexpected key ${key}`)
-            if (doc.schema !== DIAG_SCHEMA) throw new Error(`schema ${doc.schema}`)
+            for (const key of Object.keys(doc)) if (!allowed.has(key)) throw new Error('unexpected-key')
+            if (doc.schema !== DIAG_SCHEMA) throw new Error('schema')
             if (typeof doc.createdAt !== 'string' || Number.isNaN(Date.parse(doc.createdAt))) throw new Error('createdAt')
             if (!safeName(doc.phase)) throw new Error('phase')
             if (typeof doc.elapsedMs !== 'number' || !Number.isFinite(doc.elapsedMs) || doc.elapsedMs < 0 || doc.elapsedMs > 3600000) throw new Error('elapsedMs')
             if (!Array.isArray(doc.problems) || doc.problems.length > MAX_PROBLEMS) throw new Error('problems')
-            for (const p of doc.problems) if (typeof p !== 'string' || p.length > MAX_STRING) throw new Error('problem text')
+            for (const p of doc.problems) if (typeof p !== 'string' || p.length > MAX_STRING) throw new Error('problem-text')
             if (!plain(doc.runtime)) throw new Error('runtime')
             for (const key of Object.keys(doc.runtime)) {
-              if (!['node', 'npm', 'pnpm', 'os'].includes(key)) throw new Error(`runtime.${key}`)
-              if (typeof doc.runtime[key] !== 'string' || doc.runtime[key].length > 256) throw new Error(`runtime.${key} value`)
+              if (!['node', 'npm', 'pnpm', 'os'].includes(key)) throw new Error('runtime-key')
+              if (typeof doc.runtime[key] !== 'string' || doc.runtime[key].length > 256) throw new Error('runtime-value')
             }
             if (!plain(doc.files)) throw new Error('files')
             const files = Object.keys(doc.files).sort().join(',')
-            if (files !== 'screen,transcript,versions') throw new Error(`files keys ${files}`)
-            if (doc.files.screen !== 'screen.txt' || doc.files.transcript !== 'transcript.txt' || doc.files.versions !== 'versions.txt') throw new Error('files values')
-            for (const key of ['child', 'timeline', 'host', 'patch', 'outcome']) {
-              if (doc[key] !== undefined && !plain(doc[key]) && key !== 'outcome') throw new Error(`${key} type`)
-              if (key === 'outcome' && doc[key] !== undefined && typeof doc[key] !== 'string') throw new Error('outcome type')
-            }
-            console.log(`EVIDENCE_DIAGNOSTICS path=${rel(file)} schema=${doc.schema} phase=${doc.phase}`)
+            if (files !== 'screen,transcript,versions') throw new Error('files-keys')
+            if (doc.files.screen !== 'screen.txt' || doc.files.transcript !== 'transcript.txt' || doc.files.versions !== 'versions.txt') throw new Error('files-values')
+            if (doc.child !== undefined) validateChild(doc.child)
+            if (doc.timeline !== undefined) validateTimeline(doc.timeline)
+            if (doc.host !== undefined) validateHost(doc.host)
+            if (doc.patch !== undefined) validatePatch(doc.patch)
+            if (doc.outcome !== undefined && !OUTCOMES.has(doc.outcome)) throw new Error('outcome')
+            return doc
           }
 
-          function validateSummary(doc, file) {
-            if (!plain(doc)) throw new Error('not an object')
-            if (doc.schema !== TRACE_SCHEMA) throw new Error(`schema ${doc.schema}`)
-            if (doc.eventSchema !== EVENT_SCHEMA) throw new Error(`eventSchema ${doc.eventSchema}`)
+          function validateSummary(raw) {
+            let doc
+            try { doc = JSON.parse(raw.toString('utf8')) } catch { throw new Error('json-parse') }
+            if (!plain(doc)) throw new Error('not-object')
+            if (doc.schema !== TRACE_SCHEMA) throw new Error('schema')
+            if (doc.eventSchema !== EVENT_SCHEMA) throw new Error('event-schema')
             if (!Array.isArray(doc.notMeasured) || doc.notMeasured.length !== NOT_MEASURED.length
-              || doc.notMeasured.some((v, i) => v !== NOT_MEASURED[i])) throw new Error('notMeasured')
+              || doc.notMeasured.some((v, i) => v !== NOT_MEASURED[i])) throw new Error('not-measured')
             if (!Array.isArray(doc.files) || doc.files.length < 1 || doc.files.length > 8) throw new Error('files')
             for (const [index, entry] of doc.files.entries()) {
-              if (!plain(entry)) throw new Error(`files[${index}]`)
+              if (!plain(entry)) throw new Error('file-entry')
               const keys = Object.keys(entry).sort().join(',')
-              if (keys !== 'bytes,counts,events,firstSeq,lastSeq,malformed,monotonic,phase,sequence,sha256,state,truncated') {
-                throw new Error(`files[${index}] keys ${keys}`)
-              }
-              if (!safeName(entry.phase)) throw new Error(`files[${index}] phase`)
-              if (entry.state !== 'captured') throw new Error(`files[${index}] state ${entry.state}`)
-              if (!Number.isSafeInteger(entry.bytes) || entry.bytes < 1 || entry.bytes > MAX_JSONL_BYTES) throw new Error(`files[${index}] bytes`)
-              if (typeof entry.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(entry.sha256)) throw new Error(`files[${index}] sha256`)
-              if (!Number.isSafeInteger(entry.events) || entry.events < 1 || entry.events > MAX_EVENTS + 1) throw new Error(`files[${index}] events`)
-              if (!Number.isSafeInteger(entry.firstSeq) || !Number.isSafeInteger(entry.lastSeq) || entry.firstSeq < 1 || entry.lastSeq < entry.firstSeq) throw new Error(`files[${index}] seq range`)
-              if (entry.monotonic !== true) throw new Error(`files[${index}] monotonic`)
-              if (entry.malformed !== 0) throw new Error(`files[${index}] malformed`)
-              if (typeof entry.truncated !== 'boolean') throw new Error(`files[${index}] truncated`)
-              if (!Array.isArray(entry.sequence) || entry.sequence.length !== entry.events) throw new Error(`files[${index}] sequence length`)
-              for (const [eventIndex, event] of entry.sequence.entries()) {
-                eventDocument(event, `files[${index}].sequence[${eventIndex}]`)
-              }
+              if (keys !== 'bytes,counts,events,firstSeq,lastSeq,malformed,monotonic,phase,sequence,sha256,state,truncated') throw new Error('file-keys')
+              if (!safeName(entry.phase)) throw new Error('file-phase')
+              if (entry.state !== 'captured') throw new Error('file-state')
+              if (!Number.isSafeInteger(entry.bytes) || entry.bytes < 1 || entry.bytes > MAX_JSONL_BYTES) throw new Error('file-bytes')
+              if (typeof entry.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(entry.sha256)) throw new Error('file-sha256')
+              if (!Number.isSafeInteger(entry.events) || entry.events < 1 || entry.events > MAX_EVENTS + 1) throw new Error('file-events')
+              if (!Number.isSafeInteger(entry.firstSeq) || !Number.isSafeInteger(entry.lastSeq) || entry.firstSeq < 1 || entry.lastSeq < entry.firstSeq) throw new Error('file-seq-range')
+              if (entry.monotonic !== true) throw new Error('file-monotonic')
+              if (entry.malformed !== 0) throw new Error('file-malformed')
+              if (typeof entry.truncated !== 'boolean') throw new Error('file-truncated')
+              if (!Array.isArray(entry.sequence) || entry.sequence.length !== entry.events) throw new Error('file-sequence')
+              for (const event of entry.sequence) eventDocument(event)
               const counts = countEvents(entry.sequence)
-              assert.deepStrictEqual(entry.counts, counts, `files[${index}] counts`)
-              if (entry.sequence[0].seq !== entry.firstSeq || entry.sequence[entry.sequence.length - 1].seq !== entry.lastSeq) {
-                throw new Error(`files[${index}] seq endpoints`)
-              }
+              try { assert.deepStrictEqual(entry.counts, counts) } catch { throw new Error('file-counts') }
+              if (entry.sequence[0].seq !== entry.firstSeq || entry.sequence[entry.sequence.length - 1].seq !== entry.lastSeq) throw new Error('file-seq-endpoints')
             }
-            console.log(`EVIDENCE_SUMMARY path=${rel(file)} files=${doc.files.length}`)
-          }
-
-          function readJsonFile(file) {
-            return JSON.parse(fs.readFileSync(file, 'utf8'))
+            return doc
           }
 
           function armRoot(arm) {
             const p = path.join(root, arm)
             let st
-            try { st = fs.lstatSync(p) } catch { fail('missing-arm', `${arm} ${rel(p)}`); return undefined }
-            if (st.isSymbolicLink() || !st.isDirectory()) { fail('unsafe-arm', `${arm} ${rel(p)}`); return undefined }
-            if (!inside(root, p)) { fail('unsafe-path', `${arm} ${rel(p)}`); return undefined }
+            try { st = fs.lstatSync(p) } catch { fail('missing-arm', arm); return undefined }
+            if (st.isSymbolicLink() || !st.isDirectory()) { fail('unsafe-arm', arm); return undefined }
+            if (!inside(root, p)) { fail('unsafe-path', `${arm} outside-root`); return undefined }
             return p
           }
 
@@ -309,9 +437,15 @@ jobs:
             const dir = armRoot(arm)
             if (dir === undefined) return
             const entries = fs.readdirSync(dir, { withFileTypes: true })
-            const runDirs = entries.filter(e => e.isDirectory() && /^tui-setup-probe-/.test(e.name))
+            const runDirs = []
+            for (const entry of entries) {
+              if (!/^tui-setup-probe-/.test(entry.name)) continue
+              if (!safeName(entry.name)) { fail('unsafe-name', `${arm} run`); continue }
+              if (entry.isSymbolicLink() || !entry.isDirectory()) { fail('unsafe-type', `${arm} run`); continue }
+              runDirs.push(entry)
+            }
             if (runDirs.length === 0) fail('missing-diagnostics', `${arm} no tui-setup-probe-* directory`)
-            if (runDirs.length > 1) fail('duplicate-diagnostics', `${arm} run dirs=${runDirs.length}`)
+            if (runDirs.length > 1) fail('duplicate-diagnostics', `${arm} run-dirs=${runDirs.length}`)
             let diagnosticsCount = 0
             let summaryCount = 0
             let summary
@@ -320,27 +454,41 @@ jobs:
               const diag = path.join(runDir, 'diagnostics.json')
               if (!fs.existsSync(diag)) {
                 fail('missing-diagnostics', `${arm}/${run.name}`)
-              } else if (regularFile(diag, MAX_DIAG_BYTES, `${arm} diagnostics`)) {
-                diagnosticsCount += 1
-                try { validateDiagnostics(fs.readFileSync(diag), diag) } catch (error) { fail('schema-diagnostics', `${arm} ${error.message}`) }
+              } else {
+                const candidate = readCandidate(diag, MAX_DIAG_BYTES, `${arm} diagnostics`)
+                if (candidate !== undefined) {
+                  try {
+                    validateDiagnostics(candidate.raw)
+                    if (admit(candidate)) {
+                      diagnosticsCount += 1
+                      console.log(`EVIDENCE_DIAGNOSTICS arm=${arm} path=${safeRel(candidate.file)} schema=${DIAG_SCHEMA}`)
+                    }
+                  } catch (error) {
+                    fail('schema-diagnostics', `${arm} ${category(error)}`)
+                  }
+                }
               }
-              // The probe writes the trace summary inside the packet directory, next to
-              // diagnostics.json; the JSONL files live under <root>/winpack-trace/.
               const summaryPath = path.join(runDir, 'winpack-trace.json')
               if (!fs.existsSync(summaryPath)) {
                 fail('missing-trace-summary', `${arm}/${run.name}`)
-              } else if (regularFile(summaryPath, MAX_SUMMARY_BYTES, `${arm} trace summary`)) {
-                summaryCount += 1
-                try {
-                  const doc = readJsonFile(summaryPath)
-                  validateSummary(doc, summaryPath)
-                  if (summary === undefined) summary = doc
-                } catch (error) {
-                  fail('schema-trace', `${arm} ${error.message}`)
+              } else {
+                const candidate = readCandidate(summaryPath, MAX_SUMMARY_BYTES, `${arm} trace summary`)
+                if (candidate !== undefined) {
+                  try {
+                    const doc = validateSummary(candidate.raw)
+                    if (admit(candidate)) {
+                      summaryCount += 1
+                      if (summary === undefined) summary = doc
+                      console.log(`EVIDENCE_SUMMARY arm=${arm} path=${safeRel(candidate.file)} files=${doc.files.length}`)
+                    }
+                  } catch (error) {
+                    fail('schema-trace', `${arm} ${category(error)}`)
+                  }
                 }
               }
               for (const forbidden of ['screen.txt', 'transcript.txt', 'versions.txt']) {
-                if (fs.existsSync(path.join(runDir, forbidden))) console.log(`EVIDENCE_EXCLUDED path=${rel(path.join(runDir, forbidden))} reason=not-allowlisted`)
+                const pathForbidden = path.join(runDir, forbidden)
+                if (fs.existsSync(pathForbidden)) console.log(`EVIDENCE_EXCLUDED path=${displayPath(pathForbidden)} reason=not-allowlisted`)
               }
             }
             if (summaryCount !== 1) fail('trace-summary-count', `${arm} summaries=${summaryCount}`)
@@ -350,17 +498,27 @@ jobs:
             try { traceStat = fs.lstatSync(traceDir) } catch { fail('missing-trace-dir', arm); return }
             if (traceStat.isSymbolicLink() || !traceStat.isDirectory()) { fail('unsafe-trace-dir', arm); return }
 
-            const jsonlNames = fs.readdirSync(traceDir).filter(name => name.endsWith('.jsonl')).sort()
+            const names = fs.readdirSync(traceDir).filter(name => name.endsWith('.jsonl')).sort()
+            const jsonlNames = []
+            for (const name of names) {
+              if (!safeName(name)) { fail('unsafe-name', `${arm} trace`); continue }
+              jsonlNames.push(name)
+            }
             if (jsonlNames.length === 0) fail('missing-jsonl', arm)
             const parsed = []
             for (const name of jsonlNames) {
               const file = path.join(traceDir, name)
-              if (!regularFile(file, MAX_JSONL_BYTES, `${arm} trace ${name}`)) continue
+              const candidate = readCandidate(file, MAX_JSONL_BYTES, `${arm} trace ${name}`)
+              if (candidate === undefined) continue
               try {
-                const events = parseJsonl(fs.readFileSync(file, 'utf8'), `${arm}/${name}`)
-                parsed.push({ name, file, raw: fs.readFileSync(file), events })
-                console.log(`EVIDENCE_JSONL arm=${arm} file=${name} bytes=${fs.statSync(file).size} sha256=${sha256(fs.readFileSync(file))} events=${events.length} firstSeq=${events[0].seq} lastSeq=${events[events.length - 1].seq}`)
-              } catch (error) { fail('schema-jsonl', `${arm}/${name} ${error.message}`) }
+                const events = parseJsonl(candidate.raw.toString('utf8'))
+                if (admit(candidate)) {
+                  parsed.push({ name, file, raw: candidate.raw, events })
+                  console.log(`EVIDENCE_JSONL arm=${arm} file=${name} bytes=${candidate.size} sha256=${sha256(candidate.raw)} events=${events.length} firstSeq=${events[0].seq} lastSeq=${events[events.length - 1].seq}`)
+                }
+              } catch (error) {
+                fail('schema-jsonl', `${arm}/${name} ${category(error)}`)
+              }
             }
 
             if (summary !== undefined && summaryCount === 1 && parsed.length === jsonlNames.length) {
@@ -368,15 +526,17 @@ jobs:
               const unused = [...parsed]
               let matched = 0
               for (const [index, entry] of summary.files.entries()) {
-                const k = unused.findIndex(p => p.raw.length === entry.bytes && sha256(p.raw) === entry.sha256)
-                if (k === -1) { fail('trace-hash', `${arm} files[${index}] ${entry.phase} not matched by any JSONL`); continue }
+                const k = unused.findIndex(candidate => candidate.raw.length === entry.bytes && sha256(candidate.raw) === entry.sha256)
+                if (k === -1) { fail('trace-hash', `${arm} files[${index}] not matched`); continue }
                 const candidate = unused.splice(k, 1)[0]
                 try {
-                  assert.deepStrictEqual(candidate.events, entry.sequence, `${arm} ${entry.phase} sequence`)
-                  if (candidate.events.length !== entry.events) throw new Error('event count')
+                  assert.deepStrictEqual(candidate.events, entry.sequence)
+                  if (candidate.events.length !== entry.events) throw new Error('event-count')
                   console.log(`EVIDENCE_TRACE arm=${arm} phase=${entry.phase} state=${entry.state} bytes=${entry.bytes} sha256=${entry.sha256} events=${entry.events} firstSeq=${entry.firstSeq} lastSeq=${entry.lastSeq} monotonic=${entry.monotonic} truncated=${entry.truncated} order=ok`)
                   matched += 1
-                } catch (error) { fail('trace-sequence', `${arm} ${entry.phase} ${error.message}`) }
+                } catch {
+                  fail('trace-sequence', `${arm} sequence-mismatch`)
+                }
               }
               if (unused.length > 0) fail('trace-extra-jsonl', `${arm} unmatched=${unused.length}`)
               if (matched !== summary.files.length) fail('trace-incomplete', `${arm} matched=${matched}/${summary.files.length}`)
@@ -384,26 +544,54 @@ jobs:
             if (runDirs.length === 1 && diagnosticsCount === 1) console.log(`EVIDENCE_ARM arm=${arm} diagnostics=1 summaries=${summaryCount} jsonl=${parsed.length}`)
           }
 
-          console.log(`EVIDENCE_GATE root=${rel(root)} workspace=${workspace}`)
-          try {
-            const rootStat = fs.lstatSync(root)
-            if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) fail('unsafe-root', rel(root))
-            for (const arm of ARMS) checkArm(arm)
-          } catch (error) {
-            fail('internal', error.message)
+          function hasSymlinkAncestor(base, target) {
+            let current = target
+            while (current !== base) {
+              current = path.dirname(current)
+              if (current !== base && !inside(base, current)) return true
+              let st
+              try { st = fs.lstatSync(current) } catch { return true }
+              if (st.isSymbolicLink()) return true
+            }
+            return false
           }
 
-          const unique = [...new Set(safeFiles)].sort((a, b) => rel(a).localeCompare(rel(b)))
+          console.log(`EVIDENCE_GATE root=${rootLabel}`)
+          let rootOk = false
+          try {
+            if (!inside(workspace, root)) {
+              fail('unsafe-root', 'outside-workspace')
+            } else if (rel(root).length > MAX_REL_CHARS || !rel(root).split('/').every(safeLabel)) {
+              fail('unsafe-root', 'unsafe-name')
+            } else if (hasSymlinkAncestor(workspace, root)) {
+              fail('unsafe-root', 'ancestor-symlink')
+            } else {
+              const rootStat = fs.lstatSync(root)
+              if (rootStat.isSymbolicLink()) fail('unsafe-root', 'symlink')
+              else if (!rootStat.isDirectory()) fail('unsafe-root', 'not-directory')
+              else rootOk = true
+            }
+          } catch {
+            fail('unsafe-root', 'missing')
+          }
+          // An unsafe or missing root is never scanned: no child path may become evidence.
+          if (rootOk) {
+            for (const arm of ARMS) {
+              try { checkArm(arm) } catch { fail('internal', arm) }
+            }
+          }
+
+          const unique = [...new Map(safeFiles.map(entry => [entry.rel, entry])).values()].sort((a, b) => a.rel.localeCompare(b.rel))
           console.log(`EVIDENCE_GATE result=${failures.length === 0 ? 'PASS' : 'FAIL'} arms=${ARMS.length} safe_files=${unique.length} failures=${failures.length}`)
           for (const failure of failures) console.log(`EVIDENCE_GATE failure=${failure}`)
           if (process.env.GITHUB_OUTPUT) {
             try {
               if (unique.length > 0) {
-                fs.appendFileSync(process.env.GITHUB_OUTPUT, `files<<EVIDENCE_FILES\n${unique.map(rel).join('\n')}\nEVIDENCE_FILES\n`)
+                fs.appendFileSync(process.env.GITHUB_OUTPUT, `files<<EVIDENCE_FILES\n${unique.map(entry => entry.rel).join('\n')}\nEVIDENCE_FILES\n`)
               }
               fs.appendFileSync(process.env.GITHUB_OUTPUT, `gate=${failures.length === 0 ? 'pass' : 'fail'}\n`)
-            } catch (error) {
-              console.log(`EVIDENCE_FAIL output ${error.message}`)
+            } catch {
+              console.log('EVIDENCE_FAIL output')
               process.exit(1)
             }
           }
