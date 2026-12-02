@@ -2,6 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { deflateRawSync, crc32 } from 'node:zlib'
 import { generateKeyPairSync } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { writeDiagnosticBundle } from '../scripts/probe-diagnostics.mjs'
 import {
   DEFAULT_RELAY_LIMITS,
   RelayRejected,
@@ -11,7 +15,7 @@ import {
   readZipEntries,
   stripSingleRoot,
 } from '../lib/diagnostics/ci-relay.js'
-import { verifyEncryptedBundle } from '../lib/diagnostics/bundle.js'
+import { buildVersions, verifyEncryptedBundle } from '../lib/diagnostics/bundle.js'
 import { canonicalJson } from '../lib/diagnostics/crypto.js'
 
 const SOURCE_SHA = '0369d690a1232a8a3d5dcd74a979261654ee581b'
@@ -141,6 +145,74 @@ function normalize(zip, limits = DEFAULT_RELAY_LIMITS) {
   return normalizeProbeArtifact(readZipEntries(zip, limits), ARTIFACT, limits)
 }
 
+/** Run the real producer, then package its exact four files as an artifact zip. */
+function producerArtifact(label, runtime) {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-producer-'))
+  try {
+    const { dir, files } = writeDiagnosticBundle({
+      dir: root,
+      phase: 'probe',
+      problems: ['assertion failed'],
+      output: 'synthetic transcript only\n',
+      screen: 'synthetic screen only\n',
+      elapsedMs: 12,
+      runtime,
+      now: new Date('2026-12-02T04:00:00.000Z'),
+    })
+    return {
+      identity: { ...ARTIFACT, artifactName: `probe-diagnostics-${label}-dsh-0.2.2-rc.1` },
+      zip: makeZip(files.map((name) =>
+        zipEntry(`probe-diagnostics-run/${name}`, readFileSync(join(dir, name))))),
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+/** Synthetic producer-shaped zip; used for hostile-source cases the producer itself would not emit. */
+function runtimeZip(runtime) {
+  const doc = JSON.stringify(diagnostics({ runtime }))
+  const versions = [
+    `node: ${runtime.node}`,
+    `npm: ${runtime.npm}`,
+    `pnpm: ${runtime.pnpm}`,
+    `os: ${runtime.os}`,
+    'created: 2026-12-02T04:00:00.000Z',
+    '',
+  ].join('\n')
+  return makeZip([
+    zipEntry('probe-diagnostics-run/diagnostics.json', Buffer.from(doc)),
+    zipEntry('probe-diagnostics-run/versions.txt', Buffer.from(versions)),
+  ])
+}
+
+function rebuildAndVerify(record) {
+  const signing = generateKeyPairSync('ed25519')
+  const recipient = generateKeyPairSync('x25519')
+  const prepared = buildRelayBundle({
+    record,
+    signingKey: signing.privateKey,
+    recipientPublicKey: recipient.publicKey,
+    toolVersion: '0.9.1',
+    sourceSha: SOURCE_SHA,
+    maxBundleBytes: 32 * 1024 * 1024,
+    maxFileBytes: 256 * 1024,
+    maxTotalBytes: 1024 * 1024,
+  })
+  return {
+    prepared,
+    ...verifyEncryptedBundle({
+      manifest: prepared.manifest,
+      envelope: prepared.envelope,
+      signerPublicKey: signing.publicKey,
+      recipientPrivateKey: recipient.privateKey,
+      maxFileBytes: 256 * 1024,
+      maxTotalBytes: 1024 * 1024,
+      expectedEnvelopeSha256: prepared.envelopeSha256,
+    }),
+  }
+}
+
 test('a valid artifact is rebuilt into a metadata-only relay record', () => {
   const { zip } = artifactZip()
   const record = normalize(zip)
@@ -187,6 +259,81 @@ test('the rebuilt bundle carries the observed runtime, not the relay runtime', (
   assert.match(text, /os=Linux 6\.12\.0-test/)
   assert.equal(text.includes(process.version), false)
 })
+
+test('actual producer Linux zip survives intake, metadata-only rebuild and verification', () => {
+  const { zip, identity } = producerArtifact('Linux', {
+    node: 'v24.99.0',
+    npm: '11.19.0',
+    pnpm: 'unavailable',
+    os: 'linux 6.12.0-test x64',
+  })
+  const record = normalizeProbeArtifact(readZipEntries(zip), identity)
+  assert.deepEqual(record.runtime, {
+    node: 'v24.99.0',
+    npm: '11.19.0',
+    pnpm: 'unknown',
+    os: 'linux 6.12.0-test x64',
+  })
+  const { prepared, metadata, versions } = rebuildAndVerify(record)
+  const versionsText = versions.toString('utf8')
+  assert.match(versionsText, /^node=v24\.99\.0$/m)
+  assert.match(versionsText, /^npm=11\.19\.0$/m)
+  assert.match(versionsText, /^pnpm=unknown$/m)
+  assert.match(versionsText, /^os=linux 6\.12\.0-test x64$/m)
+  assert.equal(versionsText.includes('unavailable'), false)
+  const rebuilt = metadata.toString('utf8') + versionsText
+  assert.equal(rebuilt.includes('synthetic screen'), false)
+  assert.equal(rebuilt.includes('synthetic transcript'), false)
+  assert.equal(prepared.manifest.sourceSha, SOURCE_SHA)
+  assert.equal(record.runtime.os.endsWith(' x64'), true)
+})
+
+test('the local bundle default OS shape (os.type) remains canonical', () => {
+  const versions = buildVersions({
+    toolVersion: '0.9.1',
+    createdAt: '2026-12-02T04:00:00.000Z',
+    runtime: { node: 'v24.99.0', npm: 'unknown', pnpm: 'unknown', os: 'Windows_NT 10.0.22631' },
+  })
+  assert.match(versions.toString('utf8'), /^os=Windows_NT 10\.0\.22631$/m)
+})
+
+test('actual producer Windows zip preserves platform, release and architecture', () => {
+  const { zip, identity } = producerArtifact('Windows', {
+    node: 'v24.99.0',
+    npm: 'unavailable',
+    pnpm: 'unavailable',
+    os: 'win32 10.0.20348 x64',
+  })
+  const record = normalizeProbeArtifact(readZipEntries(zip), identity)
+  assert.deepEqual(record.runtime, {
+    node: 'v24.99.0',
+    npm: 'unknown',
+    pnpm: 'unknown',
+    os: 'win32 10.0.20348 x64',
+  })
+  const { versions } = rebuildAndVerify(record)
+  assert.match(versions.toString('utf8'), /^os=win32 10\.0\.20348 x64$/m)
+})
+
+test('unknown platform/arch, extra tokens and non-sentinel version text fail closed', () => {
+  const cases = [
+    { node: 'v24.99.0', npm: '11.19.0', pnpm: 'unknown', os: 'plan9 1.0 x64' },
+    { node: 'v24.99.0', npm: '11.19.0', pnpm: 'unknown', os: 'linux 6.12.0-test totallynotanarch' },
+    { node: 'v24.99.0', npm: '11.19.0', pnpm: 'unknown', os: 'linux 6.12.0-test x64 extra' },
+    { node: 'v24.99.0', npm: '11.19.0', pnpm: 'unknown', os: 'linux 6.12.0-test x64;rm -rf /' },
+    { node: 'v24.99.0', npm: 'not-a-version', pnpm: 'unknown', os: 'linux 6.12.0-test x64' },
+    { node: 'v24.99.0', npm: 'unavailable ', pnpm: 'unknown', os: 'linux 6.12.0-test x64' },
+    { node: 'v24.99.0', npm: '11.19.0', pnpm: 'unknown', os: 'linux 6.12.0-test x64\nhostname' },
+  ]
+  for (const runtime of cases) {
+    assert.throws(
+      () => normalizeProbeArtifact(readZipEntries(runtimeZip(runtime)), ARTIFACT),
+      (error) => error instanceof RelayRejected && error.code === 'REJECTED_SCHEMA',
+      JSON.stringify(runtime),
+    )
+  }
+})
+
 
 test('path traversal, absolute paths, backslashes and duplicate names are rejected', () => {
   const base = artifactZip().zip

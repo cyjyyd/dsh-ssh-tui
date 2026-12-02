@@ -111,6 +111,54 @@ export function buildMetadata(context: FailureContext): Buffer {
   return Buffer.from(text, 'utf8')
 }
 
+/**
+ * Closed sets for the OS fact a probe may report.
+ *
+ * `process.platform`/`process.arch` are finite, so accepting only those tokens
+ * keeps the relay typed without narrowing a legitimate producer to two tokens.
+ */
+const RUNTIME_PLATFORMS = new Set([
+  'aix', 'android', 'cygwin', 'darwin', 'freebsd', 'haiku', 'linux', 'netbsd',
+  'openbsd', 'os400', 'sunos', 'win32', 'windows_nt',
+])
+const RUNTIME_ARCHES = new Set([
+  'arm', 'arm64', 'ia32', 'loong64', 'mips', 'mips64', 'mips64el', 'mipsel',
+  'ppc', 'ppc64', 'riscv64', 's390', 's390x', 'x64',
+])
+const RUNTIME_RELEASE_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._+~:-]{0,119}$/
+const RUNTIME_TOOL_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/
+
+/**
+ * Canonical typed projection of the producer's `os` fact.
+ *
+ * The producer reports `platform release architecture`; the pre-existing relay
+ * fixture and the local bundle default report `platform release`. Both shapes
+ * are accepted, every token is checked against a closed typed set, and the
+ * result is re-emitted with exactly one space. Returns null (fail closed) for
+ * free text, extra tokens or unknown platform/arch values.
+ */
+export function canonicalRuntimeOs(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length > 200) return null
+  const parts = value.split(' ')
+  if (parts.length !== 2 && parts.length !== 3) return null
+  const platformValue = parts[0]
+  const releaseValue = parts[1]
+  const archValue = parts[2]
+  if (!RUNTIME_PLATFORMS.has(platformValue.toLowerCase())) return null
+  if (!RUNTIME_RELEASE_PATTERN.test(releaseValue)) return null
+  if (archValue !== undefined && !RUNTIME_ARCHES.has(archValue.toLowerCase())) return null
+  return archValue === undefined
+    ? `${platformValue} ${releaseValue}`
+    : `${platformValue} ${releaseValue} ${archValue}`
+}
+
+/** Canonical bundle-side tool version: semver, or the `unknown` sentinel. */
+export function canonicalToolVersion(value: unknown): string | null {
+  if (value === 'unknown') return value
+  if (typeof value !== 'string' || value.length > 64 || !RUNTIME_TOOL_VERSION_PATTERN.test(value)) return null
+  return value
+}
+
 export function buildVersions(input: {
   toolVersion: string
   sourceSha?: string | null
@@ -121,18 +169,11 @@ export function buildVersions(input: {
   void input.sourceSha
   const runtime = input.runtime
   const node = runtime?.node ?? process.version
-  const npm = runtime?.npm ?? agentVersion('npm')
-  const pnpm = runtime?.pnpm ?? agentVersion('pnpm')
-  const os = runtime?.os ?? `${type()} ${release()}`
+  const npm = canonicalToolVersion(runtime?.npm ?? agentVersion('npm'))
+  const pnpm = canonicalToolVersion(runtime?.pnpm ?? agentVersion('pnpm'))
+  const os = canonicalRuntimeOs(runtime?.os ?? `${type()} ${release()}`)
   if (!/^v\d+\.\d+\.\d+$/.test(node)) throw new DiagnosticsError('CONFIG_INVALID')
-  for (const value of [npm, pnpm]) {
-    if (value !== 'unknown' && !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(value)) {
-      throw new DiagnosticsError('CONFIG_INVALID')
-    }
-  }
-  if (!/^[A-Za-z_][A-Za-z0-9_.+-]* [0-9A-Za-z._+~:-]{1,120}$/.test(os)) {
-    throw new DiagnosticsError('CONFIG_INVALID')
-  }
+  if (npm === null || pnpm === null || os === null) throw new DiagnosticsError('CONFIG_INVALID')
   const lines = [
     `node=${node}`,
     `npm=${npm}`,
@@ -535,9 +576,10 @@ export function validateVersions(text: string): void {
     seen.add(key)
     if (key === 'node') boundedString(value, /^v\d+\.\d+\.\d+$/, 6, 32)
     else if (key === 'npm' || key === 'pnpm') {
-      if (value !== 'unknown') boundedString(value, /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/, 1, 64)
-    } else if (key === 'os') boundedString(value, /^[A-Za-z_]+ [0-9A-Za-z._+~:-]+$/, 3, 128)
-    else if (key === 'created') {
+      if (canonicalToolVersion(value) === null) throw new DiagnosticsError('INTEGRITY_FAILED')
+    } else if (key === 'os') {
+      if (canonicalRuntimeOs(value) === null) throw new DiagnosticsError('INTEGRITY_FAILED')
+    } else if (key === 'created') {
       boundedString(value, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/, 24, 24)
     }
   }
