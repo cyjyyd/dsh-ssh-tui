@@ -53,6 +53,10 @@
   },
   "files": [
     "lib",
+    "!lib/receiver",
+    "!lib/receiver/**",
+    "!lib/types/receiver",
+    "!lib/types/receiver/**",
     "cordis.patch.yml",
     "README.md",
     "README.en.md",

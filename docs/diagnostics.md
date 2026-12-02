@@ -228,15 +228,20 @@ DSH_DIAGNOSTICS_UPLOAD=1 node scripts/diagnostics-cli.mjs drain
 
 - CI 与本地共用 `lib/diagnostics` 核心与同一 schema；CI 只是另一个调用点。
 - **不要**在 `pull_request_target` 中 checkout/执行 PR 代码并注入 evidence 写凭据；fork/不受信任 PR 不注入任何凭据。
-- 需要真实失败产物时，使用可信 relay：由受控 workflow 运行 pinned 代码，验证/转交 metadata-only 包；relay 不冒充产品上传。
-- 本 PR 未修改 `.github/workflows/ci.yml`，也未配置任何仓库 secret；真实 CI 远端路径仍为 `FEATURE_REQUIRED` / `NOT_MEASURED`。
+- 可信 relay 位于 `.github/workflows/diagnostics-relay.yml`，只在 `ci` 失败后由 `workflow_run` 触发；默认关闭（`vars.DSH_RELAY_ENABLED`），fork 默认不转发（`vars.DSH_RELAY_FORKS` 显式 opt-in），代码固定到 `origin/main` 祖先的 `vars.DSH_RELAY_CODE_SHA`，receiver 凭据只放在 `environment: diagnostics-relay` 的 publish step。
+- `ci.yml` 顶层只有 `permissions: contents: read`，PR job 不引用任何 `secrets.`；relay 不 checkout/执行 PR 代码，也不把 PR artifact 原样上传。
+- intake 先把 artifact 下载为有界原始 zip，再在内存中校验 central directory 与逐条目上限（条目数、深度、解压总量、压缩比、重复路径、`..`/绝对路径/反斜杠、symlink/hardlink、加密/不支持算法）；`screen.txt`/`transcript.txt` 只做存在性与大小检查，不 inflate、不哈希、不转发。relay 只用 allowlist 字段重建 `metadata.json` + `versions.txt`。
 
 ## 12. 已知限制
 
-- 仓库只提供客户端与测试/参考用 in-memory mTLS receiver；生产接收端部署不在本单范围。参考接收端已实现幂等键的 bundle/digest/operation/身份绑定与冲突 409，但跨重启持久幂等语义 **HOLD**（内存 map，不冒充真实持久化）。
-- 未连接真实公网/私有 endpoint；所有传输证据来自本地 TLS 1.3 mock。真实 endpoint 的证书链、保留策略、并发/配额仍需部署方验收。
+- 仓库提供可部署的参考 mTLS receiver（`src/receiver/receiver.ts`，`scripts/diagnostics-receiver.mjs`），但生产部署、监控、备份、证书轮换仍需部署方验收；它不是本 npm 包的运行入口。
+- receiver 只接受 upload/download 两种客户端角色：upload 角色只能回读自己刚 finalize 的同一个 bundle（10 分钟窗口），不能 list 或读取他人 bundle；download 角色不能 upload。`finalize` 的回执是 `STORED` / `SERVER_INTEGRITY_ONLY`，不是 reviewer 的 `VERIFIED`。
+- receiver 使用同一套 `verifyEncryptedBundle`：整包 SHA-256 对照签名 finalize 的 `expectedEnvelopeSha256`，header `ciphertextSha256` 对照实际密文，manifest/archive/files 绑定逐项校验；不允许把两个摘要域混用。
+- nonce 重放缓存持久化到 `nonces.json`，receiver 重启后仍拒绝已用 nonce；session token 只在内存中，重启后失效并要求重新握手。幂等键与已完成对象持久化到磁盘，重启后重复 finalize 返回同一 receipt。
+- `metadata.json` 不含 screen/transcript/路径/用户名/自由文本；`versions.txt` 记录失败 job 的 runtime，`manifest.runtime` 仍描述 relay runner（schema 未改）。
+- 真实跨机测量（2026-12-02，既有受管 US 主机（`us-node`），临时端口 19443，TLS 1.3 + mTLS）已完成 upload → 独立 reviewer 证书 download → manifest/envelope/archive/文件哈希校验、重启后重复 finalize、重启后 nonce 重放拒绝、错误期望摘要拒绝、无客户端证书拒绝、无 list；未在 GitHub 默认分支上实际触发 `workflow_run` relay（该触发要求 workflow 位于默认分支，本次未合并）。
 - TLS 1.3 的客户端证书拒绝在部分 Node/OpenSSL 组合下表现为握手后的 reset；客户端会把它归为 `TLS_FAILED` 或有限次 `NETWORK`，**不会**上传；接收端必须确保未通过 mTLS 的请求不落盘。
 - Windows 的 `0600` 是 advisory；生产 Windows 应使用用户 ACL 或环境变量提供 PEM。
-- 不实现远端删除、服务端 retention、CRL/OCSP 主动检查；这些属于接收端运维。
+- 不实现远端删除、服务端 retention GC、并发配额、CRL/OCSP 主动检查；这些属于接收端运维。
 - 成功原件的自动退休有界：默认 7 天 grace、verified copy 30 天窗口、自退休起 30 天 tombstone 窗口、最多 512 条 / 2 MiB tombstone。超出窗口后同一 failureId 可能生成新 bundle（远端幂等由接收端负责），不宣称 perpetual exactly-once；若进程长期没有新 capture/drain，退休会推迟到下一次 admission/drain。
 - 远端包只能定位到失败类/阶段/退出码/版本，不能复现 screen/transcript；这是隐私最小化的有意取舍。

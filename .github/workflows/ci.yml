@@ -3,6 +3,10 @@ on:
   push:
     branches: [main, release/0.8.4]
   pull_request:
+# Every PR job is read-only. Receiver credentials are never referenced here;
+# the default-branch diagnostics-relay workflow owns the only publisher.
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: ubuntu-latest

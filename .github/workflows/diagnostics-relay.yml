@@ -1,0 +1,95 @@
+name: diagnostics-relay
+
+# Trusted relay for failed PR diagnostics.
+#
+# The workflow file and the code it runs come from the default branch. The
+# untrusted PR job never receives receiver credentials. This job only consumes
+# the artifact bytes produced by the failed run, rebuilds a metadata-only
+# bundle from an allowlisted record, and performs one mTLS upload/readback.
+on:
+  workflow_run:
+    workflows: ["ci"]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: diagnostics-relay-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+  cancel-in-progress: false
+
+jobs:
+  relay:
+    # Default-off and explicit opt-in. Same-repo failures relay by default;
+    # fork artifacts require the separate DSH_RELAY_FORKS opt-in.
+    if: >-
+      vars.DSH_RELAY_ENABLED == 'true' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.workflow_id == vars.DSH_CI_WORKFLOW_ID &&
+      (github.event.workflow_run.head_repository.fork == false || vars.DSH_RELAY_FORKS == 'true')
+    runs-on: ubuntu-24.04
+    environment: diagnostics-relay
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ vars.DSH_RELAY_CODE_SHA }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch the default branch for pinned-SHA ancestry
+        run: git fetch --no-tags origin main
+
+      - name: Verify pinned code SHA
+        env:
+          DSH_RELAY_CODE_SHA: ${{ vars.DSH_RELAY_CODE_SHA }}
+        run: |
+          set -euo pipefail
+          test "${#DSH_RELAY_CODE_SHA}" -eq 40
+          test "$(git rev-parse HEAD)" = "$DSH_RELAY_CODE_SHA"
+          git merge-base --is-ancestor "$DSH_RELAY_CODE_SHA" origin/main
+
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: 24
+
+      - name: Install relay build dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Build trusted relay code
+        run: npm run build
+
+      - name: List and download artifacts (bounded, no extraction)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DSH_RELAY_RUN_ID: ${{ github.event.workflow_run.id }}
+          DSH_RELAY_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          DSH_RELAY_SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+          DSH_RELAY_CODE_SHA: ${{ vars.DSH_RELAY_CODE_SHA }}
+        run: node scripts/relay-diagnostics.mjs list-download
+
+      - name: Intake and normalize (no secrets)
+        run: node scripts/relay-diagnostics.mjs intake
+
+      - name: Publish metadata-only bundles (secrets scoped to this step)
+        env:
+          DSH_RELAY_CODE_SHA: ${{ vars.DSH_RELAY_CODE_SHA }}
+          DSH_DIAGNOSTICS_UPLOAD: '1'
+          DSH_DIAGNOSTICS_ALLOW_PUBLIC_ENDPOINT: ${{ vars.DSH_DIAGNOSTICS_ALLOW_PUBLIC_ENDPOINT }}
+          DSH_DIAGNOSTICS_HOST: ${{ secrets.DSH_DIAGNOSTICS_HOST }}
+          DSH_DIAGNOSTICS_PORT: ${{ secrets.DSH_DIAGNOSTICS_PORT }}
+          DSH_DIAGNOSTICS_CA_PEM: ${{ secrets.DSH_DIAGNOSTICS_CA_PEM }}
+          DSH_DIAGNOSTICS_CERT_PEM: ${{ secrets.DSH_DIAGNOSTICS_CERT_PEM }}
+          DSH_DIAGNOSTICS_KEY_PEM: ${{ secrets.DSH_DIAGNOSTICS_KEY_PEM }}
+          DSH_DIAGNOSTICS_CLIENT_ED25519_KEY_PEM: ${{ secrets.DSH_DIAGNOSTICS_CLIENT_ED25519_KEY_PEM }}
+          DSH_DIAGNOSTICS_SERVER_SPKI: ${{ secrets.DSH_DIAGNOSTICS_SERVER_SPKI }}
+          DSH_DIAGNOSTICS_SERVER_ED25519_PUBLIC_KEY: ${{ secrets.DSH_DIAGNOSTICS_SERVER_ED25519_PUBLIC_KEY }}
+          DSH_DIAGNOSTICS_RECIPIENT_X25519_PUBLIC_KEY: ${{ secrets.DSH_DIAGNOSTICS_RECIPIENT_X25519_PUBLIC_KEY }}
+        run: node scripts/relay-diagnostics.mjs publish
+
+      - name: Summary (fixed classes, no payload)
+        if: always()
+        run: node scripts/relay-diagnostics.mjs summary
