@@ -37,9 +37,54 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import process from 'node:process'
 
+import {
+  classifySpawnResult,
+  createExitObservation,
+  measureLoadedNodePtyIdentity,
+  writeExitObservation,
+} from './winpack-exit-observation.mjs'
+
 const require = createRequire(import.meta.url)
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)))
 const CLI = require.resolve('@deepseek-ai/dsh/lib/bin.js')
+
+// ── OUTER-EXIT observation sideband (DEV091WPEXITOBS1) ─────────────────────
+//
+// Default off. The wrapper records only its own spawnSync boundary and its own
+// exit; the child probe writes its separate document when the env is inherited.
+// No child timeout, kill, wait or retry is added or changed here.
+const EXIT_OBSERVATION_ENABLED = process.env.PROBE_WINPACK_EXIT_OBS === '1'
+const exitObservation = EXIT_OBSERVATION_ENABLED
+  ? createExitObservation({ producer: 'artifact-smoke' })
+  : undefined
+const SUBJECT_BY_SCRIPT = Object.freeze({
+  'tui-setup-probe.mjs': 'tui-setup-probe',
+  'tui-probe.mjs': 'tui-probe',
+  'tui-paste-probe.mjs': 'tui-paste-probe',
+})
+function noteExitObservation(event, fields) {
+  if (exitObservation === undefined) return
+  try { exitObservation.record(event, fields) } catch { /* observation only */ }
+}
+if (exitObservation !== undefined) {
+  process.once('exit', code => {
+    try {
+      exitObservation.observeExit({
+        code: Number.isInteger(code) ? code : null,
+        signal: null,
+        errorCategory: 'NONE',
+      })
+      exitObservation.setIdentity(measureLoadedNodePtyIdentity())
+      writeExitObservation({
+        baseDir: process.env.PROBE_DIAG_DIR ?? join(process.cwd(), '.ci-diagnostics'),
+        document: exitObservation.document(),
+        producer: 'artifact-smoke',
+      })
+    } catch {
+      // Optional evidence must never mask the real exit or change its code.
+    }
+  })
+}
 
 /** Files the published package must carry: the entry points and what they need. */
 const REQUIRED = [
@@ -337,13 +382,29 @@ async function main(argv) {
   // terminal never drains can block the child in a syscall, where its own timers
   // cannot fire. `timeout` is enforced from here, and SIGKILL is the only signal
   // Windows honours. Ten minutes is well past the slowest probe on either platform.
-  const probe = (script, extra = {}) => spawnSync(process.execPath, [join(REPO, 'scripts', script)], {
-    stdio: json ? 'pipe' : 'inherit',
-    windowsHide: true,
-    timeout: 10 * 60_000,
-    killSignal: 'SIGKILL',
-    env: { ...process.env, PROBE_HOME: home, PROBE_REQUIRE_PTY: '1', ...extra },
-  })
+  const probe = (script, extra = {}) => {
+    const subject = SUBJECT_BY_SCRIPT[script] ?? 'unknown'
+    noteExitObservation('wrapper.spawn', { pair: 'wrapper.exit', subject })
+    let result
+    try {
+      result = spawnSync(process.execPath, [join(REPO, 'scripts', script)], {
+        stdio: json ? 'pipe' : 'inherit',
+        windowsHide: true,
+        timeout: 10 * 60_000,
+        killSignal: 'SIGKILL',
+        env: { ...process.env, PROBE_HOME: home, PROBE_REQUIRE_PTY: '1', ...extra },
+      })
+    } catch (error) {
+      noteExitObservation('wrapper.error', { pair: 'wrapper.spawn', subject, errorCategory: 'OTHER' })
+      throw error
+    }
+    const classified = classifySpawnResult(result)
+    noteExitObservation('wrapper.exit', { pair: 'wrapper.spawn', subject, ...classified })
+    if (result.error !== undefined) {
+      noteExitObservation('wrapper.error', { pair: 'wrapper.spawn', subject, errorCategory: classified.errorCategory })
+    }
+    return result
+  }
   const wizard = probe('tui-setup-probe.mjs', { PROBE_REQUIRE_WIZARD: '1', PROBE_FI1_FIRST_SAVE: '1' })
   check(wizard.status === 0, `the first-run wizard probe exited ${wizard.status}`)
   if (json && wizard.status !== 0) say(String(wizard.stdout ?? '') + String(wizard.stderr ?? ''))
@@ -432,6 +493,7 @@ async function main(argv) {
   }
 
   if (!keep) {
+    noteExitObservation('wrapper.cleanup')
     rmSync(home, { recursive: true, force: true, maxRetries: 3 })
     rmSync(packDir, { recursive: true, force: true, maxRetries: 3 })
     // A Host the probes left behind can hold the home on Windows; a dirty temp dir is
@@ -458,9 +520,14 @@ async function main(argv) {
   console.log('OK: the packed artifact installs, resolves to the profile rather than the checkout,'
     + ' composes, repairs the first-install agent plane for the next boot, survives a partial-profile'
     + ' restart idempotently, runs the workspace probes and keeps a paste out of the layers and in the composer')
+  noteExitObservation('probe.success.marker')
   return 0
 }
 
 if (process.argv[1] !== undefined && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  process.exit(await main(process.argv.slice(2)))
+  const code = await main(process.argv.slice(2))
+  if (exitObservation !== undefined) {
+    try { exitObservation.requestExit(code) } catch { /* observation only */ }
+  }
+  process.exit(code)
 }

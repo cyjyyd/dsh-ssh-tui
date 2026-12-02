@@ -49,6 +49,11 @@ import {
   workspaceFrameReady,
   writeDiagnosticBundle,
 } from './probe-diagnostics.mjs'
+import {
+  createExitObservation,
+  measureLoadedNodePtyIdentity,
+  writeExitObservation,
+} from './winpack-exit-observation.mjs'
 
 const require = createRequire(import.meta.url)
 const ROOT = dirname(fileURLToPath(import.meta.url))
@@ -180,6 +185,68 @@ function writeWinpackTrace(dir) {
   } catch {
     // A trace summary must never change the probe's own verdict.
   }
+}
+
+// ── OUTER-EXIT observation sideband (DEV091WPEXITOBS1) ─────────────────────
+//
+// Default off. When `PROBE_WINPACK_EXIT_OBS=1`, this process records its own
+// explicit exit request and the `exit` listener's later observation as two
+// separate events. The sideband is written only by that listener, never changes
+// the exit code and never adds a wait, kill or retry. Missing observation stays
+// UNKNOWN; a success marker is not evidence that `process.exit` was entered.
+const EXIT_OBSERVATION_ENABLED = process.env.PROBE_WINPACK_EXIT_OBS === '1'
+const exitObservation = EXIT_OBSERVATION_ENABLED
+  ? createExitObservation({ producer: 'tui-setup-probe' })
+  : undefined
+function noteExitObservation(event, fields) {
+  if (exitObservation === undefined) return
+  try { exitObservation.record(event, fields) } catch { /* observation only */ }
+}
+function flushExitObservation() {
+  if (exitObservation === undefined) return
+  try {
+    writeExitObservation({
+      baseDir: process.env.PROBE_DIAG_DIR ?? join(process.cwd(), '.ci-diagnostics'),
+      document: exitObservation.document(),
+      producer: 'tui-setup-probe',
+    })
+  } catch {
+    // Optional evidence must never mask a probe result or an exit.
+  }
+}
+if (exitObservation !== undefined) {
+  process.once('exit', code => {
+    try {
+      exitObservation.observeExit({
+        code: Number.isInteger(code) ? code : null,
+        signal: null,
+        errorCategory: 'NONE',
+      })
+      exitObservation.setIdentity(measureLoadedNodePtyIdentity())
+      writeExitObservation({
+        baseDir: process.env.PROBE_DIAG_DIR ?? join(process.cwd(), '.ci-diagnostics'),
+        document: exitObservation.document(),
+        producer: 'tui-setup-probe',
+      })
+    } catch {
+      // Optional evidence must never mask the real exit or change its code.
+    }
+  })
+}
+function markProbeSuccess() {
+  noteExitObservation('probe.success.marker')
+  // Persist the marker before a possible hang. If the process is killed before
+  // its exit listener runs, the file still says marker-without-exit (UNKNOWN).
+  flushExitObservation()
+}
+function exitWithObservation(code) {
+  if (exitObservation !== undefined) {
+    try { exitObservation.requestExit(code) } catch { /* observation only */ }
+    // Request-before-exit is persisted so a blocked exit listener cannot erase
+    // the distinction between "entered process.exit" and "observed exit".
+    flushExitObservation()
+  }
+  process.exit(code)
 }
 
 /**
@@ -1025,11 +1092,13 @@ async function runProbe(argv) {
     // headlessly by `tests/setup-screen.test.mjs` and `npm run bench`.
     successLines.push('SKIP: ConPTY re-emits frames as newline batches and adds clears of its own, so the')
     successLines.push('      row-addressed repaint checks cannot be read here; the wizard itself was walked')
+    markProbeSuccess()
     return reportOutcome({ problems, successLines })
   }
   successLines.push('OK: the setup wizard is a Screen — it paints its own frame, owns its field,')
   successLines.push('    survives a resize, hands the workspace back on Esc, and hands it back again')
   successLines.push('    when it is saved (on a resumed session, with no extra keypress)')
+  markProbeSuccess()
   return reportOutcome({ problems, successLines })
 }
 
@@ -1143,9 +1212,9 @@ async function runDiagnosticSelfTest() {
 const argv = process.argv.slice(2)
 if (argv.includes('--help') || argv.includes('-h')) {
   console.log(USAGE)
-  process.exit(0)
+  exitWithObservation(0)
 }
 if (process.env.PROBE_DIAG_SELFTEST === '1') {
-  process.exit(await runDiagnosticSelfTest())
+  exitWithObservation(await runDiagnosticSelfTest())
 }
-process.exit(await runProbe(argv))
+exitWithObservation(await runProbe(argv))
