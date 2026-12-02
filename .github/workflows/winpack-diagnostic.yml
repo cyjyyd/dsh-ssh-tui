@@ -1,25 +1,36 @@
 name: winpack-diagnostic
 
-# #94 DEV091-MAIN.WINPACK.D2.F1 carrier, repaired offline by
-# DEV091-MAIN.WINPACK.MANIFEST.F1; NOT the 16-leg release matrix and NOT release
-# evidence. The push trigger stays scoped to `agent/dev091-winpack-d2f1` and is
-# deliberately not widened to the offline repair branch; it is read-only and
-# uses no secrets. It runs
-# the ordinary linked/home wizard probe and the packed-artifact ConPTY smoke
-# with the env-gated fixed-schema lifecycle trace armed, keeps both green and red
-# packets via PROBE_DIAG_ALWAYS=1, and gives each arm its own evidence root so
-# linked and packed packets can never be confused. Only the probe's
-# diagnostics.json and the bounded trace summary/JSONL are uploaded; screen,
-# transcript and versions remain on the runner.
+# #94 DEV091-MAIN.WINPACK.D3 carrier. NOT the 16-leg release matrix and NOT
+# release evidence. The push trigger is scoped to `agent/dev091-winpack-d3`
+# only; no other workflow is triggered by this branch. It is read-only and uses
+# no secrets. The ordinary linked/home wizard probe and the packed-artifact
+# ConPTY smoke run as two independent matrix jobs (fail-fast: false), each on
+# its own runner with its own throwaway home and evidence root, so a hung or
+# cancelled linked process cannot prevent the packed arm from executing or
+# uploading. Each job validates only its own fixed arm through the embedded
+# gate; the default no-mode invocation still validates both arms for offline
+# fixtures. A per-arm green verdict is not a complete diagnostic: both arm
+# artifacts (distinct arm/run/attempt names) are required, and a missing
+# artifact is INCOMPLETE. Only diagnostics.json and the bounded trace
+# summary/JSONL are uploaded; screen, transcript, versions, raw args and env
+# remain on the runner.
 on:
   push:
-    branches: [agent/dev091-winpack-d2f1]
+    branches: [agent/dev091-winpack-d3]
 
 permissions:
   contents: read
 
 jobs:
   winpack-diagnostic:
+    # A fixed two-arm matrix is two independent jobs (one runner each), not one
+    # sequential job: fail-fast is off and there is no `needs` between arms. A
+    # hung/cancelled arm therefore cannot stop the other arm's probe or upload.
+    name: winpack-diagnostic-${{ matrix.arm }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [linked, packed]
     runs-on: windows-latest
     timeout-minutes: 50
     steps:
@@ -41,62 +52,82 @@ jobs:
       - name: Install pnpm for the packed smoke
         run: npm install -g pnpm@10 --no-audit --no-fund
       # Linked/home control: the checkout installed with `link:`, same ConPTY,
-      # same probe, same throwaway home. This is the in-job comparison arm.
+      # same probe, same throwaway home. Its own matrix job gives it a separate
+      # runner and evidence root, so linked teardown observation is isolated.
       # PROBE_DIAG_DIR is absolute so the trace handoff stays inside this root
       # even when a child Host runs from a different working directory.
       - name: Linked/home ConPTY wizard (trace armed)
         id: linked
+        if: matrix.arm == 'linked'
         continue-on-error: true
         env:
           PROBE_DIAG_ALWAYS: '1'
           PROBE_WINPACK_TRACE: '1'
           PROBE_DIAG_DIR: ${{ github.workspace }}/.ci-diagnostics/linked
-        run: node scripts/probe-home.mjs --probe --unconfigured --script tui-setup-probe.mjs
+        run: |
+          node scripts/probe-home.mjs --probe --unconfigured --script tui-setup-probe.mjs
+          $rc = $LASTEXITCODE
+          "linked_probe_exit=$rc" | Out-File -FilePath "$env:RUNNER_TEMP/winpack-linked-exit.txt" -Encoding ascii
+          "linked_probe_exit=$rc" >> $env:GITHUB_STEP_SUMMARY
+          exit $rc
       # Packed arm: npm-pack tarball installed into a throwaway home, then the
       # same resumed-save wizard phase. Both green and red write a packet under
       # its own packed root; probe-home and artifact-smoke both forward env.
       - name: Packed-artifact ConPTY smoke (trace armed)
         id: packed
+        if: matrix.arm == 'packed'
         continue-on-error: true
         env:
           PROBE_DIAG_ALWAYS: '1'
           PROBE_WINPACK_TRACE: '1'
           PROBE_DIAG_DIR: ${{ github.workspace }}/.ci-diagnostics/packed
-        run: node scripts/artifact-smoke.mjs
+        run: |
+          node scripts/artifact-smoke.mjs
+          $rc = $LASTEXITCODE
+          "packed_probe_exit=$rc" | Out-File -FilePath "$env:RUNNER_TEMP/winpack-packed-exit.txt" -Encoding ascii
+          "packed_probe_exit=$rc" >> $env:GITHUB_STEP_SUMMARY
+          exit $rc
       - name: Diagnostic identity
         if: always()
         shell: pwsh
         run: |
           "sha=${{ github.sha }}"
-          "run=${{ github.run_id }} attempt=${{ github.run_attempt }}"
+          "run=${{ github.run_id }} attempt=${{ github.run_attempt }} arm=${{ matrix.arm }}"
           "linked=${{ steps.linked.outcome }} packed=${{ steps.packed.outcome }}"
           node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));console.log('package='+p.name+' version='+p.version)"
-      # Evidence collection: both arm roots, one diagnostics packet each, an
-      # exact captured trace summary and matching bounded JSONL per arm.
-      # Unsafe paths, symlinks, control bytes, oversized files and unknown
-      # schema/events are rejected. Only files that pass both the bounded read
-      # and their own full schema are admitted to GITHUB_OUTPUT, so the upload
-      # still preserves individually validated partial metadata when a probe,
-      # one arm, or the gate itself is red.
-      - name: Collect safe evidence manifest
+      # Evidence collection: this job's single fixed arm only, one diagnostics
+      # packet and its exact captured trace summary / matching bounded JSONL.
+      # EVIDENCE_ARM_MODE is a strict allowlist (linked|packed); absent keeps
+      # the both-arm offline default. Unsafe paths, symlinks, control bytes,
+      # oversized files and unknown schema/events are rejected. Only files that
+      # pass both the bounded read and their own full schema are admitted to
+      # GITHUB_OUTPUT, so the upload still preserves individually validated
+      # partial metadata when a probe or the gate itself is red. Missing
+      # evidence fails closed and never becomes a green arm.
+      - name: Collect safe evidence manifest for this arm
         id: evidence_collect
         if: always()
         continue-on-error: true
         shell: pwsh
+        env:
+          EVIDENCE_ARM_MODE: ${{ matrix.arm }}
         run: |
           $code = @'
           'use strict'
-          // #94 MANIFEST.F1 evidence gate. This exact body is embedded in the Windows
-          // diagnostic workflow; the local fixture runner extracts it from the YAML.
-          // It never reads screen/transcript/versions, never follows symlinks, and admits
-          // a file to the upload manifest only after its own bytes, size and full schema
-          // have been validated. An unsafe root is never scanned.
+          // #94 MANIFEST.F1 / D3 evidence gate. This exact body is embedded in the
+          // Windows diagnostic workflow; the local fixture runner extracts it from
+          // the YAML. It never reads screen/transcript/versions, never follows
+          // symlinks, and admits a file to the upload manifest only after its own
+          // bytes, size and full schema have been validated. An unsafe root is
+          // never scanned. EVIDENCE_ARM_MODE selects exactly one fixed arm; unset keeps
+          // the CLOSE1 both-arm default for offline fixtures.
           const fs = require('node:fs')
           const path = require('node:path')
           const crypto = require('node:crypto')
           const assert = require('node:assert')
 
-          const ARMS = ['linked', 'packed']
+          const ALL_ARMS = ['linked', 'packed']
+          let ARMS = ALL_ARMS
           const DIAG_SCHEMA = 'dsh-ssh-tui/probe-diagnostics/v1'
           const TRACE_SCHEMA = 'dsh-ssh-tui/winpack-trace/v1'
           const EVENT_SCHEMA = 'dsh-ssh-tui/winpack-trace-event/v1'
@@ -182,6 +213,21 @@ jobs:
           const category = error => {
             const message = error && typeof error.message === 'string' ? error.message : ''
             return /^[a-z][a-z0-9-]{0,40}$/u.test(message) ? message : 'invalid'
+          }
+          // Fixed-arm mode is a strict allowlist. Only linked/packed may narrow the
+          // scan; an explicit empty or unknown value fails closed without scanning
+          // either arm. Unset preserves the default both-arm offline contract.
+          let armModeOk = true
+          const requestedArm = process.env.EVIDENCE_ARM_MODE
+          if (requestedArm !== undefined) {
+            if (!ALL_ARMS.includes(requestedArm)) {
+              fail('unsafe-arm-mode', 'not-allowlisted')
+              armModeOk = false
+              ARMS = []
+            } else {
+              ARMS = [requestedArm]
+              console.log(`EVIDENCE_MODE arm=${requestedArm}`)
+            }
           }
           function safeRel(file) {
             const r = rel(file)
@@ -681,7 +727,7 @@ jobs:
             fail('unsafe-root', 'missing')
           }
           // An unsafe or missing root is never scanned: no child path may become evidence.
-          if (rootOk) {
+          if (rootOk && armModeOk) {
             for (const arm of ARMS) {
               try { checkArm(arm) } catch { fail('internal', arm) }
             }
@@ -704,37 +750,41 @@ jobs:
           process.exit(failures.length === 0 && unique.length > 0 ? 0 : 1)
           '@
           $code | node --input-type=commonjs -
-      - name: Enforce both-arm evidence gate
+      - name: Enforce this arm's evidence gate
         id: evidence
         if: always()
         shell: pwsh
         run: |
           $gate = '${{ steps.evidence_collect.outputs.gate }}'
-          "evidence_gate=$gate"
+          "arm=${{ matrix.arm }} evidence_gate=$gate"
           if ($gate -ne 'pass') { exit 1 }
       # Exact allowlisted metadata only, from the collection step's safe
       # manifest. The upload runs even after a red gate/probe; if-no-files-found:
       # error keeps an empty evidence contract red instead of warning it green.
       # Hidden-file opt-in is required because the evidence root starts with a dot.
-      - name: Upload bounded diagnostic metadata
+      - name: Upload bounded diagnostic metadata for this arm
         id: upload
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: winpack-diagnostic-${{ github.run_id }}
+          name: winpack-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arm }}
           path: ${{ steps.evidence_collect.outputs.files }}
           if-no-files-found: error
           include-hidden-files: true
           retention-days: 14
-      - name: Verdict
+      - name: Arm verdict
         if: always()
         shell: pwsh
         run: |
+          $arm = '${{ matrix.arm }}'
           $linked = '${{ steps.linked.outcome }}'
           $packed = '${{ steps.packed.outcome }}'
+          $probe = if ($arm -eq 'linked') { $linked } else { $packed }
           $collect = '${{ steps.evidence_collect.outcome }}'
           $evidence = '${{ steps.evidence.outcome }}'
           $upload = '${{ steps.upload.outcome }}'
-          "linked=$linked packed=$packed collect=$collect evidence=$evidence upload=$upload"
-          "NOTE: diagnostic-only evidence; not CI16 and not release evidence."
-          if ($linked -ne 'success' -or $packed -ne 'success' -or $collect -ne 'success' -or $evidence -ne 'success' -or $upload -ne 'success') { exit 1 }
+          $exitFile = Join-Path $env:RUNNER_TEMP "winpack-$arm-exit.txt"
+          if (Test-Path $exitFile) { Get-Content $exitFile }
+          "arm=$arm probe=$probe collect=$collect evidence=$evidence upload=$upload"
+          "NOTE: per-arm diagnostic only; a complete diagnostic requires both linked and packed artifacts. A hung/cancelled arm is INCOMPLETE, never green. Not CI16 and not release evidence."
+          if ($probe -ne 'success' -or $collect -ne 'success' -or $evidence -ne 'success' -or $upload -ne 'success') { exit 1 }
