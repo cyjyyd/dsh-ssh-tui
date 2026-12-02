@@ -17,7 +17,7 @@
  */
 
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { appendFileSync, existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -556,6 +556,165 @@ import {
   toolTitle,
   wrappedToolBodyLineCount,
 } from './tool-present.js'
+
+// ── winpack diagnostic trace (env-gated, default off) ──────────────────────
+//
+// #94 WINPACK.D2 only: a bounded, fixed-schema observation channel for the
+// Windows packed-artifact save handshake. It answers "which lifecycle hook ran
+// before the launcher exited" with allowlisted event IDs and process-relative
+// monotonic time; it is not telemetry and it never emits a raw value (error
+// text, credential, command, path, environment or transcript are impossible by
+// construction). Both the switch and the destination must be set, every failure
+// is best-effort, and the disabled path performs no I/O.
+const WINPACK_TRACE_MAX_EVENTS = 512
+const WINPACK_TRACE_MAX_BYTES = 64 * 1024
+const WINPACK_TRACE_EPOCH = process.hrtime.bigint()
+
+type WinpackTraceSpec = 'bool' | 'num' | readonly string[]
+
+/**
+ * The complete event dictionary. An unknown event, an unknown field, or a value
+ * outside a fixed enum is dropped instead of serialized, so the writer cannot
+ * grow into an ad-hoc logging API.
+ */
+const WINPACK_TRACE_SCHEMA: Readonly<Record<string, Readonly<Record<string, WinpackTraceSpec>>>> = {
+  'tui.mount.start': {},
+  'tui.mount.dispose': {},
+  'tui.dispose.enter': { lineMode: 'bool', detached: 'bool', disposed: 'bool' },
+  'tui.dispose.return': {},
+  'onboard.begin': { hmr: ['present', 'missing'] },
+  'onboard.tx.entered': {},
+  'onboard.tx.returned': {},
+  'onboard.tx.fallback': { reason: ['no-hmr', 'nested', 'disposed'] },
+  'onboard.tx.error': { reason: ['other'] },
+  'onboard.finish.enter': {},
+  'onboard.repair': { result: ['written', 'present', 'restart', 'failed'] },
+  'onboard.finish.rows': { rows: 'num' },
+  'onboard.finish.closed': {},
+  'onboard.finish.paint': {},
+  'onboard.finish.painted': { rows: 'num' },
+  'display.detach': { lineMode: 'bool', hangingUp: 'bool', disposed: 'bool' },
+  'display.detach.request': { replaced: 'bool', disposed: 'bool', hangingUp: 'bool', detached: 'bool' },
+  'display.detach.decision': {
+    action: ['ignored', 'hangup'],
+    reason: ['replaced', 'disposed', 'hanging-up', 'already-detached', 'socket-closed'],
+  },
+  'display.attach': { wasDetached: 'bool', hangingUp: 'bool' },
+  'exit.request': { code: 'num' },
+  'exit.hangup': { busy: 'bool', keepHost: 'bool' },
+  'exit.process': { code: 'num' },
+  'process.exit': { code: 'num' },
+  'trace.limit': { events: 'num', bytes: 'num' },
+}
+
+interface WinpackTraceState {
+  seq: number
+  bytes: number
+  disabled: boolean
+}
+
+const winpackTraceStates = new Map<string, WinpackTraceState>()
+let winpackTraceExitHook = false
+
+/**
+ * Build one fixed-schema line. Exported for the disabled/enabled equivalence
+ * tests: an unknown event, unknown field or unlisted enum value is dropped
+ * before it could reach the file.
+ */
+export function buildWinpackTraceRecord(
+  event: string,
+  fields: Readonly<Record<string, unknown>> = {},
+  seq = 1,
+  now = 0,
+): string | undefined {
+  const schema = WINPACK_TRACE_SCHEMA[event]
+  if (schema === undefined) return undefined
+  const clean: Record<string, boolean | number | string> = {}
+  for (const [key, spec] of Object.entries(schema)) {
+    const value = fields[key]
+    if (spec === 'bool') {
+      if (typeof value === 'boolean') clean[key] = value
+    } else if (spec === 'num') {
+      if (typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 1_000_000) {
+        clean[key] = value
+      }
+    } else if (typeof value === 'string' && spec.includes(value)) {
+      clean[key] = value
+    }
+  }
+  return JSON.stringify({
+    v: 1,
+    seq,
+    t: Math.round(now * 1000) / 1000,
+    event,
+    fields: clean,
+  })
+}
+
+function winpackTraceNow(): number {
+  return Number(process.hrtime.bigint() - WINPACK_TRACE_EPOCH) / 1e6
+}
+
+function winpackTraceLimit(file: string, state: WinpackTraceState, next: number): void {
+  const limit = buildWinpackTraceRecord('trace.limit', { events: state.seq, bytes: state.bytes }, next, winpackTraceNow())
+  if (limit !== undefined && state.bytes + limit.length + 1 <= WINPACK_TRACE_MAX_BYTES) {
+    try { appendFileSync(file, `${limit}\n`, 'utf8') } catch { /* best-effort */ }
+  }
+  state.disabled = true
+}
+
+function winpackTraceAppend(
+  file: string,
+  state: WinpackTraceState,
+  event: string,
+  fields: Readonly<Record<string, unknown>>,
+): void {
+  const next = state.seq + 1
+  if (next > WINPACK_TRACE_MAX_EVENTS) {
+    winpackTraceLimit(file, state, next)
+    return
+  }
+  const line = buildWinpackTraceRecord(event, fields, next, winpackTraceNow())
+  if (line === undefined) return
+  const size = Buffer.byteLength(line, 'utf8') + 1
+  if (state.bytes + size > WINPACK_TRACE_MAX_BYTES) {
+    winpackTraceLimit(file, state, next)
+    return
+  }
+  try {
+    appendFileSync(file, `${line}\n`, 'utf8')
+    state.seq = next
+    state.bytes += size
+  } catch {
+    // A trace must never change the transaction it observes: a full disk, a
+    // vanished directory or a locked file disables this destination only.
+    state.disabled = true
+  }
+}
+
+/**
+ * Record one allowlisted event when `DSH_WINPACK_TRACE=1` and
+ * `DSH_WINPACK_TRACE_FILE` point at a writable destination. Default-off; no
+ * timer, no awaited work, no retained handle and no throw.
+ */
+function winpackTrace(event: string, fields: Readonly<Record<string, boolean | number | string>> = {}): void {
+  if (process.env.DSH_WINPACK_TRACE !== '1') return
+  const file = process.env.DSH_WINPACK_TRACE_FILE
+  if (file === undefined || file === '') return
+  let state = winpackTraceStates.get(file)
+  if (state === undefined) {
+    state = { seq: 0, bytes: 0, disabled: false }
+    winpackTraceStates.set(file, state)
+  }
+  if (state.disabled) return
+  winpackTraceAppend(file, state, event, fields)
+  if (!winpackTraceExitHook) {
+    winpackTraceExitHook = true
+    // `exit` cannot be cancelled or delayed by this listener; it is the only
+    // observation that survives a natural handle drain with no explicit exit.
+    process.on('exit', code => winpackTrace('process.exit', { code }))
+  }
+}
 
 export type {
   CollapsibleBlock,
@@ -3474,6 +3633,11 @@ export class SshTui {
    * already dead: DECSET restore is best-effort and never throws.
    */
   detachDisplay(): void {
+    winpackTrace('display.detach', {
+      lineMode: this.lineMode,
+      hangingUp: this.hangingUp,
+      disposed: this.disposed,
+    })
     if (this.displayDetached) return
     if (this.renderTimer !== undefined) clearInterval(this.renderTimer)
     this.renderTimer = undefined
@@ -3528,6 +3692,11 @@ export class SshTui {
 
   /** Restore the terminal and drop event wiring. Does not flush or exit. */
   async dispose(): Promise<void> {
+    winpackTrace('tui.dispose.enter', {
+      lineMode: this.lineMode,
+      detached: this.displayDetached,
+      disposed: this.disposed,
+    })
     if (this.disposed) return
     this.disposed = true
     this.exiting = true
@@ -3571,6 +3740,7 @@ export class SshTui {
     const host = this.displayHost
     this.displayHost = undefined
     if (host !== undefined) await host.close()
+    winpackTrace('tui.dispose.return')
   }
 
   /**
@@ -3840,6 +4010,7 @@ export class SshTui {
 
   /** Human-facing exit with goodbye and flush; called from key handling. */
   async requestExit(code: number): Promise<void> {
+    winpackTrace('exit.request', { code })
     if (this.hangingUp) return
     if (this.disposed) return
     this.exiting = true
@@ -3877,9 +4048,28 @@ export class SshTui {
    * or closing a socket after we already detached, is not an SSH hangup.
    */
   handleDisplayDetach(info?: { replaced?: boolean }): void {
-    if (this.disposed || this.hangingUp) return
-    if (info?.replaced === true) return
-    if (this.displayDetached) return
+    winpackTrace('display.detach.request', {
+      replaced: info?.replaced === true,
+      disposed: this.disposed,
+      hangingUp: this.hangingUp,
+      detached: this.displayDetached,
+    })
+    if (this.disposed || this.hangingUp) {
+      winpackTrace('display.detach.decision', {
+        action: 'ignored',
+        reason: this.disposed ? 'disposed' : 'hanging-up',
+      })
+      return
+    }
+    if (info?.replaced === true) {
+      winpackTrace('display.detach.decision', { action: 'ignored', reason: 'replaced' })
+      return
+    }
+    if (this.displayDetached) {
+      winpackTrace('display.detach.decision', { action: 'ignored', reason: 'already-detached' })
+      return
+    }
+    winpackTrace('display.detach.decision', { action: 'hangup', reason: 'socket-closed' })
     void this.handleHangup()
   }
 
@@ -3936,6 +4126,7 @@ export class SshTui {
       return
     }
     const keepHost = this.displayHost !== undefined && busy
+    winpackTrace('exit.hangup', { busy, keepHost })
     if (!keepHost) {
       // The Host is about to exit, and a marker left behind would keep saying a
       // question is waiting after the process that held it is gone.
@@ -3997,6 +4188,7 @@ export class SshTui {
   }
 
   private exitProcess(code: number): void {
+    winpackTrace('exit.process', { code })
     const exit = this.ctx.get('appExit')
     if (exit !== undefined) exit(code)
     else process.exit(code)
@@ -4166,6 +4358,10 @@ export class SshTui {
 
   /** Re-open DECSET and start painting to an attached Display relay. */
   attachRelayDisplay(): void {
+    winpackTrace('display.attach', {
+      wasDetached: this.displayDetached,
+      hangingUp: this.hangingUp,
+    })
     // A relay that HELLOs while a hangup is still unwinding must be honored by
     // that hangup: the snapshot taken at the drop would otherwise dispose (or
     // exit) the Host under the display the user just got back, and the
@@ -15442,14 +15638,21 @@ export class SshTui {
    */
   private async onboardDone(text: string): Promise<void> {
     const profile = profileFromArgv()
+    const hmr = this.ctx.get('hmr') as { runExclusive?: (run: () => Promise<void>) => Promise<void> } | undefined
+    winpackTrace('onboard.begin', {
+      hmr: hmr?.runExclusive === undefined ? 'missing' : 'present',
+    })
     let repairNote: string | undefined
     const finish = async (): Promise<void> => {
+      winpackTrace('onboard.finish.enter')
+      let repair = 'present'
       try {
         // The wizard wrote settings and the model selection through the profile
         // patch. Only after those writes are complete does the agent-plane repair
         // run, so it cannot be undone by the wizard's own patch update.
         const repaired = await this.ensureProfileAgentPlane(profile)
         if (repaired === 'written') {
+          repair = 'written'
           repairNote = t('onboard.agentPlaneAdded', {
             path: rosterPatchPath(resolveDshHome(), profile),
             profile,
@@ -15458,22 +15661,26 @@ export class SshTui {
           // The rows are there but this process was composed before them (or a
           // row failed to activate). Saying "saved" alone would hide that the
           // tools are still absent from this session.
+          repair = 'restart'
           repairNote = t('onboard.agentPlaneRestart', {
             path: rosterPatchPath(resolveDshHome(), profile),
             profile,
           })
         }
       } catch (error) {
+        repair = 'failed'
         repairNote = t('onboard.agentPlaneFailed', {
           error: errorChain(error),
           path: rosterPatchPath(resolveDshHome(), profile),
         })
       }
+      winpackTrace('onboard.repair', { result: repair })
       this.pushRow(represent('command-status', { kind: 'system', text }))
       if (repairNote !== undefined) {
         this.pushRow(represent('runtime-warning', { kind: 'system', text: repairNote }))
       }
       this.markDirty()
+      winpackTrace('onboard.finish.rows', { rows: this.rows.length })
       // The roster write above is a structural profile change HMR watches. Hand
       // the saved workspace back while the repair's reload transaction is still
       // held, so the confirmation and composer reach the reader before the tree
@@ -15483,10 +15690,13 @@ export class SshTui {
       // the saved workspace either way.
       this.onboarding = undefined
       this.closeScreen()
+      winpackTrace('onboard.finish.closed')
+      winpackTrace('onboard.finish.paint')
       this.paint()
+      winpackTrace('onboard.finish.painted', { rows: this.rows.length })
     }
-    const hmr = this.ctx.get('hmr') as { runExclusive?: (run: () => Promise<void>) => Promise<void> } | undefined
     if (hmr?.runExclusive === undefined) {
+      winpackTrace('onboard.tx.fallback', { reason: 'no-hmr' })
       await finish()
       return
     }
@@ -15494,14 +15704,20 @@ export class SshTui {
     try {
       await hmr.runExclusive(async () => {
         started = true
+        winpackTrace('onboard.tx.entered')
         await finish()
       })
+      winpackTrace('onboard.tx.returned')
     } catch (error) {
       if (!started && error instanceof Error
         && /HMR transactions cannot be nested|HMR is disposed/u.test(error.message)) {
+        winpackTrace('onboard.tx.fallback', {
+          reason: /HMR transactions cannot be nested/u.test(error.message) ? 'nested' : 'disposed',
+        })
         await finish()
         return
       }
+      winpackTrace('onboard.tx.error', { reason: 'other' })
       throw error
     }
   }
@@ -16948,6 +17164,7 @@ export function mountTui(ctx: Context, config: TuiConfig): TuiController {
   const start = (agent: Agent): void => {
     if (settled || agent.id !== sessionId || agent.session.header.origin === 'subagent') return
     settled = true
+    winpackTrace('tui.mount.start')
     stopWaiting()
     controller = new SshTui(ctx, agent, config)
     controller.start()
@@ -16988,6 +17205,7 @@ export function mountTui(ctx: Context, config: TuiConfig): TuiController {
 
   return {
     async dispose(): Promise<void> {
+      winpackTrace('tui.mount.dispose')
       stopWaiting()
       await controller?.dispose()
     },

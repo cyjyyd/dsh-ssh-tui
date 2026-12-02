@@ -1,0 +1,87 @@
+name: winpack-diagnostic
+
+# #94 DEV091-MAIN.WINPACK.D2 — one branch-scoped Windows rc.2 diagnostic, NOT
+# the 16-leg release matrix and NOT release evidence. This workflow lives only
+# on `agent/dev091-winpack-d2`; it is read-only and uses no secrets. It runs the
+# ordinary linked/home wizard probe and the packed-artifact ConPTY smoke with
+# the env-gated fixed-schema lifecycle trace armed, keeps both green and red
+# packets via PROBE_DIAG_ALWAYS=1, and uploads only bounded diagnostic metadata
+# (diagnostics.json + trace summary/JSONL). Screen and transcript files remain
+# in the runner's packet directory and are deliberately not uploaded.
+on:
+  push:
+    branches: [agent/dev091-winpack-d2]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  winpack-diagnostic:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # Same exact-pin path as the ordinary Windows rc.2 leg: the diagnostic must
+      # exercise the strict 0.2.2-rc.2 family, not a floating install.
+      - name: Pin the tree to the dsh 0.2.2-rc.2 line
+        shell: pwsh
+        run: |
+          node scripts/ci-pin-line.mjs 0.2.2-rc.2
+          Remove-Item package-lock.json -Force
+      - name: Install
+        run: npm install --no-audit --no-fund
+      - name: Install pnpm for the packed smoke
+        run: npm install -g pnpm@10 --no-audit --no-fund
+      # Linked/home control: the checkout installed with `link:`, same ConPTY,
+      # same probe, same throwaway home. This is the in-job comparison arm.
+      - name: Linked/home ConPTY wizard (trace armed)
+        id: linked
+        continue-on-error: true
+        env:
+          PROBE_DIAG_ALWAYS: '1'
+          PROBE_WINPACK_TRACE: '1'
+        run: node scripts/probe-home.mjs --probe --unconfigured --script tui-setup-probe.mjs
+      # Packed arm: npm-pack tarball installed into a throwaway home, then the
+      # same resumed-save wizard phase. Both green and red write a packet.
+      - name: Packed-artifact ConPTY smoke (trace armed)
+        id: packed
+        continue-on-error: true
+        env:
+          PROBE_DIAG_ALWAYS: '1'
+          PROBE_WINPACK_TRACE: '1'
+        run: node scripts/artifact-smoke.mjs
+      - name: Diagnostic identity
+        if: always()
+        shell: pwsh
+        run: |
+          "sha=${{ github.sha }}"
+          "run=${{ github.run_id }} attempt=${{ github.run_attempt }}"
+          "linked=${{ steps.linked.outcome }} packed=${{ steps.packed.outcome }}"
+          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));console.log('package='+p.name+' version='+p.version)"
+      # Bounded metadata only: the packet's diagnostics.json and the trace
+      # summary/JSONL. No screen.txt or transcript.txt leaves the runner.
+      - name: Upload bounded diagnostic metadata
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: winpack-diagnostic-${{ github.run_id }}
+          path: |
+            .ci-diagnostics/**/diagnostics.json
+            .ci-diagnostics/**/winpack-trace.json
+            .ci-diagnostics/winpack-trace/*.jsonl
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Verdict
+        if: always()
+        shell: pwsh
+        run: |
+          $linked = '${{ steps.linked.outcome }}'
+          $packed = '${{ steps.packed.outcome }}'
+          "linked=$linked packed=$packed"
+          if ($linked -ne 'success' -or $packed -ne 'success') { exit 1 }

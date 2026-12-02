@@ -25,7 +25,8 @@ import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import process from 'node:process'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 
 import { provisionProbeCredential } from './probe-home.mjs'
@@ -75,6 +76,111 @@ Host it installed); the default is this checkout's pinned dev dependency.`
 const DIAGNOSTIC_LOCATION = 'the configured diagnostic destination (PROBE_DIAG_DIR, or .ci-diagnostics under the working directory)'
 const PROBE_HOME_LOCATION = 'the configured probe home (PROBE_HOME or DSH_HOME); its path is not printed'
 const diagnosticLine = dir => `diagnostics: ${basename(dir)} written under ${DIAGNOSTIC_LOCATION}`
+
+// ── WINPACK.D2 lifecycle trace handoff ──────────────────────────────────────
+//
+// `lib/tui.js` writes an env-gated, fixed-schema JSONL stream when
+// `DSH_WINPACK_TRACE=1` and `DSH_WINPACK_TRACE_FILE` are both set (see the
+// `winpackTrace` block in `src/tui.ts`). The writer is bounded to 512 events /
+// 64 KiB and can only emit allowlisted event IDs, booleans, bounded numbers and
+// fixed enum strings: no transcript, screen, credential, raw error, command,
+// environment value or path can pass through it. This probe exposes the switch
+// only when the operator asks (`PROBE_WINPACK_TRACE=1`), hands the Host an
+// absolute file under the diagnostic destination, and folds a hash/count/order
+// summary into the packet. Missing data is reported as `missing`, never
+// invented; loader/reconcile internals have no hook in the allowed files and are
+// listed in `notMeasured` for the receipt.
+const WINPACK_TRACE_ENABLED = process.env.PROBE_WINPACK_TRACE === '1'
+const WINPACK_TRACE_NOT_MEASURED = Object.freeze([
+  'hmr.loader.identity',
+  'hmr.reconcile.identity',
+  'host.exit.reason',
+])
+const winpackTraceFiles = []
+
+function winpackTraceEnv(phase, env) {
+  if (!WINPACK_TRACE_ENABLED) return env
+  const dir = join(process.env.PROBE_DIAG_DIR ?? join(process.cwd(), '.ci-diagnostics'), 'winpack-trace')
+  try {
+    mkdirSync(dir, { recursive: true })
+  } catch {
+    // The trace is optional evidence; an unwritable destination must not stop
+    // the probe that is diagnosing the host.
+    return env
+  }
+  const file = join(dir, `${phase}-${Date.now()}-${process.pid}.jsonl`)
+  winpackTraceFiles.push({ phase, file })
+  return { ...env, DSH_WINPACK_TRACE: '1', DSH_WINPACK_TRACE_FILE: file }
+}
+
+function winpackTraceSummary() {
+  if (!WINPACK_TRACE_ENABLED) return undefined
+  const files = []
+  for (const entry of winpackTraceFiles) {
+    let raw
+    try {
+      raw = readFileSync(entry.file, 'utf8')
+    } catch {
+      files.push({ phase: entry.phase, state: 'missing' })
+      continue
+    }
+    const sequence = []
+    const counts = {}
+    let malformed = 0
+    let previousSeq = 0
+    let previousT = -Infinity
+    let monotonic = true
+    for (const line of raw.split('\n')) {
+      if (line === '') continue
+      let event
+      try {
+        event = JSON.parse(line)
+      } catch {
+        malformed += 1
+        continue
+      }
+      if (event === null || typeof event !== 'object' || typeof event.event !== 'string'
+        || !Number.isSafeInteger(event.seq) || typeof event.t !== 'number') {
+        malformed += 1
+        continue
+      }
+      if (event.seq <= previousSeq || event.t < previousT) monotonic = false
+      previousSeq = event.seq
+      previousT = event.t
+      counts[event.event] = (counts[event.event] ?? 0) + 1
+      sequence.push(event)
+    }
+    files.push({
+      phase: entry.phase,
+      state: sequence.length > 0 ? 'captured' : 'empty',
+      bytes: Buffer.byteLength(raw, 'utf8'),
+      sha256: createHash('sha256').update(raw).digest('hex'),
+      events: sequence.length,
+      ...(sequence.length === 0 ? {} : { firstSeq: sequence[0].seq, lastSeq: sequence[sequence.length - 1].seq }),
+      monotonic,
+      malformed,
+      truncated: counts['trace.limit'] !== undefined,
+      counts,
+      sequence,
+    })
+  }
+  return {
+    schema: 'dsh-ssh-tui/winpack-trace/v1',
+    eventSchema: 'dsh-ssh-tui/winpack-trace-event/v1',
+    notMeasured: [...WINPACK_TRACE_NOT_MEASURED],
+    files,
+  }
+}
+
+function writeWinpackTrace(dir) {
+  if (!WINPACK_TRACE_ENABLED) return
+  try {
+    const document = winpackTraceSummary()
+    writeFileSync(join(dir, 'winpack-trace.json'), `${JSON.stringify(document, null, 1)}\n`, { mode: 0o600 })
+  } catch {
+    // A trace summary must never change the probe's own verdict.
+  }
+}
 
 /**
  * Optional metadata-only remote handoff for a failed probe.
@@ -375,7 +481,7 @@ async function runProbe(argv) {
     cols: 100,
     rows: 30,
     cwd: process.cwd(),
-    env: {
+    env: winpackTraceEnv('first-run', {
       ...process.env,
       DSH_HOME: home,
       TERM: 'xterm-256color',
@@ -384,7 +490,7 @@ async function runProbe(argv) {
       DEEPSEEK_API_KEY: '',
       SSH_CONNECTION: '10.0.0.2 55555 10.0.0.1 22',
       SSH_TTY: '/dev/pts/9',
-    },
+    }),
   })
   let output = ''
   term.onData(chunk => { output += chunk })
@@ -637,7 +743,7 @@ async function runProbe(argv) {
       cols: 100,
       rows: 30,
       cwd: process.cwd(),
-      env: {
+      env: winpackTraceEnv('configured-boot', {
         ...process.env,
         DSH_HOME: home,
         TERM: 'xterm-256color',
@@ -645,7 +751,7 @@ async function runProbe(argv) {
         DEEPSEEK_API_KEY: '',
         SSH_CONNECTION: '10.0.0.2 55555 10.0.0.1 22',
         SSH_TTY: '/dev/pts/9',
-      },
+      }),
     })
     let secondOutput = ''
     second.onData(chunk => { secondOutput += chunk })
@@ -704,7 +810,7 @@ async function runProbe(argv) {
         cols: 100,
         rows: 30,
         cwd: process.cwd(),
-        env: {
+        env: winpackTraceEnv('resumed-save', {
           ...process.env,
           DSH_HOME: home,
           TERM: 'xterm-256color',
@@ -712,7 +818,7 @@ async function runProbe(argv) {
           DEEPSEEK_API_KEY: '',
           SSH_CONNECTION: '10.0.0.2 55555 10.0.0.1 22',
           SSH_TTY: '/dev/pts/9',
-        },
+        }),
       })
       let thirdOutput = ''
       resumed.onData(chunk => { thirdOutput += chunk })
@@ -880,6 +986,9 @@ async function runProbe(argv) {
         runtime: runtimeFacts(),
         home: knownHome,
       })
+      // The fixed-schema lifecycle summary rides next to (never inside) the
+      // existing packet: screen/transcript stay exactly where they were.
+      writeWinpackTrace(bundle.dir)
       if (problems.length > 0) await publishRemoteProbeFailure()
       const say = problems.length > 0 ? console.error : console.log
       say(diagnosticLine(bundle.dir))

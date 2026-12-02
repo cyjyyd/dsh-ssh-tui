@@ -11,11 +11,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { setLocale, t } from '../lib/i18n/index.js'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { tick } from './wait.mjs'
-import { SshTui } from '../lib/tui.js'
+import { SshTui, buildWinpackTraceRecord } from '../lib/tui.js'
 import { PICKER_ROLE, surfacePriority } from '../lib/dialogs.js'
 import { screenLayout } from '../lib/screen.js'
 
@@ -756,4 +756,246 @@ test('a saved wizard paints the workspace before the profile-reload transaction 
   assert.equal(tui.screen, undefined, 'the setup Screen is gone in the same transaction')
   assert.ok(tui.rows.some(row => String(row.text ?? '').includes('配置完成')),
     'the confirmation is a transcript row, not a frame the release can wipe')
+})
+
+// ── H. WINPACK.D2 lifecycle trace ───────────────────────────────────────────
+//
+// The trace exists only to answer which lifecycle hook ran before the Windows
+// launcher exited. These cases pin the contract the CI packet relies on:
+// default-off has no output and no ordering change; enabled mode records the
+// fixed allowlist in order with monotonic sequence/time; an unknown event,
+// field or value is dropped; and a trace failure (or the trace itself) can never
+// change a save, an exception or a fallback.
+
+function traceDir(name) {
+  return mkdtempSync(join(tmpdir(), `dsh-winpack-${name}-`))
+}
+
+async function withTrace(file, run) {
+  const flag = process.env.DSH_WINPACK_TRACE
+  const dest = process.env.DSH_WINPACK_TRACE_FILE
+  process.env.DSH_WINPACK_TRACE = '1'
+  process.env.DSH_WINPACK_TRACE_FILE = file
+  try {
+    return await run()
+  } finally {
+    if (flag === undefined) delete process.env.DSH_WINPACK_TRACE
+    else process.env.DSH_WINPACK_TRACE = flag
+    if (dest === undefined) delete process.env.DSH_WINPACK_TRACE_FILE
+    else process.env.DSH_WINPACK_TRACE_FILE = dest
+  }
+}
+
+/** A wizard on the confirmation step, the state `onboardDone` consumes. */
+function saveReady(services = {}) {
+  const { tui } = makeTui({}, services)
+  tui.onboarding = {
+    step: 'confirm',
+    providerType: 'official',
+    providerId: 'deepseek-official',
+    baseUrl: '',
+    key: 'sk-test',
+    models: ['deepseek-v4-pro'],
+    catalogPresets: undefined,
+    catalog: undefined,
+    providerCursor: 0,
+    saving: true,
+    field: '',
+    fieldCursor: 0,
+    resolve() {},
+  }
+  tui.openScreen({ kind: 'setup', title: t('onboard.title'), lines: [], offset: 0 })
+  return tui
+}
+
+function traceEvents(file) {
+  return readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+}
+
+test('WINPACK.D2 trace is default-off: no file, no output, same transaction order', async () => {
+  const dir = traceDir('off')
+  const file = join(dir, 'trace.jsonl')
+  const flag = process.env.DSH_WINPACK_TRACE
+  const dest = process.env.DSH_WINPACK_TRACE_FILE
+  delete process.env.DSH_WINPACK_TRACE
+  // A destination without the switch is the interesting half: the writer must
+  // not fall back to "any file wins".
+  process.env.DSH_WINPACK_TRACE_FILE = file
+  try {
+    const events = []
+    const hmr = {
+      async runExclusive(run) {
+        events.push('transaction')
+        await run()
+        events.push('released')
+      },
+    }
+    const tui = saveReady({ hmr })
+    tui.ensureProfileAgentPlane = async () => {
+      events.push('repair')
+      return 'written'
+    }
+    const paint = tui.paint.bind(tui)
+    tui.paint = () => {
+      events.push('paint')
+      paint()
+    }
+    await tui.onboardDone(t('onboard.officialDone', { model: 'deepseek-v4-pro' }))
+    assert.deepEqual(events, ['transaction', 'repair', 'paint', 'released'],
+      'the disabled switch leaves the transaction order untouched')
+    assert.equal(existsSync(file), false, 'and writes nothing at all')
+  } finally {
+    if (flag === undefined) delete process.env.DSH_WINPACK_TRACE
+    else process.env.DSH_WINPACK_TRACE = flag
+    if (dest === undefined) delete process.env.DSH_WINPACK_TRACE_FILE
+    else process.env.DSH_WINPACK_TRACE_FILE = dest
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('WINPACK.D2 trace enabled: fixed allowlisted events, monotonic sequence, no raw values', async () => {
+  const dir = traceDir('on')
+  const file = join(dir, 'trace.jsonl')
+  try {
+    await withTrace(file, async () => {
+      const hmr = {
+        async runExclusive(run) {
+          await run()
+        },
+      }
+      const tui = saveReady({ hmr })
+      tui.ensureProfileAgentPlane = async () => 'written'
+      await tui.onboardDone(t('onboard.officialDone', { model: 'deepseek-v4-pro' }))
+    })
+    const events = traceEvents(file)
+    assert.deepEqual(events.map(event => event.event), [
+      'onboard.begin',
+      'onboard.tx.entered',
+      'onboard.finish.enter',
+      'onboard.repair',
+      'onboard.finish.rows',
+      'onboard.finish.closed',
+      'onboard.finish.paint',
+      'onboard.finish.painted',
+      'onboard.tx.returned',
+    ], 'the save lifecycle is recorded once, in order')
+    assert.deepEqual(events[0].fields, { hmr: 'present' })
+    assert.deepEqual(events[3].fields, { result: 'written' })
+    let previousSeq = 0
+    let previousT = -Infinity
+    for (const event of events) {
+      assert.deepEqual(Object.keys(event), ['v', 'seq', 't', 'event', 'fields'])
+      assert.equal(event.v, 1)
+      assert.ok(event.seq > previousSeq, 'sequence is strictly increasing')
+      assert.ok(event.t >= previousT, 'process-relative time is monotonic')
+      previousSeq = event.seq
+      previousT = event.t
+    }
+    const text = readFileSync(file, 'utf8')
+    assert.equal(text.includes('sk-test'), false, 'the wizard key is not serialized')
+    assert.equal(text.includes('\u001b'), false, 'no terminal bytes are serialized')
+    assert.equal(/[A-Za-z]:\\|\/home\//u.test(text), false, 'no absolute path is serialized')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('WINPACK.D2 trace keeps the no-HMR and nested fallbacks, and other errors propagate', async () => {
+  const dir = traceDir('fallback')
+  const file = join(dir, 'trace.jsonl')
+  try {
+    await withTrace(file, async () => {
+      const noHmr = saveReady({})
+      noHmr.ensureProfileAgentPlane = async () => 'present'
+      await noHmr.onboardDone(t('onboard.officialDone', { model: 'deepseek-v4-pro' }))
+    })
+    let events = traceEvents(file)
+    assert.deepEqual(events.filter(event => event.event === 'onboard.tx.fallback').map(event => event.fields.reason),
+      ['no-hmr'], 'a missing service is an explicit fallback, not an entered transaction')
+    assert.equal(events.some(event => event.event === 'onboard.tx.entered'), false,
+      'and no transaction is invented')
+
+    rmSync(file, { force: true })
+    await withTrace(file, async () => {
+      const nested = saveReady({
+        hmr: { async runExclusive() { throw new Error('HMR transactions cannot be nested') } },
+      })
+      nested.ensureProfileAgentPlane = async () => 'present'
+      await nested.onboardDone(t('onboard.officialDone', { model: 'deepseek-v4-pro' }))
+    })
+    events = traceEvents(file)
+    assert.deepEqual(events.filter(event => event.event === 'onboard.tx.fallback').map(event => event.fields.reason),
+      ['nested'], 'the pre-start nested fallback keeps its own reason class')
+    assert.ok(events.some(event => event.event === 'onboard.finish.painted'),
+      'and the fallback still completes the save')
+
+    rmSync(file, { force: true })
+    let thrown
+    await withTrace(file, async () => {
+      const broken = saveReady({
+        hmr: { async runExclusive() { throw new Error('unexpected transaction failure') } },
+      })
+      await assert.rejects(
+        broken.onboardDone(t('onboard.officialDone', { model: 'deepseek-v4-pro' })),
+        /unexpected transaction failure/,
+      )
+      thrown = true
+    })
+    assert.equal(thrown, true)
+    events = traceEvents(file)
+    assert.deepEqual(events.map(event => event.event), ['onboard.begin', 'onboard.tx.error'])
+    assert.deepEqual(events[1].fields, { reason: 'other' })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('WINPACK.D2 trace schema drops unknown events, fields and unsafe values', () => {
+  const record = JSON.parse(buildWinpackTraceRecord('onboard.begin', {
+    hmr: 'present',
+    screen: true,
+    note: 'sk-secret',
+    path: '/home/synthetic/project',
+    reason: 'not-an-enum',
+  }, 7, 1.25))
+  assert.deepEqual(record, {
+    v: 1,
+    seq: 7,
+    t: 1.25,
+    event: 'onboard.begin',
+    fields: { hmr: 'present' },
+  })
+  assert.equal(buildWinpackTraceRecord('not.an.event', {}, 1, 0), undefined,
+    'an event outside the dictionary is not serialized')
+  const unsafe = JSON.parse(buildWinpackTraceRecord('onboard.tx.fallback', {
+    reason: 'raw error: sk-secret',
+    detail: 'C:\\Users\\synthetic\\home',
+  }, 1, 0))
+  assert.deepEqual(unsafe.fields, {}, 'an unlisted enum value is dropped')
+  const bounded = JSON.parse(buildWinpackTraceRecord('onboard.finish.rows', { rows: Number.POSITIVE_INFINITY }, 1, 0))
+  assert.deepEqual(bounded.fields, {}, 'a non-finite number is dropped')
+  assert.deepEqual(JSON.parse(buildWinpackTraceRecord('trace.limit', { events: 512, bytes: 65_536 }, 513, 2)).fields,
+    { events: 512, bytes: 65_536 }, 'the bound marker is itself allowlisted')
+})
+
+test('WINPACK.D2 trace failure cannot change a save or an exception', async () => {
+  const dir = traceDir('unwritable')
+  // A destination whose parent does not exist: appendFileSync throws, and the
+  // writer must disable only itself.
+  const file = join(dir, 'missing', 'nested', 'trace.jsonl')
+  try {
+    await withTrace(file, async () => {
+      const tui = saveReady({
+        hmr: { async runExclusive(run) { await run() } },
+      })
+      tui.ensureProfileAgentPlane = async () => 'written'
+      await tui.onboardDone(t('onboard.officialDone', { model: 'deepseek-v4-pro' }))
+      assert.equal(tui.screen, undefined, 'the save still closed its Screen')
+      assert.ok(tui.rows.some(row => String(row.text ?? '').includes('配置完成')),
+        'and still painted the confirmation row')
+      assert.equal(existsSync(file), false)
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
