@@ -11,7 +11,7 @@
  */
 import { inflateRawSync, crc32 as zlibCrc32 } from 'node:zlib'
 import type { KeyObject } from 'node:crypto'
-import { prepareBundle } from './bundle.js'
+import { canonicalRuntimeOs, canonicalToolVersion, prepareBundle } from './bundle.js'
 import { canonicalJson, sha256Hex } from './crypto.js'
 import { assertNoSecrets } from './redact.js'
 import { DiagnosticsError, type DiagnosticsConfig, type PreparedBundle } from './types.js'
@@ -276,10 +276,12 @@ function boundedInt(value: unknown, min: number, max: number): number {
   return value as number
 }
 
-function semverOrUnknown(value: unknown): string {
-  if (value === 'unknown') return value
-  if (typeof value !== 'string' || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(value)) fail('REJECTED_SCHEMA')
-  return value
+/** Map the producer's exact missing-command sentinel to the canonical `unknown`. */
+function canonicalTool(value: unknown): string {
+  if (value === 'unavailable') return 'unknown'
+  const version = canonicalToolVersion(value)
+  if (version === null) fail('REJECTED_SCHEMA')
+  return version
 }
 
 function normalizeRuntime(value: unknown): RelayRuntime {
@@ -288,12 +290,12 @@ function normalizeRuntime(value: unknown): RelayRuntime {
   const node = typeof runtime.node === 'string' ? runtime.node : ''
   const normalizedNode = /^v\d+\.\d+\.\d+$/.test(node) ? node : (/^\d+\.\d+\.\d+$/.test(node) ? `v${node}` : '')
   if (normalizedNode === '') fail('REJECTED_SCHEMA')
-  const os = typeof runtime.os === 'string' ? runtime.os.trim() : ''
-  if (!/^[A-Za-z_][A-Za-z0-9_.+-]* [0-9A-Za-z._+~:-]{1,120}$/.test(os)) fail('REJECTED_SCHEMA')
+  const os = canonicalRuntimeOs(typeof runtime.os === 'string' ? runtime.os.trim() : '')
+  if (os === null) fail('REJECTED_SCHEMA')
   return {
     node: normalizedNode,
-    npm: semverOrUnknown(runtime.npm),
-    pnpm: semverOrUnknown(runtime.pnpm),
+    npm: canonicalTool(runtime.npm),
+    pnpm: canonicalTool(runtime.pnpm),
     os,
   }
 }

@@ -22,7 +22,7 @@ import {
   verifyEncryptedBundle,
 } from '../lib/diagnostics/bundle.js'
 import { DiagnosticsTransport } from '../lib/diagnostics/transport.js'
-import { signSessionRequest, spkiFromCertificate } from '../lib/diagnostics/protocol.js'
+import { signSessionRequest, spkiFromCertificate, MAX_CLOCK_SKEW_MS } from '../lib/diagnostics/protocol.js'
 import { fetchDiagnosticBundle } from '../lib/diagnostics/index.js'
 import { DiagnosticsReceiver } from '../lib/receiver/receiver.js'
 import { configFor, createDiagnosticsFixture } from './helpers/diagnostics-fixture.mjs'
@@ -100,7 +100,7 @@ function preparedFor(fixture, seed, signingKey = fixture.ed.privateKey) {
   })
 }
 
-function receiverFor(fixture, clients, port, dataDir) {
+function receiverFor(fixture, clients, port, dataDir, options = {}) {
   return new DiagnosticsReceiver({
     dataDir,
     port,
@@ -111,6 +111,7 @@ function receiverFor(fixture, clients, port, dataDir) {
     clients,
     recipientPrivateKey: fixture.x.privateKey,
     serverEd25519PrivateKey: fixture.serverEd.privateKey,
+    ...options,
   })
 }
 
@@ -252,6 +253,74 @@ test('a session nonce survives a receiver restart and cannot be replayed', async
   }
 })
 
+test('session nonce retention covers the full signed-timestamp window across restart', async () => {
+  const fixture = await createDiagnosticsFixture()
+  const port = await freePort()
+  const clock = { now: NOW }
+  const skew = MAX_CLOCK_SKEW_MS
+  const clients = [
+    { label: 'a', spkiSha256: fixture.clientSpki, ed25519PublicKey: fixture.edPublicRaw, role: 'upload' },
+  ]
+  const dataDir = join(fixture.dir, 'receiver-nonce-window')
+  const sessionBody = (nonce, timestamp) => {
+    const request = {
+      operation: 'upload',
+      bundleId: preparedFor(fixture, 5).bundleId,
+      clientNonce: nonce,
+      timestamp,
+      clientSpkiSha256: fixture.clientSpki,
+    }
+    return Buffer.from(canonicalJson({
+      ...request,
+      signature: signSessionRequest(fixture.ed.privateKey, request),
+    }), 'utf8')
+  }
+
+  let receiver = receiverFor(fixture, clients, port, dataDir, { now: () => clock.now })
+  await receiver.start()
+  try {
+    for (const [label, timestamp, nonce] of [
+      ['past boundary', NOW - skew, 'fresh-past-boundary-0001'],
+      ['current', NOW, 'fresh-current-0001'],
+      ['future boundary', NOW + skew, 'fresh-future-boundary-0001'],
+    ]) {
+      const response = await rawPost(fixture, port, '/v1/session', sessionBody(nonce, timestamp))
+      assert.equal(response.status, 200, `${label} fresh request must still be accepted`)
+    }
+    const outside = await rawPost(fixture, port, '/v1/session', sessionBody('fresh-outside-0001', NOW + skew + 1))
+    assert.equal(outside.status, 401)
+    assert.equal(outside.headers['x-dsh-diag-error'], 'AUTH_REPLAY_REFUSED')
+
+    const future = sessionBody('window-boundary-nonce-0001', NOW + skew)
+    assert.equal((await rawPost(fixture, port, '/v1/session', future)).status, 200)
+
+    clock.now = NOW + skew
+    const boundary = await rawPost(fixture, port, '/v1/session', future)
+    assert.equal(boundary.status, 401, 'replay at the inclusive timestamp+skew boundary must be refused')
+    assert.equal(boundary.headers['x-dsh-diag-error'], 'AUTH_REPLAY_REFUSED')
+
+    clock.now = NOW + 2 * skew
+    const last = await rawPost(fixture, port, '/v1/session', future)
+    assert.equal(last.status, 401, 'replay at the last accepted timestamp instant must be refused')
+    assert.equal(last.headers['x-dsh-diag-error'], 'AUTH_REPLAY_REFUSED')
+  } finally {
+    await receiver.stop()
+  }
+
+  // Persistence: restart at the last instant the signed timestamp is acceptable.
+  clock.now = NOW + 2 * skew
+  receiver = receiverFor(fixture, clients, port, dataDir, { now: () => clock.now })
+  await receiver.start()
+  try {
+    const replay = await rawPost(fixture, port, '/v1/session', sessionBody('window-boundary-nonce-0001', NOW + skew))
+    assert.equal(replay.status, 401)
+    assert.equal(replay.headers['x-dsh-diag-error'], 'AUTH_REPLAY_REFUSED')
+  } finally {
+    await receiver.stop()
+    await fixture.cleanup()
+  }
+})
+
 test('full-envelope digest and header ciphertext digest are distinct domains', async () => {
   const fixture = await createDiagnosticsFixture()
   const port = await freePort()
@@ -369,12 +438,17 @@ function rawPost(fixture, port, path, body) {
       maxVersion: 'TLSv1.3',
       rejectUnauthorized: true,
       checkServerIdentity: () => undefined,
+      // A fresh connection per request keeps a stale keep-alive socket from a
+      // stopped receiver out of the next assertion, and makes server.close()
+      // deterministic on Windows.
+      agent: false,
       headers: { 'content-type': 'application/json', 'content-length': body.length },
     }, (res) => {
       const chunks = []
       res.on('data', (chunk) => chunks.push(chunk))
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }))
     })
+    req.setTimeout(20_000, () => req.destroy(new Error('rawPost timed out')))
     req.on('error', reject)
     req.write(body)
     req.end()

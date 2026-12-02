@@ -468,13 +468,20 @@ export class DiagnosticsReceiver {
     await this.persistIdempotency()
   }
 
-  private async rememberNonce(nonce: string): Promise<boolean> {
+  /**
+   * Retain a nonce for the whole interval in which its signed timestamp is
+   * acceptable. checkTimestamp accepts `<= MAX_CLOCK_SKEW_MS` on either side,
+   * so expiry is `timestamp + skew + 1`: the extra millisecond keeps the nonce
+   * present at the inclusive `timestamp + skew` boundary. Expanding to the
+   * timestamp never widens the authentication window itself.
+   */
+  private async rememberNonce(nonce: string, timestamp: number): Promise<boolean> {
     const now = this.now()
     for (const [key, expiry] of this.nonces) {
       if (expiry <= now) this.nonces.delete(key)
     }
     if (this.nonces.has(nonce)) return false
-    this.nonces.set(nonce, now + MAX_CLOCK_SKEW_MS)
+    this.nonces.set(nonce, timestamp + MAX_CLOCK_SKEW_MS + 1)
     await this.persistNonces()
     return true
   }
@@ -504,7 +511,7 @@ export class DiagnosticsReceiver {
     checkToken(token)
     checkNonce(nonce)
     checkTimestamp(timestamp, this.now())
-    if (!(await this.rememberNonce(nonce))) throw new DiagnosticsError('AUTH_REPLAY_REFUSED')
+    if (!(await this.rememberNonce(nonce, timestamp))) throw new DiagnosticsError('AUTH_REPLAY_REFUSED')
     const grant = this.sessions.get(token, operation, bundleId, peer)
     const signed: SignedRequest = {
       method: req.method ?? 'GET',
@@ -560,7 +567,7 @@ export class DiagnosticsReceiver {
     }
     checkTimestamp(timestamp as number, this.now())
     checkNonce(clientNonce)
-    if (!(await this.rememberNonce(clientNonce))) throw new DiagnosticsError('AUTH_REPLAY_REFUSED')
+    if (!(await this.rememberNonce(clientNonce, timestamp as number))) throw new DiagnosticsError('AUTH_REPLAY_REFUSED')
     const peer = socketSpki(req.socket)
     const client = this.clientsBySpki.get(peer)
     if (client === undefined) throw new DiagnosticsError('AUTH_FAILED')
