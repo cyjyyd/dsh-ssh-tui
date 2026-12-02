@@ -110,6 +110,7 @@ jobs:
           const MAX_STRING = 128 * 1024
           const MAX_PATH_SEGMENTS = 10
           const MAX_REL_CHARS = 400
+          const MAX_JSON_DEPTH = 64
 
           const TRACE_EVENTS = {
             'tui.mount.start': {},
@@ -149,6 +150,7 @@ jobs:
           const PATCH_FACT_KEYS = new Set(['exists', 'rowCount', 'toolAskUserCount', 'presentCount', 'backupCount', 'agentDefaultModelRow'])
           const PATCH_DELTA_KEYS = new Set(['rowCount', 'toolAskUserCount', 'presentCount', 'backupCount'])
           const OUTCOMES = new Set(['workspace-ready', 'host-exited', 'launcher-exited-host-unknown', 'launcher-exited-host-alive', 'launcher-alive-frame-missing', 'indeterminate'])
+          const SUMMARY_KEYS = new Set(['schema', 'eventSchema', 'notMeasured', 'files'])
 
           const workspace = path.resolve(process.env.GITHUB_WORKSPACE || process.cwd())
           const root = path.resolve(process.argv[2] || process.env.EVIDENCE_ROOT || path.join(workspace, '.ci-diagnostics'))
@@ -257,12 +259,111 @@ jobs:
             return e
           }
 
+          // JSON.parse keeps only the last value of a duplicated member name while the
+          // upload keeps the original bytes, so every raw document is walked once before
+          // parsing. The walker enforces the JSON grammar, a bounded nesting depth, and
+          // unique member names per object at every level; keys are compared after
+          // unescaping, so a "\u0061" member duplicates an "a" member. Rejected content is
+          // never echoed: every failure uses a fixed category token only.
+          const JSON_NUMBER = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y
+          function assertUniqueMembers(raw) {
+            const text = typeof raw === 'string' ? raw : raw.toString('utf8')
+            let at = 0
+            const skipSpace = () => {
+              while (at < text.length) {
+                const c = text.charCodeAt(at)
+                if (c !== 0x20 && c !== 0x09 && c !== 0x0a && c !== 0x0d) break
+                at += 1
+              }
+            }
+            const readString = () => {
+              at += 1
+              let value = ''
+              while (at < text.length) {
+                const c = text.charCodeAt(at)
+                if (c === 0x22) { at += 1; return value }
+                if (c === 0x5c) {
+                  at += 1
+                  if (at >= text.length) throw new Error('json-parse')
+                  const escaped = text[at]
+                  if (escaped === '"' || escaped === '\\' || escaped === '/') { value += escaped; at += 1 }
+                  else if (escaped === 'b') { value += '\b'; at += 1 }
+                  else if (escaped === 'f') { value += '\f'; at += 1 }
+                  else if (escaped === 'n') { value += '\n'; at += 1 }
+                  else if (escaped === 'r') { value += '\r'; at += 1 }
+                  else if (escaped === 't') { value += '\t'; at += 1 }
+                  else if (escaped === 'u') {
+                    const hex = text.slice(at + 1, at + 5)
+                    if (!/^[0-9a-fA-F]{4}$/.test(hex)) throw new Error('json-parse')
+                    value += String.fromCharCode(parseInt(hex, 16))
+                    at += 5
+                  } else throw new Error('json-parse')
+                } else {
+                  if (c < 0x20) throw new Error('json-parse')
+                  value += text[at]
+                  at += 1
+                }
+              }
+              throw new Error('json-parse')
+            }
+            const readValue = depth => {
+              if (depth > MAX_JSON_DEPTH) throw new Error('json-depth')
+              skipSpace()
+              const c = text[at]
+              if (c === '"') { readString(); return }
+              if (c === '{') {
+                at += 1
+                skipSpace()
+                const keys = new Set()
+                if (text[at] === '}') { at += 1; return }
+                while (true) {
+                  skipSpace()
+                  if (text[at] !== '"') throw new Error('json-parse')
+                  const key = readString()
+                  if (keys.has(key)) throw new Error('duplicate-member')
+                  keys.add(key)
+                  skipSpace()
+                  if (text[at] !== ':') throw new Error('json-parse')
+                  at += 1
+                  readValue(depth + 1)
+                  skipSpace()
+                  if (text[at] === ',') { at += 1; continue }
+                  if (text[at] === '}') { at += 1; return }
+                  throw new Error('json-parse')
+                }
+              }
+              if (c === '[') {
+                at += 1
+                skipSpace()
+                if (text[at] === ']') { at += 1; return }
+                while (true) {
+                  readValue(depth + 1)
+                  skipSpace()
+                  if (text[at] === ',') { at += 1; continue }
+                  if (text[at] === ']') { at += 1; return }
+                  throw new Error('json-parse')
+                }
+              }
+              if (text.startsWith('true', at)) { at += 4; return }
+              if (text.startsWith('false', at)) { at += 5; return }
+              if (text.startsWith('null', at)) { at += 4; return }
+              JSON_NUMBER.lastIndex = at
+              const number = JSON_NUMBER.exec(text)
+              if (number === null || number[0].length === 0) throw new Error('json-parse')
+              at += number[0].length
+            }
+            readValue(0)
+            skipSpace()
+            if (at !== text.length) throw new Error('json-parse')
+          }
+
           function parseJsonl(raw) {
             const out = []
             let previousSeq = 0
             let previousT = -Infinity
             for (const line of raw.split('\n')) {
               if (line === '') continue
+              assertUniqueMembers(line)
               let value
               try { value = JSON.parse(line) } catch { throw new Error('json-parse') }
               const event = eventDocument(value)
@@ -365,8 +466,10 @@ jobs:
           }
 
           function validateDiagnostics(raw) {
+            const text = raw.toString('utf8')
+            assertUniqueMembers(text)
             let doc
-            try { doc = JSON.parse(raw.toString('utf8')) } catch { throw new Error('json-parse') }
+            try { doc = JSON.parse(text) } catch { throw new Error('json-parse') }
             if (!plain(doc)) throw new Error('not-object')
             const allowed = new Set(['schema', 'createdAt', 'phase', 'elapsedMs', 'problems', 'child', 'timeline', 'host', 'patch', 'outcome', 'runtime', 'files'])
             for (const key of Object.keys(doc)) if (!allowed.has(key)) throw new Error('unexpected-key')
@@ -394,9 +497,12 @@ jobs:
           }
 
           function validateSummary(raw) {
+            const text = raw.toString('utf8')
+            assertUniqueMembers(text)
             let doc
-            try { doc = JSON.parse(raw.toString('utf8')) } catch { throw new Error('json-parse') }
+            try { doc = JSON.parse(text) } catch { throw new Error('json-parse') }
             if (!plain(doc)) throw new Error('not-object')
+            onlyKeys(doc, SUMMARY_KEYS, 'summary-key')
             if (doc.schema !== TRACE_SCHEMA) throw new Error('schema')
             if (doc.eventSchema !== EVENT_SCHEMA) throw new Error('event-schema')
             if (!Array.isArray(doc.notMeasured) || doc.notMeasured.length !== NOT_MEASURED.length
