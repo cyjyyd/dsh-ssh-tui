@@ -69,6 +69,8 @@ export interface PrepareBundleOptions {
   sourceSha?: string | null
   now?: number
   random?: Buffer
+  /** Runtime observed by the failure job; the relay must not impersonate its own. */
+  runtime?: { node: string; npm?: string; pnpm?: string; os: string }
 }
 
 export function buildMetadata(context: FailureContext): Buffer {
@@ -113,14 +115,29 @@ export function buildVersions(input: {
   toolVersion: string
   sourceSha?: string | null
   createdAt: string
+  runtime?: { node: string; npm?: string; pnpm?: string; os: string }
 }): Buffer {
   void input.toolVersion
   void input.sourceSha
+  const runtime = input.runtime
+  const node = runtime?.node ?? process.version
+  const npm = runtime?.npm ?? agentVersion('npm')
+  const pnpm = runtime?.pnpm ?? agentVersion('pnpm')
+  const os = runtime?.os ?? `${type()} ${release()}`
+  if (!/^v\d+\.\d+\.\d+$/.test(node)) throw new DiagnosticsError('CONFIG_INVALID')
+  for (const value of [npm, pnpm]) {
+    if (value !== 'unknown' && !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(value)) {
+      throw new DiagnosticsError('CONFIG_INVALID')
+    }
+  }
+  if (!/^[A-Za-z_][A-Za-z0-9_.+-]* [0-9A-Za-z._+~:-]{1,120}$/.test(os)) {
+    throw new DiagnosticsError('CONFIG_INVALID')
+  }
   const lines = [
-    `node=${process.version}`,
-    `npm=${agentVersion('npm')}`,
-    `pnpm=${agentVersion('pnpm')}`,
-    `os=${type()} ${release()}`,
+    `node=${node}`,
+    `npm=${npm}`,
+    `pnpm=${pnpm}`,
+    `os=${os}`,
     `created=${input.createdAt}`,
   ]
   const text = lines.join('\n')
@@ -269,6 +286,7 @@ export function prepareBundle(options: PrepareBundleOptions): PreparedBundle {
     toolVersion: options.toolVersion,
     sourceSha: options.sourceSha,
     createdAt,
+    ...(options.runtime === undefined ? {} : { runtime: options.runtime }),
   })
   for (const file of [metadata, versions]) {
     if (file.length > options.maxFileBytes) throw new DiagnosticsError('TOO_LARGE')

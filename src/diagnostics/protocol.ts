@@ -40,6 +40,10 @@ export interface SessionGrant {
   expiresAt: number
   usedNonces: Set<string>
   consumed: boolean
+  /** Receiver role bound to this one-time session. */
+  role?: 'upload' | 'download'
+  /** Upload-role session may only read back its own just-finalized bundle. */
+  readbackOnly?: boolean
 }
 
 export function sessionRequestPayload(request: SessionRequest): string {
