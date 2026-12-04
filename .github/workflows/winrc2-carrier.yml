@@ -1,0 +1,154 @@
+name: winrc2-carrier
+
+# #94 DEV091-MAIN.WINRC2.CARRIER.PREP — isolated staging-only carrier.
+#
+# NOT release evidence and NOT part of the 16-leg matrix. The only trigger is a
+# future, currently nonexistent activation ref. Pushing this workflow to the
+# staging ref must therefore create zero workflow runs; the activation ref is
+# created only by a separate, explicitly admitted order.
+#
+# The source under test is pinned to the reviewed observation SHA below. The
+# carrier commit SHA is the activation ref's tip (`github.sha`), recorded at run
+# time together with the checked-out source SHA. Read-only: no secrets, no
+# environment, no relay, no floating inputs, no remote upload.
+on:
+  push:
+    branches: [activation/winrc2-observe-dbfc490]
+
+permissions:
+  contents: read
+
+jobs:
+  packed:
+    name: winrc2-packed-observation
+    runs-on: windows-latest
+    timeout-minutes: 50
+    env:
+      # Existing explicit disable switch: environment `0` wins over a config-file
+      # `enabled: true` (src/diagnostics/config.ts boolEnv/envEnabled). The
+      # readback step below proves the optional remote publisher returns
+      # `disabled` before any transport is constructed (src/diagnostics/index.ts).
+      DSH_DIAGNOSTICS_UPLOAD: '0'
+      DSH_TUI_NO_UPDATE_CHECK: '1'
+    steps:
+      - name: Checkout fixed observation source
+        uses: actions/checkout@v4
+        with:
+          ref: dbfc490c9addf56509567561779bd1859c3637eb
+          persist-credentials: false
+
+      - name: Verify fixed source SHA and record carrier identity
+        shell: pwsh
+        env:
+          CARRIER_SHA: ${{ github.sha }}
+        run: |
+          $source = git rev-parse HEAD
+          if ($source -ne 'dbfc490c9addf56509567561779bd1859c3637eb') {
+            Write-Error "checked-out source is $source, not dbfc490c9addf56509567561779bd1859c3637eb"
+            exit 1
+          }
+          "carrier_ref=${{ github.ref }}"
+          "carrier_sha=$env:CARRIER_SHA"
+          "source_sha=$source"
+          "carrier_ref=${{ github.ref }}" >> $env:GITHUB_STEP_SUMMARY
+          "carrier_sha=$env:CARRIER_SHA" >> $env:GITHUB_STEP_SUMMARY
+          "source_sha=$source" >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # Same exact-pin path as the ordinary Windows rc.2 leg: exercise the strict
+      # 0.2.2-rc.2 family, not a floating install.
+      - name: Pin the tree to the dsh 0.2.2-rc.2 line
+        shell: pwsh
+        run: |
+          node scripts/ci-pin-line.mjs 0.2.2-rc.2
+          Remove-Item package-lock.json -Force
+
+      - name: Install
+        run: npm install --no-audit --no-fund
+
+      - name: Install pnpm for the packed smoke
+        run: npm install -g pnpm@10 --no-audit --no-fund
+
+      - name: Build
+        run: npm run build
+
+      # Readback of the existing disable switch. `loadDiagnosticsConfig()` must
+      # return enabled=false and the real publish entry point must return
+      # `disabled` without constructing a transport.
+      - name: Prove optional remote publisher is disabled
+        shell: pwsh
+        run: |
+          $code = @'
+          const { loadDiagnosticsConfig } = await import('./lib/diagnostics/config.js')
+          const { createDiagnosticIncident, publishDiagnosticFailure } = await import('./lib/diagnostics/index.js')
+          const config = await loadDiagnosticsConfig()
+          if (config.enabled !== false) {
+            console.error(`FAIL: diagnostics enabled=${config.enabled}; remote publisher could run`)
+            process.exit(1)
+          }
+          const result = await publishDiagnosticFailure({
+            kind: 'probe-failure',
+            failureCode: 'PROBE_ASSERTION',
+            phase: 'probe',
+            exitCode: 1,
+            problemClasses: ['ASSERTION'],
+            incidentId: createDiagnosticIncident(),
+          }, { maxWaitMs: 1500 })
+          if (result.state !== 'disabled') {
+            console.error(`FAIL: publish returned ${result.state}; expected disabled`)
+            process.exit(1)
+          }
+          console.log('remote-publisher=DISABLED config.enabled=false publish.state=disabled')
+          '@
+          $code | Out-File -FilePath "$env:RUNNER_TEMP/publisher-readback.mjs" -Encoding utf8
+          node "$env:RUNNER_TEMP/publisher-readback.mjs"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          'DISABLED' | Out-File -FilePath "$env:RUNNER_TEMP/remote-publisher.txt" -Encoding ascii
+
+      # Packed artifact, synthetic throwaway home, original assertions. The
+      # observation collector treats missing/partial/invalid evidence as a probe
+      # problem; this step is not allowed to weaken or skip that.
+      - name: Packed-artifact ConPTY smoke (observation armed)
+        id: packed
+        continue-on-error: true
+        shell: pwsh
+        timeout-minutes: 40
+        env:
+          PROBE_DIAG_ALWAYS: '1'
+          PROBE_DIAG_DIR: ${{ github.workspace }}/.ci-diagnostics/packed
+          PROBE_OBS_DIR: ${{ github.workspace }}/.ci-diagnostics/packed/observation
+        run: |
+          node scripts/artifact-smoke.mjs
+          $rc = $LASTEXITCODE
+          "packed_probe_exit=$rc" | Out-File -FilePath "$env:RUNNER_TEMP/winrc2-packed-exit.txt" -Encoding ascii
+          "packed_probe_exit=$rc" >> $env:GITHUB_STEP_SUMMARY
+          exit $rc
+
+      # Explicit file allowlist only. Screen, transcript, versions, raw args and
+      # environment stay on the runner; the whole .ci-diagnostics directory is
+      # never uploaded.
+      - name: Upload explicit evidence allowlist
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: winrc2-carrier-${{ github.run_id }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 3
+          path: |
+            .ci-diagnostics/packed/tui-setup-probe-*/diagnostics.json
+            .ci-diagnostics/packed/tui-setup-probe-*/observation-summary.json
+            .ci-diagnostics/packed/tui-setup-probe-*/obs-launcher-*.jsonl
+            .ci-diagnostics/packed/tui-setup-probe-*/obs-host-*.jsonl
+
+      - name: Carrier verdict
+        if: always()
+        shell: pwsh
+        run: |
+          "packed=${{ steps.packed.outcome }}"
+          if ('${{ steps.packed.outcome }}' -ne 'success') {
+            Write-Error "packed smoke outcome is ${{ steps.packed.outcome }}; carrier is not green"
+            exit 1
+          }
