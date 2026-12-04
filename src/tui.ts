@@ -231,6 +231,7 @@ import {
   windowTranscript,
 } from './rows.js'
 import { detachFromSshSession, DisplayHost, isTuiHostProcess, resolveDshHome, sessionSockPath } from './display-sock.js'
+import { observe, type ObservationOutcome } from './observation.js'
 import {
   displayHomePath,
   envFileName,
@@ -3474,7 +3475,11 @@ export class SshTui {
    * already dead: DECSET restore is best-effort and never throws.
    */
   detachDisplay(): void {
-    if (this.displayDetached) return
+    if (this.displayDetached) {
+      observe('display.detach.skip', { lineMode: this.lineMode, detached: true })
+      return
+    }
+    observe('display.detach.enter', { lineMode: this.lineMode, detached: false })
     if (this.renderTimer !== undefined) clearInterval(this.renderTimer)
     this.renderTimer = undefined
     if (this.feedbackTimer !== undefined) clearTimeout(this.feedbackTimer)
@@ -3524,11 +3529,16 @@ export class SshTui {
       }
     }
     this.displayDetached = true
+    observe('display.detach.exit', { lineMode: this.lineMode })
   }
 
   /** Restore the terminal and drop event wiring. Does not flush or exit. */
   async dispose(): Promise<void> {
     if (this.disposed) return
+    observe('tui.dispose.enter', {
+      host: this.displayHost !== undefined,
+      dialogs: Math.min(64, this.dialogQueue.length + (this.dialog === undefined ? 0 : 1)),
+    })
     this.disposed = true
     this.exiting = true
     this.clearDetachedIdleTimer()
@@ -3568,9 +3578,22 @@ export class SshTui {
     this.userQuestionDisposer?.()
     this.userQuestionDisposer = undefined
     this.detachDisplay()
+    observe('tui.dispose.detach.after')
     const host = this.displayHost
     this.displayHost = undefined
-    if (host !== undefined) await host.close()
+    if (host !== undefined) {
+      observe('tui.dispose.host.before', { host: true })
+      let outcome: ObservationOutcome = 'ok'
+      try {
+        await host.close()
+      } catch (error) {
+        outcome = 'error'
+        throw error
+      } finally {
+        observe('tui.dispose.host.after', { outcome })
+      }
+    }
+    observe('tui.dispose.exit')
   }
 
   /**
@@ -15442,13 +15465,20 @@ export class SshTui {
    */
   private async onboardDone(text: string): Promise<void> {
     const profile = profileFromArgv()
+    const hmr = this.ctx.get('hmr') as { runExclusive?: (run: () => Promise<void>) => Promise<void> } | undefined
+    observe('onboard.enter', { hmr: hmr?.runExclusive !== undefined })
     let repairNote: string | undefined
+    let repairOutcome: 'present' | 'written' | 'failed' = 'present'
     const finish = async (): Promise<void> => {
+      observe('onboard.finish.enter')
       try {
         // The wizard wrote settings and the model selection through the profile
         // patch. Only after those writes are complete does the agent-plane repair
         // run, so it cannot be undone by the wizard's own patch update.
+        observe('onboard.patch.before')
         const repaired = await this.ensureProfileAgentPlane(profile)
+        repairOutcome = repaired
+        observe('onboard.patch.after', { outcome: repaired })
         if (repaired === 'written') {
           repairNote = t('onboard.agentPlaneAdded', {
             path: rosterPatchPath(resolveDshHome(), profile),
@@ -15464,11 +15494,14 @@ export class SshTui {
           })
         }
       } catch (error) {
+        repairOutcome = 'failed'
+        observe('onboard.patch.after', { outcome: 'failed' })
         repairNote = t('onboard.agentPlaneFailed', {
           error: errorChain(error),
           path: rosterPatchPath(resolveDshHome(), profile),
         })
       }
+      observe('onboard.paint.before')
       this.pushRow(represent('command-status', { kind: 'system', text }))
       if (repairNote !== undefined) {
         this.pushRow(represent('runtime-warning', { kind: 'system', text: repairNote }))
@@ -15484,19 +15517,31 @@ export class SshTui {
       this.onboarding = undefined
       this.closeScreen()
       this.paint()
+      observe('onboard.paint.after')
+      observe('onboard.exit', { outcome: repairOutcome })
     }
-    const hmr = this.ctx.get('hmr') as { runExclusive?: (run: () => Promise<void>) => Promise<void> } | undefined
     if (hmr?.runExclusive === undefined) {
+      observe('onboard.hmr.skip')
       await finish()
       return
     }
     let started = false
     try {
+      observe('onboard.hmr.enter')
       await hmr.runExclusive(async () => {
         started = true
         await finish()
       })
+      observe('onboard.hmr.exit', { outcome: 'ok' })
     } catch (error) {
+      const nested = !started && error instanceof Error
+        && /HMR transactions cannot be nested/u.test(error.message)
+      const disposed = !started && error instanceof Error
+        && /HMR is disposed/u.test(error.message)
+      observe('onboard.hmr.error', {
+        outcome: nested ? 'nested' : disposed ? 'disposed' : 'error',
+        started,
+      })
       if (!started && error instanceof Error
         && /HMR transactions cannot be nested|HMR is disposed/u.test(error.message)) {
         await finish()

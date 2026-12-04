@@ -21,11 +21,13 @@
  *
  * Exit code 0 means every assertion passed; the captured stream is printed on failure.
  */
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import process from 'node:process'
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 
 import { provisionProbeCredential } from './probe-home.mjs'
@@ -353,6 +355,142 @@ function rowsOf(chunk) {
   return [...chunk.matchAll(/\x1b\[(\d+);1H/gu)].map(match => Number(match[1]))
 }
 
+/** The only process directories the observation collector will read. */
+const OBSERVATION_PHASES = ['first-run', 'configured-boot', 'resumed-save']
+const OBSERVATION_FILE = /^obs-(launcher|host)-[0-9a-f]{16}\.jsonl$/u
+const OBSERVATION_MAX_FILES_PER_PHASE = 8
+const OBSERVATION_BUNDLE_SCHEMA = 'dsh-ssh-tui/tui-observation-bundle/v1'
+
+/**
+ * Copy only schema-valid observation files into the sanitised evidence bundle.
+ *
+ * This is a gate, not a pass-through: an unreadable, oversized, malformed or
+ * mixed-process file is named by fixed class and never copied. Missing files
+ * leave `EMPTY` (UNKNOWN), never green. The HMR watcher/reconcile boundary is
+ * upstream and marked `NOT_MEASURED` rather than monkey-patched.
+ */
+async function collectObservationEvidence(bundleDir, root, configError) {
+  const summary = {
+    schema: OBSERVATION_BUNDLE_SCHEMA,
+    state: 'NOT_MEASURED',
+    capturedAt: new Date().toISOString(),
+    hmrBoundary: 'NOT_MEASURED',
+    files: [],
+    errors: [],
+  }
+  try {
+    if (configError !== undefined) {
+      summary.state = 'INVALID'
+      summary.errors.push(configError)
+    } else if (root !== undefined) {
+      const observation = await import('../lib/observation.js')
+      summary.limits = {
+        maxEvents: observation.OBSERVATION_MAX_EVENTS,
+        maxBytes: observation.OBSERVATION_MAX_BYTES,
+      }
+      let valid = 0
+      let invalid = 0
+      for (const phase of OBSERVATION_PHASES) {
+        let entries
+        try {
+          entries = readdirSync(join(root, phase), { withFileTypes: true })
+        } catch (error) {
+          // A phase that never ran has no directory. Any other error means
+          // evidence may exist but is unreadable, which is UNKNOWN, not CAPTURED.
+          if (error?.code !== 'ENOENT') {
+            invalid += 1
+            summary.errors.push(`${phase}:unreadable-dir`)
+          }
+          continue
+        }
+        const files = entries
+          .filter(entry => entry.isFile() && OBSERVATION_FILE.test(entry.name))
+          .sort((a, b) => a.name.localeCompare(b.name))
+        if (files.length > OBSERVATION_MAX_FILES_PER_PHASE) {
+          invalid += files.length - OBSERVATION_MAX_FILES_PER_PHASE
+          summary.errors.push(`${phase}:too-many-files`)
+        }
+        for (const entry of files.slice(0, OBSERVATION_MAX_FILES_PER_PHASE)) {
+          const source = join(root, phase, entry.name)
+          let size
+          try {
+            // Bound the read before allocating: a corrupt giant file must be
+            // rejected by stat, not by reading it into memory first.
+            size = statSync(source).size
+          } catch {
+            invalid += 1
+            summary.errors.push(`${phase}:unreadable`)
+            continue
+          }
+          if (size > observation.OBSERVATION_MAX_BYTES) {
+            invalid += 1
+            summary.errors.push(`${phase}:too-large`)
+            continue
+          }
+          let bytes
+          try {
+            bytes = readFileSync(source)
+          } catch {
+            invalid += 1
+            summary.errors.push(`${phase}:unreadable`)
+            continue
+          }
+          const parsed = observation.parseObservationText(bytes.toString('utf8'))
+          if (!parsed.ok) {
+            invalid += 1
+            summary.errors.push(`${phase}:${parsed.error}`)
+            continue
+          }
+          const roles = new Set(parsed.events.map(event => event.role))
+          const procs = new Set(parsed.events.map(event => event.proc))
+          if (roles.size !== 1 || procs.size !== 1) {
+            invalid += 1
+            summary.errors.push(`${phase}:mixed-process`)
+            continue
+          }
+          // Re-serialise the validated records instead of copying raw bytes:
+          // JSON.parse collapses duplicate keys, so a raw copy could smuggle a
+          // shadowed value past the validator. Canonical bytes are what we hash
+          // and upload.
+          const canonical = Buffer.from(
+            `${parsed.events.map(event => JSON.stringify(event)).join('\n')}\n`,
+            'utf8',
+          )
+          const target = `observation-${phase}-${entry.name}`
+          writeFileSync(join(bundleDir, target), canonical, { mode: 0o600 })
+          const info = observation.summarizeObservation(parsed.events)
+          summary.files.push({
+            phase,
+            file: target,
+            role: [...roles][0],
+            sha256: createHash('sha256').update(canonical).digest('hex'),
+            bytes: canonical.length,
+            events: info.events,
+            seqStart: info.seqStart,
+            seqEnd: info.seqEnd,
+            truncated: info.truncated,
+            counts: info.counts,
+          })
+          valid += 1
+        }
+      }
+      summary.state = valid === 0
+        ? (invalid === 0 ? 'EMPTY' : 'INVALID')
+        : invalid === 0 ? 'CAPTURED' : 'PARTIAL'
+    }
+  } catch {
+    summary.state = 'INVALID'
+    summary.errors.push('collector-error')
+  }
+  try {
+    writeFileSync(join(bundleDir, 'observation-summary.json'), `${JSON.stringify(summary, null, 2)}\n`, { mode: 0o600 })
+  } catch {
+    // The diagnostic bundle is still the primary failure record; a failed
+    // observation summary must not turn a red probe green or hide its cause.
+  }
+  return summary
+}
+
 async function runProbe(argv) {
   const keep = argv.includes('--keep')
   const home = process.env.PROBE_HOME ?? process.env.DSH_HOME
@@ -363,6 +501,20 @@ async function runProbe(argv) {
   // The real operator home can appear in a pasted value or a resolved path; every
   // derived failure excerpt is checked against it before it is written or printed.
   const knownHome = process.env.HOME ?? process.env.USERPROFILE
+  // Observation is opt-in at the probe level too. An absolute directory is the
+  // only accepted shape: a relative one would depend on each child's cwd, which
+  // would make the evidence set ambiguous. A bad value is recorded as INVALID,
+  // never silently treated as a successful capture.
+  const observationRootRaw = process.env.PROBE_OBS_DIR
+  const observationRoot = observationRootRaw !== undefined && observationRootRaw !== '' && isAbsolute(observationRootRaw)
+    ? observationRootRaw
+    : undefined
+  const observationConfigError = observationRootRaw === undefined || observationRootRaw === ''
+    ? undefined
+    : observationRoot === undefined ? 'relative-path' : undefined
+  const observationEnv = phase => observationRoot === undefined
+    ? { DSH_TUI_OBS: '0', DSH_TUI_OBS_DIR: '' }
+    : { DSH_TUI_OBS: '1', DSH_TUI_OBS_DIR: join(observationRoot, phase) }
   const pty = await loadPty()
   if (pty === undefined) {
     console.log('SKIP: node-pty is unavailable, so the wizard cannot be driven on a PTY here')
@@ -377,6 +529,7 @@ async function runProbe(argv) {
     cwd: process.cwd(),
     env: {
       ...process.env,
+      ...observationEnv('first-run'),
       DSH_HOME: home,
       TERM: 'xterm-256color',
       DSH_TUI_NO_UPDATE_CHECK: '1',
@@ -639,6 +792,7 @@ async function runProbe(argv) {
       cwd: process.cwd(),
       env: {
         ...process.env,
+        ...observationEnv('configured-boot'),
         DSH_HOME: home,
         TERM: 'xterm-256color',
         DSH_TUI_NO_UPDATE_CHECK: '1',
@@ -706,6 +860,7 @@ async function runProbe(argv) {
         cwd: process.cwd(),
         env: {
           ...process.env,
+          ...observationEnv('resumed-save'),
           DSH_HOME: home,
           TERM: 'xterm-256color',
           DSH_TUI_NO_UPDATE_CHECK: '1',
@@ -853,8 +1008,23 @@ async function runProbe(argv) {
   // run too; CI uploads the packet only on failure, so the default stays `failure`.
   // Every problem is built from whole values above; this last pass is the fail-closed
   // guard for a caller-side mistake, not a licence to slice before sanitising.
+  const observationRequested = observationRoot !== undefined || observationConfigError !== undefined
+  let observation
+  let observationStaging
+  if (observationRequested) {
+    try {
+      observationStaging = mkdtempSync(join(tmpdir(), 'dsh-tui-observation-'))
+      observation = await collectObservationEvidence(observationStaging, observationRoot, observationConfigError)
+      if (observation.state !== 'CAPTURED') {
+        problems.push(`observation evidence is ${observation.state}; missing, partial or invalid evidence is UNKNOWN, not pass`)
+      }
+    } catch {
+      observation = { state: 'INVALID', files: [], hmrBoundary: 'NOT_MEASURED' }
+      problems.push('observation evidence collector failed; missing evidence is UNKNOWN, not pass')
+    }
+  }
   const reportedProblems = problems.map(problem => safeDetail(String(problem), 64 * 1024, { home: knownHome }))
-  if (problems.length > 0 || process.env.PROBE_DIAG_ALWAYS === '1') {
+  if (problems.length > 0 || process.env.PROBE_DIAG_ALWAYS === '1' || observationRequested) {
     // The packet is written before anything is printed so a truncated log still
     // points at the directory CI uploaded.
     try {
@@ -880,9 +1050,19 @@ async function runProbe(argv) {
         runtime: runtimeFacts(),
         home: knownHome,
       })
-      if (problems.length > 0) await publishRemoteProbeFailure()
       const say = problems.length > 0 ? console.error : console.log
       say(diagnosticLine(bundle.dir))
+      if (observationRequested && observation !== undefined && observationStaging !== undefined) {
+        for (const name of readdirSync(observationStaging)) {
+          copyFileSync(join(observationStaging, name), join(bundle.dir, name))
+        }
+        say(`observation: ${observation.state} (${observation.files.length} files; hmr ${observation.hmrBoundary})`)
+      }
+      if (observationStaging !== undefined) {
+        try { rmSync(observationStaging, { recursive: true, force: true }) } catch { /* temp cleanup only */ }
+        observationStaging = undefined
+      }
+      if (problems.length > 0) await publishRemoteProbeFailure()
       if (problems.length > 0) {
         // The launcher/Host distinction and the stage timings are the first things a
         // reader needs; they are fixed labels and counts, never a lock or a path.
@@ -902,6 +1082,15 @@ async function runProbe(argv) {
       }
     } catch (error) {
       console.error(`diagnostics: could not write the bundle under ${DIAGNOSTIC_LOCATION}: ${bundleErrorDetail(error, knownHome)}`)
+      if (observationStaging !== undefined) {
+        try { rmSync(observationStaging, { recursive: true, force: true }) } catch { /* temp cleanup only */ }
+        observationStaging = undefined
+      }
+      if (observationRequested) {
+        const problem = 'observation evidence bundle could not be written; missing evidence is UNKNOWN, not pass'
+        problems.push(problem)
+        reportedProblems.push(problem)
+      }
     }
   }
   if (problems.length > 0) {

@@ -12,6 +12,8 @@
  * any leftover launcher from an older release that would ignore it.
  */
 
+import { observe } from './observation.js'
+
 /** Why one relay session ended. */
 export type RelayReason = 'goodbye' | 'host-closed' | 'signal' | 'replaced'
 
@@ -261,14 +263,35 @@ export function createAttacher(deps: AttacherDeps): Attacher {
     // over the screen. The error path below used to skip this and leave the
     // TTY echoing for the whole recovery wait.
     deps.quiet()
+    observe('relay.start', { announce })
     const startedAt = now()
     let result: { reason: RelayReason }
     try {
       result = await deps.relay(sock, seed, announce)
     } catch (error) {
-      if (!recover || !attachPeerVanished(error, now() - startedAt)) throw error
+      const elapsed = now() - startedAt
+      const elapsedMs = Math.max(0, Math.min(3_600_000, Math.round(elapsed)))
+      const peerVanished = attachPeerVanished(error, elapsed)
+      observe('relay.error', {
+        outcome: peerVanished ? 'peer-vanished' : 'error',
+        elapsedMs,
+      })
+      if (!recover || !peerVanished) throw error
       await recoverAttach(sessionId)
       return
+    }
+    const elapsed = now() - startedAt
+    const elapsedMs = Math.max(0, Math.min(3_600_000, Math.round(elapsed)))
+    observe('relay.exit', {
+      reason: result.reason,
+      elapsedMs,
+      recovered: recover,
+    })
+    if (result.reason === 'host-closed') {
+      observe('relay.host_closed', {
+        elapsedMs,
+        recovered: recover && elapsed < ATTACH_RECOVERY_WINDOW_MS,
+      })
     }
     if (result.reason === 'replaced') {
       // A newer Display claimed this session — the user opened another window
@@ -287,16 +310,18 @@ export function createAttacher(deps: AttacherDeps): Attacher {
       // the shell, which echoes them as `^[[17;1R` — the garbage the user sees
       // on top of the shell prompt right after a launch.
       deps.quiet()
+      observe('launcher.exit.request', { code: 0, reason: result.reason })
       deps.exit(0)
       return
     }
-    if (recover && result.reason === 'host-closed' && now() - startedAt < ATTACH_RECOVERY_WINDOW_MS) {
+    if (recover && result.reason === 'host-closed' && elapsed < ATTACH_RECOVERY_WINDOW_MS) {
       // Accepted, then closed with no goodbye: the Host we reached was on its
       // way out. A second manual attempt used to be the only way in.
       await recoverAttach(sessionId)
       return
     }
     deps.quiet()
+    observe('launcher.exit.request', { code: 0, reason: result.reason })
     deps.exit(0)
   }
 
