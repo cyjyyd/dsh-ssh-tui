@@ -320,6 +320,145 @@ test('success marker and exit request persist even when no exit observation foll
   }
 })
 
+test('duplicate-key scanner decodes keys before comparison and fails closed on bad escapes', async () => {
+  const { createExitObservation, validateExitObservation } = await helper()
+  let tick = 0
+  const observation = createExitObservation({
+    producer: 'artifact-smoke',
+    now: () => 10 * tick++,
+    wallClock: () => new Date('2026-12-02T22:00:00.000Z'),
+  })
+  observation.record('wrapper.spawn', { pair: 'wrapper.exit', subject: 'tui-setup-probe' })
+  observation.record('wrapper.exit', {
+    pair: 'wrapper.spawn', subject: 'tui-setup-probe',
+    code: 0, signal: null, errorCategory: 'NONE', observation: 'OBSERVED',
+  })
+  const raw = JSON.stringify(observation.document())
+
+  // Escape-equivalent duplicate at the root: JSON.parse keeps the later member,
+  // so the raw scanner must decode before it decides whether the key repeated.
+  const escaped = `{"produc\\u0065r":"harmless",${raw.slice(1)}`
+  assert.throws(() => validateExitObservation(escaped), /duplicate-key/u)
+
+  // Nested object: the same check must apply at every object depth.
+  const nested = raw.replace('"identity":{"state":"NOT_MEASURED"}',
+    '"identity":{"st\\u0061te":"NOT_MEASURED","state":"NOT_MEASURED"}')
+  assert.notEqual(nested, raw)
+  assert.throws(() => validateExitObservation(nested), /duplicate-key/u)
+
+  // Different spellings of the same quoted character are one decoded key.
+  assert.throws(() => validateExitObservation('{"a\\"b":1,"a\\u0022b":2}'), /duplicate-key/u)
+  assert.throws(() => validateExitObservation('{"bad\\x":1}'), /malformed-json/u)
+  assert.throws(() => validateExitObservation('{"bad\\u12":1}'), /malformed-json/u)
+
+  // A literal duplicate is still rejected, and one escaped spelling alone is valid.
+  assert.throws(() => validateExitObservation(`{"schema":"dup",${raw.slice(1)}`), /duplicate-key/u)
+  validateExitObservation(raw.replace('"producer":', '"produc\\u0065r":'))
+})
+
+test('wrapper invocations are ordered and consumed one-to-one', async () => {
+  const { createExitObservation, validateExitObservation } = await helper()
+  let tick = 0
+  const make = records => {
+    tick = 0
+    const observation = createExitObservation({
+      producer: 'artifact-smoke',
+      now: () => 10 * tick++,
+      wallClock: () => new Date('2026-12-02T22:00:00.000Z'),
+    })
+    for (const [event, fields] of records) observation.record(event, { ...fields })
+    return observation.document()
+  }
+  const spawn = subject => ['wrapper.spawn', { pair: 'wrapper.exit', subject }]
+  const exit = subject => ['wrapper.exit', {
+    pair: 'wrapper.spawn', subject,
+    code: 0, signal: null, errorCategory: 'NONE', observation: 'OBSERVED',
+  }]
+  const error = subject => ['wrapper.error', { pair: 'wrapper.spawn', subject, errorCategory: 'OTHER' }]
+
+  validateExitObservation(make([spawn('tui-setup-probe'), exit('tui-setup-probe')]))
+  validateExitObservation(make([
+    spawn('tui-setup-probe'), exit('tui-setup-probe'),
+    spawn('tui-setup-probe'), exit('tui-setup-probe'),
+  ]))
+  validateExitObservation(make([spawn('tui-setup-probe'), exit('tui-setup-probe'), error('tui-setup-probe')]))
+  validateExitObservation(make([spawn('tui-setup-probe'), error('tui-setup-probe')]))
+  validateExitObservation(make([
+    spawn('tui-setup-probe'), exit('tui-setup-probe'),
+    spawn('tui-paste-probe'), exit('tui-paste-probe'),
+  ]))
+
+  assert.throws(() => validateExitObservation(make([exit('tui-setup-probe'), spawn('tui-setup-probe')])), /unpaired/u)
+  assert.throws(() => validateExitObservation(make([
+    spawn('tui-setup-probe'), spawn('tui-setup-probe'), exit('tui-setup-probe'),
+  ])), /unpaired/u)
+  assert.throws(() => validateExitObservation(make([
+    spawn('tui-setup-probe'), exit('tui-setup-probe'), exit('tui-setup-probe'),
+  ])), /unpaired/u)
+  assert.throws(() => validateExitObservation(make([spawn('tui-setup-probe'), exit('tui-paste-probe')])), /unpaired/u)
+  assert.throws(() => validateExitObservation(make([spawn('tui-setup-probe')])), /unpaired/u)
+  assert.throws(() => validateExitObservation(make([
+    spawn('tui-setup-probe'), error('tui-setup-probe'), exit('tui-setup-probe'),
+  ])), /unpaired/u)
+  assert.throws(() => validateExitObservation(make([
+    spawn('tui-setup-probe'), exit('tui-setup-probe'), error('tui-setup-probe'), error('tui-setup-probe'),
+  ])), /unpaired/u)
+  assert.throws(() => validateExitObservation(make([
+    spawn('tui-setup-probe'), spawn('tui-paste-probe'), exit('tui-paste-probe'),
+  ])), /unpaired/u)
+})
+
+test('outer request/observed are unique and ordered; partial documents stay UNKNOWN', async () => {
+  const { createExitObservation, validateExitObservation } = await helper()
+  const make = steps => {
+    let tick = 0
+    const observation = createExitObservation({
+      producer: 'tui-setup-probe',
+      now: () => 10 * tick++,
+      wallClock: () => new Date('2026-12-02T22:00:00.000Z'),
+    })
+    for (const step of steps) step(observation)
+    return observation.document()
+  }
+  const request = observation => observation.requestExit(0)
+  const observed = observation => observation.observeExit({ code: 0, signal: null, errorCategory: 'NONE' })
+  const marker = observation => observation.record('probe.success.marker')
+
+  const normal = make([request, observed])
+  validateExitObservation(normal)
+  assert.equal(normal.observation, 'OBSERVED')
+  assert.equal(normal.ordering, 'SAME_PROCESS')
+
+  const requestOnly = make([request])
+  validateExitObservation(requestOnly)
+  assert.equal(requestOnly.observation, 'UNKNOWN')
+  assert.equal(requestOnly.ordering, 'UNKNOWN')
+
+  const observedOnly = make([observed])
+  validateExitObservation(observedOnly)
+  assert.equal(observedOnly.observation, 'OBSERVED')
+  assert.equal(observedOnly.ordering, 'UNKNOWN')
+
+  const markerOnly = make([marker])
+  validateExitObservation(markerOnly)
+  assert.equal(markerOnly.observation, 'UNKNOWN')
+  assert.equal(markerOnly.ordering, 'UNKNOWN')
+
+  const markerThenRequest = make([marker, request])
+  validateExitObservation(markerThenRequest)
+  assert.equal(markerThenRequest.ordering, 'UNKNOWN')
+
+  // The builder's label is not evidence: validation must reject the reversal
+  // even though document() reported SAME_PROCESS from mere presence.
+  const reversed = make([observed, request])
+  assert.equal(reversed.ordering, 'SAME_PROCESS')
+  assert.throws(() => validateExitObservation(reversed), /exit-state/u)
+
+  assert.throws(() => validateExitObservation(make([request, request, observed])), /exit-state/u)
+  assert.throws(() => validateExitObservation(make([request, observed, observed])), /exit-state/u)
+  assert.throws(() => validateExitObservation(make([request, request])), /exit-state/u)
+})
+
 test('probe hook is default-off and writes only when explicitly enabled', {
   skip: !existsSync(join(REPO, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'))
     || !existsSync(join(REPO, 'lib', 'platform.js')),

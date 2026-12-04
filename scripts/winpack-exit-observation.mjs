@@ -141,10 +141,50 @@ function validateEvent(event, spec, expectedSeq, previousElapsed) {
 }
 
 /**
+ * Decode one JSON string token so two spellings of the same member name compare
+ * equal (for example `a` and `\u0061`). A malformed escape fails closed here
+ * rather than falling through to `JSON.parse`, which would accept the last
+ * duplicate. `start` is the first character after the opening quote and `end`
+ * is the closing quote index.
+ */
+function decodeJsonKey(text, start, end) {
+  let decoded = ''
+  for (let index = start; index < end; index += 1) {
+    const character = text[index]
+    if (character !== '\\') {
+      decoded += character
+      continue
+    }
+    index += 1
+    if (index >= end) throw new Error('malformed-json')
+    switch (text[index]) {
+      case '"': decoded += '"'; break
+      case '\\': decoded += '\\'; break
+      case '/': decoded += '/'; break
+      case 'b': decoded += '\b'; break
+      case 'f': decoded += '\f'; break
+      case 'n': decoded += '\n'; break
+      case 'r': decoded += '\r'; break
+      case 't': decoded += '\t'; break
+      case 'u': {
+        const hex = text.slice(index + 1, index + 5)
+        if (!/^[0-9a-fA-F]{4}$/u.test(hex)) throw new Error('malformed-json')
+        decoded += String.fromCharCode(Number.parseInt(hex, 16))
+        index += 4
+        break
+      }
+      default: throw new Error('malformed-json')
+    }
+  }
+  return decoded
+}
+
+/**
  * A bounded JSON duplicate-key scanner. `JSON.parse` keeps the last member, so a
- * duplicate must be rejected from the raw text before parsing. It only tracks
- * member names inside objects; a full parser is not needed and every byte is
- * passed to `JSON.parse` afterwards.
+ * duplicate must be rejected from the raw text before parsing. Member names are
+ * decoded first, so nested objects and escape-equivalent spellings are rejected
+ * as the same key. It only tracks member names inside objects; a full parser is
+ * not needed and every byte is passed to `JSON.parse` afterwards.
  */
 export function assertNoDuplicateKeys(text) {
   if (typeof text !== 'string') throw new Error('invalid-json')
@@ -154,23 +194,24 @@ export function assertNoDuplicateKeys(text) {
   while (index < text.length) {
     const character = text[index]
     if (character === '"') {
-      const start = index
-      index += 1
+      const start = index + 1
+      index = start
+      let closed = false
       while (index < text.length) {
         if (text[index] === '\\') { index += 2; continue }
-        if (text[index] === '"') { index += 1; break }
+        if (text[index] === '"') { closed = true; break }
         index += 1
       }
-      let lookahead = index
+      if (!closed) return
+      let lookahead = index + 1
       while (lookahead < text.length && ' \t\n\r'.includes(text[lookahead])) lookahead += 1
-      if (text[lookahead] === ':' && stack.length > 0) {
+      if (text[lookahead] === ':' && stack.length > 0 && stack[stack.length - 1] instanceof Set) {
         const members = stack[stack.length - 1]
-        if (members instanceof Set) {
-          const key = text.slice(start + 1, index - 1)
-          if (members.has(key)) throw new Error('duplicate-key')
-          members.add(key)
-        }
+        const key = decodeJsonKey(text, start, index)
+        if (members.has(key)) throw new Error('duplicate-key')
+        members.add(key)
       }
+      index += 1
       continue
     }
     if (character === '{') {
@@ -253,6 +294,49 @@ function assertSafeFile(baseDir, file) {
   return stat
 }
 
+/**
+ * Wrapper invocations are sequential and one-to-one. One `wrapper.spawn` opens
+ * exactly one invocation; `wrapper.exit` or `wrapper.error` consumes it once.
+ * A `wrapper.exit` may be followed immediately by one `wrapper.error` for the
+ * same invocation (the producer records the classified error detail after the
+ * exit event). Repeated invocations of the same subject are valid only after
+ * the previous invocation is fully closed. Adjacency is the documented
+ * same-invocation boundary; no synthetic identifier is added.
+ */
+function assertWrapperInvocations(events) {
+  let open
+  let closedByExit
+  for (const [index, event] of events.entries()) {
+    if (event.event === 'wrapper.spawn') {
+      if (open !== undefined) throw new Error('unpaired')
+      open = { subject: event.subject }
+      closedByExit = undefined
+      continue
+    }
+    if (event.event === 'wrapper.exit') {
+      if (open === undefined || open.subject !== event.subject) throw new Error('unpaired')
+      open = undefined
+      closedByExit = { subject: event.subject, index }
+      continue
+    }
+    if (event.event === 'wrapper.error') {
+      if (open !== undefined && open.subject === event.subject) {
+        open = undefined
+        closedByExit = undefined
+        continue
+      }
+      if (closedByExit !== undefined && closedByExit.subject === event.subject
+        && closedByExit.index === index - 1) {
+        closedByExit = undefined
+        continue
+      }
+      throw new Error('unpaired')
+    }
+    closedByExit = undefined
+  }
+  if (open !== undefined) throw new Error('unpaired')
+}
+
 /** Validate a document object or raw JSON text. Every failure is a fixed token. */
 export function validateExitObservation(input) {
   let value = input
@@ -289,22 +373,15 @@ export function validateExitObservation(input) {
   }
   if (value.events[0].event !== 'outer.spawn') throw new Error('invalid-events')
 
-  const find = name => value.events.find(event => event.event === name)
-  const request = find('outer.exit.request')
-  const observed = find('outer.exit.observed')
-  for (const event of value.events) {
-    if (event.event === 'wrapper.spawn') {
-      const subject = event.subject
-      const closed = value.events.some(candidate => (candidate.event === 'wrapper.exit' || candidate.event === 'wrapper.error')
-        && candidate.subject === subject)
-      if (!closed) throw new Error('unpaired')
-    }
-    if (event.event === 'wrapper.exit' || event.event === 'wrapper.error') {
-      const subject = event.subject
-      if (!value.events.some(candidate => candidate.event === 'wrapper.spawn' && candidate.subject === subject)) {
-        throw new Error('unpaired')
-      }
-    }
+  assertWrapperInvocations(value.events)
+
+  const requests = value.events.filter(event => event.event === 'outer.exit.request')
+  const observedEvents = value.events.filter(event => event.event === 'outer.exit.observed')
+  if (requests.length > 1 || observedEvents.length > 1) throw new Error('exit-state')
+  const request = requests[0]
+  const observed = observedEvents[0]
+  if (request !== undefined && observed !== undefined && observed.seq <= request.seq) {
+    throw new Error('exit-state')
   }
 
   exactKeys(value.exit, EXIT_KEYS)
