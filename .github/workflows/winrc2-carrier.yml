@@ -1,6 +1,6 @@
 name: winrc2-carrier
 
-# #94 DEV091-MAIN.WINRC2.CARRIER.PREP — isolated staging-only carrier.
+# #94 DEV091-MAIN.WINRC2.CARRIER.F1 — isolated staging-only carrier.
 #
 # NOT release evidence and NOT part of the 16-leg matrix. The only trigger is a
 # future, currently nonexistent activation ref. Pushing this workflow to the
@@ -26,7 +26,7 @@ jobs:
     env:
       # Existing explicit disable switch: environment `0` wins over a config-file
       # `enabled: true` (src/diagnostics/config.ts boolEnv/envEnabled). The
-      # readback step below proves the optional remote publisher returns
+      # offline readback below proves the optional remote publisher returns
       # `disabled` before any transport is constructed (src/diagnostics/index.ts).
       DSH_DIAGNOSTICS_UPLOAD: '0'
       DSH_TUI_NO_UPDATE_CHECK: '1'
@@ -75,38 +75,94 @@ jobs:
       - name: Build
         run: npm run build
 
-      # Readback of the existing disable switch. `loadDiagnosticsConfig()` must
-      # return enabled=false and the real publish entry point must return
-      # `disabled` without constructing a transport.
-      - name: Prove optional remote publisher is disabled
+      # Readback of the existing disable switch, with the script deliberately
+      # written to a RUNNER_TEMP directory separate from the workspace. Imports
+      # use absolute file URLs resolved from GITHUB_WORKSPACE, so the real built
+      # modules are loaded even when the script and cwd are elsewhere. A synthetic
+      # config-file with enabled:true plus env DSH_DIAGNOSTICS_UPLOAD=0 must still
+      # resolve to disabled, and the sentinel transport must never be touched.
+      - name: Prove optional remote publisher is disabled (offline, split temp)
         shell: pwsh
         run: |
+          $root = Join-Path $env:RUNNER_TEMP 'winrc2-publisher-readback'
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          $homeDir = Join-Path $root 'home'
+          $configDir = Join-Path $homeDir 'tui-diagnostics'
+          New-Item -ItemType Directory -Force -Path $configDir | Out-Null
+          '{"enabled": true}' | Out-File -FilePath (Join-Path $configDir 'config.json') -Encoding ascii
+          $env:DSH_HOME = $homeDir
+          $env:DSH_DIAGNOSTICS_CONFIG = Join-Path $configDir 'config.json'
           $code = @'
-          const { loadDiagnosticsConfig } = await import('./lib/diagnostics/config.js')
-          const { createDiagnosticIncident, publishDiagnosticFailure } = await import('./lib/diagnostics/index.js')
-          const config = await loadDiagnosticsConfig()
-          if (config.enabled !== false) {
-            console.error(`FAIL: diagnostics enabled=${config.enabled}; remote publisher could run`)
-            process.exit(1)
+          import { readFileSync } from 'node:fs'
+          import { join } from 'node:path'
+          import { pathToFileURL } from 'node:url'
+
+          const fail = message => {
+            console.error(`FAIL: ${message}`)
+            process.exitCode = 1
           }
-          const result = await publishDiagnosticFailure({
-            kind: 'probe-failure',
-            failureCode: 'PROBE_ASSERTION',
-            phase: 'probe',
-            exitCode: 1,
-            problemClasses: ['ASSERTION'],
-            incidentId: createDiagnosticIncident(),
-          }, { maxWaitMs: 1500 })
-          if (result.state !== 'disabled') {
-            console.error(`FAIL: publish returned ${result.state}; expected disabled`)
-            process.exit(1)
+
+          const workspace = process.env.GITHUB_WORKSPACE
+          if (typeof workspace !== 'string' || workspace.length === 0) {
+            fail('GITHUB_WORKSPACE is not set')
+          } else {
+            const configPath = process.env.DSH_DIAGNOSTICS_CONFIG
+            if (typeof configPath !== 'string' || configPath.length === 0) {
+              fail('DSH_DIAGNOSTICS_CONFIG is not set')
+            } else {
+              let synthetic
+              try {
+                synthetic = JSON.parse(readFileSync(configPath, 'utf8'))
+              } catch {
+                fail('synthetic config is unreadable')
+              }
+              if (synthetic === undefined) {
+                // The failure above already set the exit code; keep the module valid.
+              } else if (synthetic.enabled !== true) {
+                fail(`synthetic config enabled=${synthetic.enabled}; expected true to exercise the env override`)
+              } else if (process.env.DSH_DIAGNOSTICS_UPLOAD !== '0') {
+                fail(`DSH_DIAGNOSTICS_UPLOAD=${process.env.DSH_DIAGNOSTICS_UPLOAD}; expected 0`)
+              } else {
+                const load = relative => import(pathToFileURL(join(workspace, relative)).href)
+                const { loadDiagnosticsConfig } = await load('lib/diagnostics/config.js')
+                const { createDiagnosticIncident, publishDiagnosticFailure } = await load('lib/diagnostics/index.js')
+                const config = await loadDiagnosticsConfig()
+                if (config.enabled !== false) {
+                  fail(`diagnostics enabled=${config.enabled}; remote publisher could run`)
+                } else {
+                  let transportUsed = false
+                  const sentinelTransport = {
+                    upload() {
+                      transportUsed = true
+                      throw new Error('TRANSPORT_CONSTRUCTED_OR_USED')
+                    },
+                    fetch() {
+                      transportUsed = true
+                      throw new Error('TRANSPORT_CONSTRUCTED_OR_USED')
+                    },
+                  }
+                  const result = await publishDiagnosticFailure({
+                    kind: 'probe-failure',
+                    failureCode: 'PROBE_ASSERTION',
+                    phase: 'probe',
+                    exitCode: 1,
+                    problemClasses: ['ASSERTION'],
+                    incidentId: createDiagnosticIncident(),
+                  }, { maxWaitMs: 1500, transport: sentinelTransport })
+                  if (transportUsed) fail('the disabled publisher touched the transport')
+                  if (result.state !== 'disabled') fail(`publish returned ${result.state}; expected disabled`)
+                  if (!transportUsed && result.state === 'disabled') {
+                    console.log('remote-publisher=DISABLED synthetic-config.enabled=true env-upload=0 config.enabled=false publish.state=disabled transport.used=false')
+                  }
+                }
+              }
+            }
           }
-          console.log('remote-publisher=DISABLED config.enabled=false publish.state=disabled')
           '@
-          $code | Out-File -FilePath "$env:RUNNER_TEMP/publisher-readback.mjs" -Encoding utf8
-          node "$env:RUNNER_TEMP/publisher-readback.mjs"
+          $code | Out-File -FilePath (Join-Path $root 'publisher-readback.mjs') -Encoding utf8
+          node (Join-Path $root 'publisher-readback.mjs')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          'DISABLED' | Out-File -FilePath "$env:RUNNER_TEMP/remote-publisher.txt" -Encoding ascii
+          'DISABLED synthetic-config.enabled=true transport.used=false' | Out-File -FilePath (Join-Path $root 'remote-publisher.txt') -Encoding ascii
 
       # Packed artifact, synthetic throwaway home, original assertions. The
       # observation collector treats missing/partial/invalid evidence as a probe
@@ -127,9 +183,360 @@ jobs:
           "packed_probe_exit=$rc" >> $env:GITHUB_STEP_SUMMARY
           exit $rc
 
-      # Explicit file allowlist only. Screen, transcript, versions, raw args and
-      # environment stay on the runner; the whole .ci-diagnostics directory is
-      # never uploaded.
+      # The collector writes the final allowlisted evidence into a hidden
+      # .ci-diagnostics directory, which upload-artifact@v4 excludes by default.
+      # Copy only the four explicit evidence file types into a fresh non-hidden
+      # RUNNER_TEMP directory, rejecting symlinks/path escape/stale roots,
+      # verifying every size and SHA-256 against the collector manifest, and
+      # writing one bounded carrier-manifest.json with carrier/source identities.
+      # CAPTURED is required for green; verified partial files are preserved but
+      # the step still fails. Forbidden screen/transcript/versions files are
+      # never copied.
+      - name: Stage and verify evidence allowlist
+        id: evidence
+        if: always()
+        shell: pwsh
+        env:
+          CARRIER_REF: ${{ github.ref }}
+          CARRIER_SHA: ${{ github.sha }}
+          SOURCE_SHA: dbfc490c9addf56509567561779bd1859c3637eb
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'winrc2-carrier-stage'
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          $code = @'
+          import { createHash } from 'node:crypto'
+          import {
+            appendFileSync,
+            copyFileSync,
+            lstatSync,
+            mkdirSync,
+            readFileSync,
+            readdirSync,
+            realpathSync,
+            rmSync,
+            writeFileSync,
+          } from 'node:fs'
+          import { basename, dirname, isAbsolute, join, parse, relative, sep } from 'node:path'
+
+          const OBS_SCHEMA = 'dsh-ssh-tui/tui-observation-bundle/v1'
+          const CARRIER_SCHEMA = 'dsh-ssh-tui/winrc2-carrier-manifest/v1'
+          const OBS_NAME = /^observation-(first-run|configured-boot|resumed-save)-obs-(launcher|host)-([0-9a-f]{16})\.jsonl$/
+          const HASH = /^[0-9a-f]{64}$/
+          const REQUIRED = ['first-run:launcher', 'first-run:host', 'resumed-save:launcher', 'resumed-save:host']
+          const STATES = new Set(['CAPTURED', 'PARTIAL', 'EMPTY', 'INVALID', 'NOT_MEASURED'])
+          const MAX_FILE_BYTES = 8 * 1024 * 1024
+          const MAX_TOTAL_BYTES = 32 * 1024 * 1024
+          const MAX_OBS_FILES = 24
+          const MAX_MANIFEST_BYTES = 64 * 1024
+
+          class StageError extends Error {
+            constructor(code) {
+              super(code)
+              this.code = code
+            }
+          }
+
+          const fail = code => { throw new StageError(code) }
+          const sha256 = file => createHash('sha256').update(readFileSync(file)).digest('hex')
+
+          const isInside = (root, target) => {
+            const rel = relative(root, target)
+            return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+          }
+
+          const hasHiddenPart = target => {
+            const rel = relative(parse(target).root, target)
+            return rel.split(sep).filter(Boolean).some(part => part.startsWith('.'))
+          }
+
+          const kindOf = name => {
+            if (name === 'diagnostics.json') return 'diagnostics'
+            if (name === 'observation-summary.json') return 'observation-summary'
+            const match = OBS_NAME.exec(name)
+            return match === null ? 'unknown' : `obs-${match[2]}`
+          }
+
+          const workspace = process.env.GITHUB_WORKSPACE
+          const runnerTemp = process.env.RUNNER_TEMP
+          const staging = process.env.CARRIER_STAGING_DIR ?? (runnerTemp === undefined ? '' : join(runnerTemp, 'winrc2-carrier-evidence'))
+          const carrierRef = process.env.CARRIER_REF ?? 'UNKNOWN'
+          const carrierSha = process.env.CARRIER_SHA ?? 'UNKNOWN'
+          const sourceSha = process.env.SOURCE_SHA ?? 'UNKNOWN'
+          const runId = process.env.GITHUB_RUN_ID ?? 'local'
+          const runAttempt = process.env.GITHUB_RUN_ATTEMPT ?? 'local'
+
+          const state = {
+            failure: null,
+            state: 'NOT_MEASURED',
+            complete: false,
+            files: [],
+            collector: null,
+            evidenceBytes: 0,
+          }
+
+          let stagingReady = false
+
+          function copyEvidence(source, targetName, expected, realBundle) {
+            let info
+            try {
+              info = lstatSync(source)
+            } catch {
+              fail('SOURCE_MISSING')
+            }
+            if (info.isSymbolicLink()) fail('FILE_SYMLINK')
+            if (!info.isFile()) fail('FILE_NOT_REGULAR')
+            if (info.size <= 0 || info.size > MAX_FILE_BYTES) fail('FILE_SIZE')
+            const realSource = realpathSync(source)
+            if (!isInside(realBundle, realSource)) fail('FILE_PATH_ESCAPE')
+            if (state.evidenceBytes + info.size > MAX_TOTAL_BYTES) fail('TOTAL_TOO_LARGE')
+            const target = join(staging, targetName)
+            try {
+              copyFileSync(source, target)
+              const copied = lstatSync(target)
+              if (copied.isSymbolicLink() || !copied.isFile() || copied.size !== info.size) fail('COPY_MISMATCH')
+              const digest = sha256(target)
+              if (expected !== undefined && (copied.size !== expected.bytes || digest !== expected.sha256)) {
+                fail('HASH_MISMATCH')
+              }
+              state.evidenceBytes += copied.size
+              state.files.push({ name: targetName, kind: kindOf(targetName), bytes: copied.size, sha256: digest })
+              return { bytes: copied.size, sha256: digest }
+            } catch (error) {
+              rmSync(target, { force: true })
+              throw error
+            }
+          }
+
+          function validateManifest(summary) {
+            if (summary === null || typeof summary !== 'object' || Array.isArray(summary)) fail('MANIFEST_OBJECT')
+            if (summary.schema !== OBS_SCHEMA) fail('MANIFEST_SCHEMA')
+            if (!STATES.has(summary.state)) fail('MANIFEST_STATE')
+            if (!Array.isArray(summary.files) || summary.files.length > MAX_OBS_FILES) fail('MANIFEST_FILES')
+            if (!Array.isArray(summary.required) || summary.required.length !== REQUIRED.length
+              || !REQUIRED.every(key => summary.required.includes(key))) fail('MANIFEST_REQUIRED')
+            if (!Array.isArray(summary.missing) || summary.missing.length > REQUIRED.length
+              || !summary.missing.every(key => REQUIRED.includes(key))) fail('MANIFEST_MISSING_LIST')
+            const seen = new Set()
+            const entries = []
+            for (const entry of summary.files) {
+              if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) fail('MANIFEST_ENTRY')
+              if (typeof entry.file !== 'string' || entry.file !== basename(entry.file)) fail('MANIFEST_PATH_ESCAPE')
+              const match = OBS_NAME.exec(entry.file)
+              if (match === null) fail('MANIFEST_FILENAME')
+              if (seen.has(entry.file)) fail('MANIFEST_DUPLICATE')
+              seen.add(entry.file)
+              if (entry.phase !== match[1] || entry.role !== match[2]) fail('MANIFEST_IDENTITY')
+              if (!Number.isSafeInteger(entry.bytes) || entry.bytes <= 0 || entry.bytes > MAX_FILE_BYTES) fail('MANIFEST_BYTES')
+              if (typeof entry.sha256 !== 'string' || !HASH.test(entry.sha256)) fail('MANIFEST_HASH')
+              if (typeof entry.truncated !== 'boolean') fail('MANIFEST_TRUNCATED')
+              entries.push({
+                file: entry.file,
+                phase: entry.phase,
+                role: entry.role,
+                bytes: entry.bytes,
+                sha256: entry.sha256,
+                truncated: entry.truncated,
+              })
+            }
+            return entries.sort((a, b) => a.file.localeCompare(b.file))
+          }
+
+          function collectorDocument() {
+            if (state.collector !== null) return state.collector
+            return {
+              schema: OBS_SCHEMA,
+              state: 'MISSING',
+              manifest_sha256: null,
+              required: [...REQUIRED],
+              missing: [...REQUIRED],
+              files_listed: 0,
+            }
+          }
+
+          function buildManifest() {
+            const files = [...state.files].sort((a, b) => a.name.localeCompare(b.name))
+            const total = files.reduce((sum, file) => sum + file.bytes, 0)
+            const document = {
+              schema: CARRIER_SCHEMA,
+              carrier: { ref: carrierRef, sha: carrierSha, source_sha: sourceSha },
+              run: { id: runId, attempt: runAttempt },
+              collector: collectorDocument(),
+              status: { complete: state.complete, state: state.state, failure: state.failure },
+              evidence: { files: files.length, bytes: total, files_listed: files },
+              upload: { id: null, digest: null, state: 'NOT_MEASURED' },
+              windows: 'NOT_RUN',
+              generated_at: new Date().toISOString(),
+            }
+            return `${JSON.stringify(document, null, 2)}\n`
+          }
+
+          function finalize() {
+            let failure = state.failure
+            try {
+              const evidenceNames = state.files.map(file => file.name).sort()
+              for (const name of readdirSync(staging)) {
+                if (!evidenceNames.includes(name)) {
+                  rmSync(join(staging, name), { recursive: true, force: true })
+                  failure ??= 'FINAL_SET_MISMATCH'
+                }
+              }
+              for (const file of state.files) {
+                const target = join(staging, file.name)
+                let info
+                try {
+                  info = lstatSync(target)
+                } catch {
+                  failure ??= 'FINAL_FILE_MISSING'
+                  continue
+                }
+                if (info.isSymbolicLink() || !info.isFile() || info.size !== file.bytes || sha256(target) !== file.sha256) {
+                  failure ??= 'FINAL_HASH_MISMATCH'
+                }
+              }
+              state.failure = failure
+              state.complete = state.complete && failure === null
+              let text = buildManifest()
+              if (Buffer.byteLength(text) > MAX_MANIFEST_BYTES) {
+                state.complete = false
+                state.failure = 'MANIFEST_TOO_LARGE'
+                text = buildManifest()
+              }
+              writeFileSync(join(staging, 'carrier-manifest.json'), text, { mode: 0o600 })
+              const expected = [...evidenceNames, 'carrier-manifest.json'].sort()
+              const actual = readdirSync(staging).sort()
+              if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+                state.complete = false
+                state.failure = 'FINAL_SET_MISMATCH'
+                writeFileSync(join(staging, 'carrier-manifest.json'), buildManifest(), { mode: 0o600 })
+              }
+              const manifestHash = sha256(join(staging, 'carrier-manifest.json'))
+              const line = `evidence_state=${state.state} complete=${state.complete} files=${state.files.length} bytes=${state.evidenceBytes} failure=${state.failure ?? 'none'} carrier_manifest_sha256=${manifestHash}`
+              process.stdout.write(`${line}\n`)
+              const stepSummary = process.env.GITHUB_STEP_SUMMARY
+              if (stepSummary !== undefined && stepSummary !== '') {
+                try {
+                  appendFileSync(stepSummary, `${line}\n`)
+                } catch {
+                  // Step-summary output is advisory; the artifact manifest is authoritative.
+                }
+              }
+              process.exitCode = state.complete ? 0 : 1
+            } catch {
+              process.stderr.write('evidence-stage: FINALIZE_FAILED\n')
+              process.exitCode = 1
+            }
+          }
+
+          try {
+            if (workspace === undefined || workspace === '') fail('WORKSPACE_MISSING')
+            if (staging === '' || basename(staging) !== 'winrc2-carrier-evidence') fail('STAGING_NAME')
+            if (hasHiddenPart(staging)) fail('STAGING_HIDDEN')
+            mkdirSync(dirname(staging), { recursive: true })
+            rmSync(staging, { recursive: true, force: true })
+            mkdirSync(staging, { recursive: true })
+            stagingReady = true
+            if (!/^[0-9a-f]{40}$/.test(carrierSha)) fail('CARRIER_SHA_INVALID')
+            if (!/^[0-9a-f]{40}$/.test(sourceSha)) fail('SOURCE_SHA_INVALID')
+            if (!carrierRef.startsWith('refs/heads/')) fail('CARRIER_REF_INVALID')
+
+            const probeRoot = join(workspace, '.ci-diagnostics', 'packed')
+            let probeInfo
+            try {
+              probeInfo = lstatSync(probeRoot)
+            } catch {
+              fail('BUNDLE_ROOT_MISSING')
+            }
+            if (probeInfo.isSymbolicLink()) fail('BUNDLE_ROOT_SYMLINK')
+            if (!probeInfo.isDirectory()) fail('BUNDLE_ROOT_NOT_DIRECTORY')
+            const realProbeRoot = realpathSync(probeRoot)
+            const candidates = readdirSync(probeRoot, { withFileTypes: true })
+              .filter(entry => entry.name.startsWith('tui-setup-probe-'))
+            if (candidates.length === 0) fail('BUNDLE_MISSING')
+            if (candidates.length > 1) fail('STALE_ROOT')
+            const candidate = candidates[0]
+            if (candidate.isSymbolicLink()) fail('BUNDLE_SYMLINK')
+            if (!candidate.isDirectory()) fail('BUNDLE_NOT_DIRECTORY')
+            const bundle = join(probeRoot, candidate.name)
+            const realBundle = realpathSync(bundle)
+            if (!isInside(realProbeRoot, realBundle)) fail('BUNDLE_PATH_ESCAPE')
+
+            copyEvidence(join(bundle, 'diagnostics.json'), 'diagnostics.json', undefined, realBundle)
+
+            const summarySource = join(bundle, 'observation-summary.json')
+            let summaryInfo
+            try {
+              summaryInfo = lstatSync(summarySource)
+            } catch {
+              fail('MANIFEST_MISSING')
+            }
+            if (summaryInfo.isSymbolicLink()) fail('MANIFEST_SYMLINK')
+            if (!summaryInfo.isFile()) fail('MANIFEST_NOT_REGULAR')
+            if (summaryInfo.size <= 0 || summaryInfo.size > MAX_FILE_BYTES) fail('MANIFEST_SIZE')
+            const summaryRaw = readFileSync(summarySource)
+            let summary
+            try {
+              summary = JSON.parse(summaryRaw.toString('utf8'))
+            } catch {
+              fail('MANIFEST_NOT_JSON')
+            }
+            const manifestSha = createHash('sha256').update(summaryRaw).digest('hex')
+            const entries = validateManifest(summary)
+            state.state = summary.state
+            state.collector = {
+              schema: OBS_SCHEMA,
+              state: summary.state,
+              manifest_sha256: manifestSha,
+              required: [...REQUIRED],
+              missing: [...summary.missing],
+              files_listed: entries.length,
+            }
+            copyEvidence(summarySource, 'observation-summary.json', undefined, realBundle)
+
+            const covered = new Set(entries.filter(entry => !entry.truncated).map(entry => `${entry.phase}:${entry.role}`))
+            const missing = REQUIRED.filter(key => !covered.has(key))
+            if (summary.state === 'CAPTURED') {
+              if (summary.missing.length !== 0 || missing.length !== 0) fail('MANIFEST_INCONSISTENT')
+              state.complete = true
+            } else {
+              state.failure = `EVIDENCE_${summary.state}`
+            }
+            if (entries.some(entry => entry.truncated)) {
+              state.complete = false
+              state.failure ??= 'EVIDENCE_TRUNCATED'
+            }
+
+            for (const entry of entries) {
+              try {
+                copyEvidence(join(bundle, entry.file), entry.file, entry, realBundle)
+              } catch (error) {
+                if (!(error instanceof StageError)) throw error
+                state.failure = error.code
+                state.complete = false
+              }
+            }
+          } catch (error) {
+            state.failure = error instanceof StageError ? error.code : 'INTERNAL_ERROR'
+            state.complete = false
+          }
+
+          if (!stagingReady) {
+            process.stderr.write(`evidence-stage: ${state.failure}\n`)
+            process.exitCode = 1
+          } else {
+            finalize()
+          }
+          '@
+          $script = Join-Path $root 'stage-evidence.mjs'
+          $code | Out-File -FilePath $script -Encoding utf8
+          node $script
+          $rc = $LASTEXITCODE
+          "evidence_stage_exit=$rc" >> $env:GITHUB_STEP_SUMMARY
+          exit $rc
+
+      # Explicit paths only: four evidence file types plus the bounded manifest.
+      # The whole .ci-diagnostics directory is never uploaded.
       - name: Upload explicit evidence allowlist
         if: always()
         uses: actions/upload-artifact@v4
@@ -138,17 +545,23 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           path: |
-            .ci-diagnostics/packed/tui-setup-probe-*/diagnostics.json
-            .ci-diagnostics/packed/tui-setup-probe-*/observation-summary.json
-            .ci-diagnostics/packed/tui-setup-probe-*/obs-launcher-*.jsonl
-            .ci-diagnostics/packed/tui-setup-probe-*/obs-host-*.jsonl
+            ${{ runner.temp }}/winrc2-carrier-evidence/diagnostics.json
+            ${{ runner.temp }}/winrc2-carrier-evidence/observation-summary.json
+            ${{ runner.temp }}/winrc2-carrier-evidence/observation-*-obs-launcher-*.jsonl
+            ${{ runner.temp }}/winrc2-carrier-evidence/observation-*-obs-host-*.jsonl
+            ${{ runner.temp }}/winrc2-carrier-evidence/carrier-manifest.json
 
       - name: Carrier verdict
         if: always()
         shell: pwsh
         run: |
           "packed=${{ steps.packed.outcome }}"
+          "evidence=${{ steps.evidence.outcome }}"
           if ('${{ steps.packed.outcome }}' -ne 'success') {
             Write-Error "packed smoke outcome is ${{ steps.packed.outcome }}; carrier is not green"
+            exit 1
+          }
+          if ('${{ steps.evidence.outcome }}' -ne 'success') {
+            Write-Error "evidence stage outcome is ${{ steps.evidence.outcome }}; carrier is not green"
             exit 1
           }
