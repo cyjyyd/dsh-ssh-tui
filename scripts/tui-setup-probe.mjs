@@ -26,7 +26,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import process from 'node:process'
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 
@@ -50,6 +49,7 @@ import {
   workspaceFrameReady,
   writeDiagnosticBundle,
 } from './probe-diagnostics.mjs'
+import { collectObservationEvidence } from './observation-collector.mjs'
 
 const require = createRequire(import.meta.url)
 const ROOT = dirname(fileURLToPath(import.meta.url))
@@ -353,142 +353,6 @@ async function loadPty() {
 /** The rows a frame addressed, in the byte order the terminal received them. */
 function rowsOf(chunk) {
   return [...chunk.matchAll(/\x1b\[(\d+);1H/gu)].map(match => Number(match[1]))
-}
-
-/** The only process directories the observation collector will read. */
-const OBSERVATION_PHASES = ['first-run', 'configured-boot', 'resumed-save']
-const OBSERVATION_FILE = /^obs-(launcher|host)-[0-9a-f]{16}\.jsonl$/u
-const OBSERVATION_MAX_FILES_PER_PHASE = 8
-const OBSERVATION_BUNDLE_SCHEMA = 'dsh-ssh-tui/tui-observation-bundle/v1'
-
-/**
- * Copy only schema-valid observation files into the sanitised evidence bundle.
- *
- * This is a gate, not a pass-through: an unreadable, oversized, malformed or
- * mixed-process file is named by fixed class and never copied. Missing files
- * leave `EMPTY` (UNKNOWN), never green. The HMR watcher/reconcile boundary is
- * upstream and marked `NOT_MEASURED` rather than monkey-patched.
- */
-async function collectObservationEvidence(bundleDir, root, configError) {
-  const summary = {
-    schema: OBSERVATION_BUNDLE_SCHEMA,
-    state: 'NOT_MEASURED',
-    capturedAt: new Date().toISOString(),
-    hmrBoundary: 'NOT_MEASURED',
-    files: [],
-    errors: [],
-  }
-  try {
-    if (configError !== undefined) {
-      summary.state = 'INVALID'
-      summary.errors.push(configError)
-    } else if (root !== undefined) {
-      const observation = await import('../lib/observation.js')
-      summary.limits = {
-        maxEvents: observation.OBSERVATION_MAX_EVENTS,
-        maxBytes: observation.OBSERVATION_MAX_BYTES,
-      }
-      let valid = 0
-      let invalid = 0
-      for (const phase of OBSERVATION_PHASES) {
-        let entries
-        try {
-          entries = readdirSync(join(root, phase), { withFileTypes: true })
-        } catch (error) {
-          // A phase that never ran has no directory. Any other error means
-          // evidence may exist but is unreadable, which is UNKNOWN, not CAPTURED.
-          if (error?.code !== 'ENOENT') {
-            invalid += 1
-            summary.errors.push(`${phase}:unreadable-dir`)
-          }
-          continue
-        }
-        const files = entries
-          .filter(entry => entry.isFile() && OBSERVATION_FILE.test(entry.name))
-          .sort((a, b) => a.name.localeCompare(b.name))
-        if (files.length > OBSERVATION_MAX_FILES_PER_PHASE) {
-          invalid += files.length - OBSERVATION_MAX_FILES_PER_PHASE
-          summary.errors.push(`${phase}:too-many-files`)
-        }
-        for (const entry of files.slice(0, OBSERVATION_MAX_FILES_PER_PHASE)) {
-          const source = join(root, phase, entry.name)
-          let size
-          try {
-            // Bound the read before allocating: a corrupt giant file must be
-            // rejected by stat, not by reading it into memory first.
-            size = statSync(source).size
-          } catch {
-            invalid += 1
-            summary.errors.push(`${phase}:unreadable`)
-            continue
-          }
-          if (size > observation.OBSERVATION_MAX_BYTES) {
-            invalid += 1
-            summary.errors.push(`${phase}:too-large`)
-            continue
-          }
-          let bytes
-          try {
-            bytes = readFileSync(source)
-          } catch {
-            invalid += 1
-            summary.errors.push(`${phase}:unreadable`)
-            continue
-          }
-          const parsed = observation.parseObservationText(bytes.toString('utf8'))
-          if (!parsed.ok) {
-            invalid += 1
-            summary.errors.push(`${phase}:${parsed.error}`)
-            continue
-          }
-          const roles = new Set(parsed.events.map(event => event.role))
-          const procs = new Set(parsed.events.map(event => event.proc))
-          if (roles.size !== 1 || procs.size !== 1) {
-            invalid += 1
-            summary.errors.push(`${phase}:mixed-process`)
-            continue
-          }
-          // Re-serialise the validated records instead of copying raw bytes:
-          // JSON.parse collapses duplicate keys, so a raw copy could smuggle a
-          // shadowed value past the validator. Canonical bytes are what we hash
-          // and upload.
-          const canonical = Buffer.from(
-            `${parsed.events.map(event => JSON.stringify(event)).join('\n')}\n`,
-            'utf8',
-          )
-          const target = `observation-${phase}-${entry.name}`
-          writeFileSync(join(bundleDir, target), canonical, { mode: 0o600 })
-          const info = observation.summarizeObservation(parsed.events)
-          summary.files.push({
-            phase,
-            file: target,
-            role: [...roles][0],
-            sha256: createHash('sha256').update(canonical).digest('hex'),
-            bytes: canonical.length,
-            events: info.events,
-            seqStart: info.seqStart,
-            seqEnd: info.seqEnd,
-            truncated: info.truncated,
-            counts: info.counts,
-          })
-          valid += 1
-        }
-      }
-      summary.state = valid === 0
-        ? (invalid === 0 ? 'EMPTY' : 'INVALID')
-        : invalid === 0 ? 'CAPTURED' : 'PARTIAL'
-    }
-  } catch {
-    summary.state = 'INVALID'
-    summary.errors.push('collector-error')
-  }
-  try {
-    writeFileSync(join(bundleDir, 'observation-summary.json'), `${JSON.stringify(summary, null, 2)}\n`, { mode: 0o600 })
-  } catch {
-    // The diagnostic bundle is still the primary failure record; a failed
-    // observation summary must not turn a red probe green or hide its cause.
-  }
-  return summary
 }
 
 async function runProbe(argv) {
