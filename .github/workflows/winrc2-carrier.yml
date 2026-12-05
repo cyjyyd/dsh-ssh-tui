@@ -1,6 +1,12 @@
 name: winrc2-carrier
 
-# #94 DEV091-MAIN.WINRC2.CARRIER.F1 — isolated staging-only carrier.
+# #94 DEV091-MAIN.WINRC2.CARRIER.F2 — isolated staging-only carrier.
+#
+# F2 adds final evidence admission (no tampered/missing/symlink/nonregular/extra
+# file can be uploaded, manifest rebuilt from verified survivors, fail-closed
+# when no verified manifest can be established) and runtime Windows metadata
+# derived from the actual packed-step outcome. Offline staging pushes still
+# create zero runs; the only trigger remains the non-existent activation ref.
 #
 # NOT release evidence and NOT part of the 16-leg matrix. The only trigger is a
 # future, currently nonexistent activation ref. Pushing this workflow to the
@@ -202,6 +208,8 @@ jobs:
           SOURCE_SHA: dbfc490c9addf56509567561779bd1859c3637eb
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          PACKED_OUTCOME: ${{ steps.packed.outcome }}
+          PACKED_EXIT_FILE: ${{ runner.temp }}/winrc2-packed-exit.txt
         run: |
           $root = Join-Path $env:RUNNER_TEMP 'winrc2-carrier-stage'
           New-Item -ItemType Directory -Force -Path $root | Out-Null
@@ -230,6 +238,7 @@ jobs:
           const MAX_TOTAL_BYTES = 32 * 1024 * 1024
           const MAX_OBS_FILES = 24
           const MAX_MANIFEST_BYTES = 64 * 1024
+          const PACKED_OUTCOMES = new Set(['success', 'failure', 'skipped', 'cancelled'])
 
           class StageError extends Error {
             constructor(code) {
@@ -240,6 +249,49 @@ jobs:
 
           const fail = code => { throw new StageError(code) }
           const sha256 = file => createHash('sha256').update(readFileSync(file)).digest('hex')
+
+          function setOutput(name, value) {
+            const outputFile = process.env.GITHUB_OUTPUT
+            if (typeof outputFile !== 'string' || outputFile === '') return
+            try {
+              appendFileSync(outputFile, `${name}=${value}\n`)
+            } catch {
+              // An absent/failed output keeps the upload condition false.
+            }
+          }
+
+          function appendSummary(line) {
+            const stepSummary = process.env.GITHUB_STEP_SUMMARY
+            if (typeof stepSummary !== 'string' || stepSummary === '') return
+            try {
+              appendFileSync(stepSummary, `${line}\n`)
+            } catch {
+              // Step-summary output is advisory; the artifact manifest is authoritative.
+            }
+          }
+
+          function windowsMetadata() {
+            const raw = (process.env.PACKED_OUTCOME ?? '').trim().toLowerCase()
+            const packedOutcome = PACKED_OUTCOMES.has(raw) ? raw : 'unknown'
+            let exitCode = null
+            const exitPath = process.env.PACKED_EXIT_FILE
+            if (typeof exitPath === 'string' && exitPath !== '') {
+              try {
+                const match = /^packed_probe_exit=(\d+)\s*$/m.exec(readFileSync(exitPath, 'utf8'))
+                if (match !== null) {
+                  const parsed = Number(match[1])
+                  if (Number.isSafeInteger(parsed) && parsed >= 0 && parsed <= 255) exitCode = parsed
+                }
+              } catch {
+                // No packed exit evidence: leave the exit code unmeasured.
+              }
+            }
+            let execution = 'UNKNOWN'
+            if (packedOutcome === 'success' || packedOutcome === 'failure') execution = 'STARTED'
+            else if (packedOutcome === 'skipped') execution = 'NOT_STARTED'
+            else if (packedOutcome === 'cancelled') execution = 'CANCELLED'
+            return { execution, packed_outcome: packedOutcome, packed_exit_code: exitCode }
+          }
 
           const isInside = (root, target) => {
             const rel = relative(root, target)
@@ -366,7 +418,7 @@ jobs:
               status: { complete: state.complete, state: state.state, failure: state.failure },
               evidence: { files: files.length, bytes: total, files_listed: files },
               upload: { id: null, digest: null, state: 'NOT_MEASURED' },
-              windows: 'NOT_RUN',
+              windows: windowsMetadata(),
               generated_at: new Date().toISOString(),
             }
             return `${JSON.stringify(document, null, 2)}\n`
@@ -374,57 +426,124 @@ jobs:
 
           function finalize() {
             let failure = state.failure
+            const expectedNames = [...new Set(state.files.map(file => file.name))].sort()
+            const admitted = []
+            let admittedBytes = 0
             try {
-              const evidenceNames = state.files.map(file => file.name).sort()
+              const realStaging = realpathSync(staging)
+              // Anything that is not a registered evidence name is not admissible.
               for (const name of readdirSync(staging)) {
-                if (!evidenceNames.includes(name)) {
+                if (!expectedNames.includes(name)) {
                   rmSync(join(staging, name), { recursive: true, force: true })
                   failure ??= 'FINAL_SET_MISMATCH'
                 }
               }
-              for (const file of state.files) {
+              // Re-admit each copied file only after checking the final bytes on disk.
+              for (const file of [...state.files].sort((a, b) => a.name.localeCompare(b.name))) {
                 const target = join(staging, file.name)
                 let info
                 try {
                   info = lstatSync(target)
                 } catch {
                   failure ??= 'FINAL_FILE_MISSING'
+                  rmSync(target, { recursive: true, force: true })
                   continue
                 }
-                if (info.isSymbolicLink() || !info.isFile() || info.size !== file.bytes || sha256(target) !== file.sha256) {
+                if (info.isSymbolicLink()) {
+                  failure ??= 'FINAL_SYMLINK'
+                  rmSync(target, { recursive: true, force: true })
+                  continue
+                }
+                if (!info.isFile()) {
+                  failure ??= 'FINAL_NOT_REGULAR'
+                  rmSync(target, { recursive: true, force: true })
+                  continue
+                }
+                if (!isInside(realStaging, realpathSync(target))) {
+                  failure ??= 'FINAL_PATH_ESCAPE'
+                  rmSync(target, { recursive: true, force: true })
+                  continue
+                }
+                if (info.size <= 0 || info.size > MAX_FILE_BYTES || info.size !== file.bytes) {
                   failure ??= 'FINAL_HASH_MISMATCH'
+                  rmSync(target, { recursive: true, force: true })
+                  continue
                 }
+                const digest = sha256(target)
+                if (digest !== file.sha256) {
+                  failure ??= 'FINAL_HASH_MISMATCH'
+                  rmSync(target, { recursive: true, force: true })
+                  continue
+                }
+                admitted.push({ name: file.name, kind: file.kind, bytes: info.size, sha256: digest })
+                admittedBytes += info.size
               }
+              if (admittedBytes > MAX_TOTAL_BYTES) fail('FINAL_TOTAL_TOO_LARGE')
+              if (admitted.length !== expectedNames.length) failure ??= 'FINAL_SET_INCOMPLETE'
+              // The manifest and every count/hash below are rebuilt from survivors only.
+              state.files = admitted
+              state.evidenceBytes = admittedBytes
               state.failure = failure
-              state.complete = state.complete && failure === null
+              state.complete = state.complete && failure === null && admitted.length === expectedNames.length
+
+              // No verified file survives: remove all unsafe bytes, emit no manifest,
+              // and keep the upload step disabled.
+              if (admitted.length === 0) fail('FINAL_NO_VERIFIED_EVIDENCE')
+
               let text = buildManifest()
-              if (Buffer.byteLength(text) > MAX_MANIFEST_BYTES) {
-                state.complete = false
-                state.failure = 'MANIFEST_TOO_LARGE'
-                text = buildManifest()
+              if (Buffer.byteLength(text) > MAX_MANIFEST_BYTES) fail('MANIFEST_TOO_LARGE')
+              const manifestPath = join(staging, 'carrier-manifest.json')
+              writeFileSync(manifestPath, text, { mode: 0o600 })
+              const manifestInfo = lstatSync(manifestPath)
+              if (manifestInfo.isSymbolicLink() || !manifestInfo.isFile()
+                || manifestInfo.size <= 0 || manifestInfo.size > MAX_MANIFEST_BYTES) fail('MANIFEST_NOT_REGULAR')
+              if (!isInside(realStaging, realpathSync(manifestPath))) fail('MANIFEST_PATH_ESCAPE')
+              const manifestRaw = readFileSync(manifestPath)
+              let parsed
+              try {
+                parsed = JSON.parse(manifestRaw.toString('utf8'))
+              } catch {
+                fail('MANIFEST_NOT_JSON')
               }
-              writeFileSync(join(staging, 'carrier-manifest.json'), text, { mode: 0o600 })
-              const expected = [...evidenceNames, 'carrier-manifest.json'].sort()
-              const actual = readdirSync(staging).sort()
-              if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-                state.complete = false
-                state.failure = 'FINAL_SET_MISMATCH'
-                writeFileSync(join(staging, 'carrier-manifest.json'), buildManifest(), { mode: 0o600 })
+              const verified = parsed?.evidence?.files_listed
+              if (parsed?.schema !== CARRIER_SCHEMA || !Array.isArray(verified) || verified.length !== admitted.length) {
+                fail('MANIFEST_VERIFY')
               }
-              const manifestHash = sha256(join(staging, 'carrier-manifest.json'))
-              const line = `evidence_state=${state.state} complete=${state.complete} files=${state.files.length} bytes=${state.evidenceBytes} failure=${state.failure ?? 'none'} carrier_manifest_sha256=${manifestHash}`
-              process.stdout.write(`${line}\n`)
-              const stepSummary = process.env.GITHUB_STEP_SUMMARY
-              if (stepSummary !== undefined && stepSummary !== '') {
-                try {
-                  appendFileSync(stepSummary, `${line}\n`)
-                } catch {
-                  // Step-summary output is advisory; the artifact manifest is authoritative.
+              const verifiedSorted = [...verified].sort((a, b) => a.name.localeCompare(b.name))
+              for (let index = 0; index < admitted.length; index += 1) {
+                const expected = admitted[index]
+                const actual = verifiedSorted[index]
+                if (actual?.name !== expected.name || actual?.kind !== expected.kind
+                  || actual?.bytes !== expected.bytes || actual?.sha256 !== expected.sha256) {
+                  fail('MANIFEST_VERIFY')
                 }
               }
+              if (parsed.evidence?.bytes !== admittedBytes || parsed.evidence?.files !== admitted.length) fail('MANIFEST_VERIFY')
+              if (parsed.status?.failure !== state.failure || parsed.status?.complete !== state.complete) fail('MANIFEST_VERIFY')
+              const expectedFinal = [...admitted.map(file => file.name), 'carrier-manifest.json'].sort()
+              const actualFinal = readdirSync(staging).sort()
+              if (JSON.stringify(actualFinal) !== JSON.stringify(expectedFinal)) fail('FINAL_SET_MISMATCH')
+              const manifestHash = createHash('sha256').update(manifestRaw).digest('hex')
+              const line = `evidence_state=${state.state} complete=${state.complete} files=${admitted.length} bytes=${admittedBytes} failure=${state.failure ?? 'none'} carrier_manifest_sha256=${manifestHash} upload=true`
+              process.stdout.write(`${line}\n`)
+              appendSummary(line)
+              setOutput('upload', 'true')
               process.exitCode = state.complete ? 0 : 1
-            } catch {
-              process.stderr.write('evidence-stage: FINALIZE_FAILED\n')
+            } catch (error) {
+              // Unable to establish a verified final set/manifest: fail closed, delete
+              // every staged byte, and disable the upload step.
+              const code = error instanceof StageError ? error.code : 'FINALIZE_FAILED'
+              try {
+                rmSync(staging, { recursive: true, force: true })
+              } catch {
+                // Best effort; the upload step is disabled regardless.
+              }
+              state.files = []
+              state.evidenceBytes = 0
+              state.failure = code
+              state.complete = false
+              process.stderr.write(`evidence-stage: ${code}\n`)
+              setOutput('upload', 'false')
               process.exitCode = 1
             }
           }
@@ -522,6 +641,7 @@ jobs:
           }
 
           if (!stagingReady) {
+            setOutput('upload', 'false')
             process.stderr.write(`evidence-stage: ${state.failure}\n`)
             process.exitCode = 1
           } else {
@@ -538,7 +658,7 @@ jobs:
       # Explicit paths only: four evidence file types plus the bounded manifest.
       # The whole .ci-diagnostics directory is never uploaded.
       - name: Upload explicit evidence allowlist
-        if: always()
+        if: always() && steps.evidence.outputs.upload == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: winrc2-carrier-${{ github.run_id }}-${{ github.run_attempt }}
