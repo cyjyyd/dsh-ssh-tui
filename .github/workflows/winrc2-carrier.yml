@@ -1,12 +1,21 @@
 name: winrc2-carrier
 
-# #94 DEV091-MAIN.WINRC2.CARRIER.F2 — isolated staging-only carrier.
+# #94 DEV091-MAIN.WINRC2.CARRIER.F3 — isolated staging-only carrier.
 #
-# F2 adds final evidence admission (no tampered/missing/symlink/nonregular/extra
+# F2 added final evidence admission (no tampered/missing/symlink/nonregular/extra
 # file can be uploaded, manifest rebuilt from verified survivors, fail-closed
 # when no verified manifest can be established) and runtime Windows metadata
-# derived from the actual packed-step outcome. Offline staging pushes still
-# create zero runs; the only trigger remains the non-existent activation ref.
+# derived from the actual packed-step outcome. F3 binds the freshly created
+# staging root to the trusted canonical RUNNER_TEMP parent and a stable
+# directory identity, rejects root/parent substitution, symlink/junction
+# redirection and unexpected directories before traversal/copy/deletion/
+# manifest write, never adopts a new realpath as the trust root, and re-verifies
+# the exact root/manifest/file set immediately before upload. Offline staging
+# pushes still create zero runs; the only trigger remains the non-existent
+# activation ref. This remains an offline, non-atomic guard: Node has no
+# openat/dirfd confinement primitive, so a same-user actor racing between the
+# identity check and a path operation is not fully excluded. Native Windows
+# junction/reparse behavior is NOT_MEASURED here.
 #
 # NOT release evidence and NOT part of the 16-leg matrix. The only trigger is a
 # future, currently nonexistent activation ref. Pushing this workflow to the
@@ -211,8 +220,6 @@ jobs:
           PACKED_OUTCOME: ${{ steps.packed.outcome }}
           PACKED_EXIT_FILE: ${{ runner.temp }}/winrc2-packed-exit.txt
         run: |
-          $root = Join-Path $env:RUNNER_TEMP 'winrc2-carrier-stage'
-          New-Item -ItemType Directory -Force -Path $root | Out-Null
           $code = @'
           import { createHash } from 'node:crypto'
           import {
@@ -223,10 +230,11 @@ jobs:
             readFileSync,
             readdirSync,
             realpathSync,
-            rmSync,
+            rmdirSync,
+            unlinkSync,
             writeFileSync,
           } from 'node:fs'
-          import { basename, dirname, isAbsolute, join, parse, relative, sep } from 'node:path'
+          import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 
           const OBS_SCHEMA = 'dsh-ssh-tui/tui-observation-bundle/v1'
           const CARRIER_SCHEMA = 'dsh-ssh-tui/winrc2-carrier-manifest/v1'
@@ -312,12 +320,18 @@ jobs:
 
           const workspace = process.env.GITHUB_WORKSPACE
           const runnerTemp = process.env.RUNNER_TEMP
-          const staging = process.env.CARRIER_STAGING_DIR ?? (runnerTemp === undefined ? '' : join(runnerTemp, 'winrc2-carrier-evidence'))
           const carrierRef = process.env.CARRIER_REF ?? 'UNKNOWN'
           const carrierSha = process.env.CARRIER_SHA ?? 'UNKNOWN'
           const sourceSha = process.env.SOURCE_SHA ?? 'UNKNOWN'
           const runId = process.env.GITHUB_RUN_ID ?? 'local'
           const runAttempt = process.env.GITHUB_RUN_ATTEMPT ?? 'local'
+
+          let staging = ''
+          let stagingCanonical = ''
+          let runnerTempCanonical = ''
+          let stagingIdentity = ''
+          let parentIdentity = ''
+          let stagingReady = false
 
           const state = {
             failure: null,
@@ -328,26 +342,154 @@ jobs:
             evidenceBytes: 0,
           }
 
-          let stagingReady = false
+          const samePath = (a, b) => {
+            const left = resolve(a)
+            const right = resolve(b)
+            return process.platform === 'win32'
+              ? left.toLowerCase() === right.toLowerCase()
+              : left === right
+          }
 
-          function copyEvidence(source, targetName, expected, realBundle) {
+          function describe(target, missingCode, identityCode) {
             let info
             try {
-              info = lstatSync(source)
+              info = lstatSync(target, { bigint: true })
             } catch {
-              fail('SOURCE_MISSING')
+              fail(missingCode)
             }
-            if (info.isSymbolicLink()) fail('FILE_SYMLINK')
-            if (!info.isFile()) fail('FILE_NOT_REGULAR')
+            if (info.ino === 0n) fail(identityCode)
+            return {
+              info,
+              identity: `${info.dev}:${info.ino}`,
+              symlink: info.isSymbolicLink(),
+              directory: info.isDirectory(),
+              file: info.isFile(),
+              size: Number(info.size),
+            }
+          }
+
+          // Trust anchor: canonicalize RUNNER_TEMP once and require a stable
+          // directory identity. Everything below is derived from this anchor; a
+          // later realpath is never promoted to a new trust root.
+          function bindRunnerTemp() {
+            if (typeof runnerTemp !== 'string' || runnerTemp === '') fail('RUNNER_TEMP_MISSING')
+            if (!isAbsolute(runnerTemp)) fail('RUNNER_TEMP_NOT_ABSOLUTE')
+            const direct = describe(runnerTemp, 'RUNNER_TEMP_MISSING', 'RUNNER_TEMP_IDENTITY')
+            if (direct.symlink) fail('RUNNER_TEMP_SYMLINK')
+            if (!direct.directory) fail('RUNNER_TEMP_NOT_DIRECTORY')
+            const real = realpathSync(runnerTemp)
+            const canonical = describe(real, 'RUNNER_TEMP_MISSING', 'RUNNER_TEMP_IDENTITY')
+            if (canonical.symlink || !canonical.directory) fail('RUNNER_TEMP_NOT_DIRECTORY')
+            if (canonical.identity !== direct.identity) fail('RUNNER_TEMP_IDENTITY')
+            runnerTempCanonical = real
+            parentIdentity = canonical.identity
+          }
+
+          // Create a fresh, non-hidden child of the trusted RUNNER_TEMP. A
+          // preexisting path is never cleared or adopted: it is a trust failure.
+          function createStaging() {
+            const requested = process.env.CARRIER_STAGING_DIR ?? join(runnerTempCanonical, 'winrc2-carrier-evidence')
+            if (typeof requested !== 'string' || requested === '' || !isAbsolute(requested)) fail('STAGING_PATH_INVALID')
+            if (basename(requested) !== 'winrc2-carrier-evidence') fail('STAGING_NAME')
+            if (hasHiddenPart(requested)) fail('STAGING_HIDDEN')
+            const expected = join(runnerTempCanonical, 'winrc2-carrier-evidence')
+            if (!samePath(dirname(requested), runnerTempCanonical)) fail('STAGING_PARENT_UNTRUSTED')
+            if (!samePath(requested, expected)) fail('STAGING_PATH_UNEXPECTED')
+            stagingCanonical = expected
+            try {
+              mkdirSync(stagingCanonical)
+            } catch (error) {
+              if (error?.code === 'EEXIST') fail('STAGING_PREEXISTING')
+              fail('STAGING_CREATE_FAILED')
+            }
+            const root = describe(stagingCanonical, 'STAGING_ROOT_MISSING', 'STAGING_ROOT_IDENTITY')
+            if (root.symlink) fail('STAGING_ROOT_SYMLINK')
+            if (!root.directory) fail('STAGING_ROOT_NOT_DIRECTORY')
+            if (!samePath(realpathSync(stagingCanonical), stagingCanonical)) fail('STAGING_ROOT_REDIRECTED')
+            stagingIdentity = root.identity
+            staging = stagingCanonical
+            stagingReady = true
+          }
+
+          // Re-check the exact root and parent identity before every traversal,
+          // copy, deletion, manifest write and upload handoff.
+          function verifyRoot() {
+            if (!stagingReady) fail('STAGING_NOT_READY')
+            const root = describe(stagingCanonical, 'STAGING_ROOT_MISSING', 'STAGING_ROOT_IDENTITY')
+            if (root.symlink) fail('STAGING_ROOT_SYMLINK')
+            if (!root.directory) fail('STAGING_ROOT_NOT_DIRECTORY')
+            if (root.identity !== stagingIdentity) fail('STAGING_ROOT_IDENTITY')
+            if (!samePath(realpathSync(stagingCanonical), stagingCanonical)) fail('STAGING_ROOT_REDIRECTED')
+            const parent = describe(runnerTempCanonical, 'STAGING_PARENT_MISSING', 'STAGING_PARENT_IDENTITY')
+            if (parent.symlink) fail('STAGING_PARENT_SYMLINK')
+            if (!parent.directory) fail('STAGING_PARENT_NOT_DIRECTORY')
+            if (parent.identity !== parentIdentity) fail('STAGING_PARENT_IDENTITY')
+            if (!samePath(realpathSync(runnerTempCanonical), runnerTempCanonical)) fail('STAGING_PARENT_REDIRECTED')
+            if (!samePath(dirname(stagingCanonical), runnerTempCanonical)) fail('STAGING_OUTSIDE_PARENT')
+            return stagingCanonical
+          }
+
+          // Delete only within an already verified root. Links are unlinked in
+          // place; the walk never follows a symlink/junction. A root swapped
+          // between verifyRoot() and this call is re-checked by identity before
+          // recursion, but Node has no atomic dirfd/openat primitive, so a
+          // same-user race remains possible and is documented, not papered over.
+          function removeOwnedTree(target, expectedRootIdentity = null) {
+            let info
+            try {
+              info = lstatSync(target, { bigint: true })
+            } catch {
+              return
+            }
+            // Node reports Windows junctions as symbolic links, so a junction is
+            // unlinked in place rather than traversed. Native reparse-tag behavior
+            // remains NOT_MEASURED offline.
+            if (info.isSymbolicLink()) {
+              unlinkSync(target)
+              return
+            }
+            if (!info.isDirectory()) {
+              unlinkSync(target)
+              return
+            }
+            if (expectedRootIdentity !== null && `${info.dev}:${info.ino}` !== expectedRootIdentity) {
+              fail('STAGING_ROOT_IDENTITY')
+            }
+            for (const name of readdirSync(target)) removeOwnedTree(join(target, name))
+            rmdirSync(target)
+          }
+
+          function safeCleanup() {
+            try {
+              verifyRoot()
+            } catch {
+              return false
+            }
+            try {
+              removeOwnedTree(stagingCanonical, stagingIdentity)
+              return true
+            } catch {
+              return false
+            }
+          }
+
+          function copyEvidence(source, targetName, expected, realBundle) {
+            verifyRoot()
+            if (targetName !== basename(targetName)) fail('COPY_NAME_ESCAPE')
+            const info = describe(source, 'SOURCE_MISSING', 'SOURCE_IDENTITY')
+            if (info.symlink) fail('FILE_SYMLINK')
+            if (!info.file) fail('FILE_NOT_REGULAR')
             if (info.size <= 0 || info.size > MAX_FILE_BYTES) fail('FILE_SIZE')
             const realSource = realpathSync(source)
             if (!isInside(realBundle, realSource)) fail('FILE_PATH_ESCAPE')
             if (state.evidenceBytes + info.size > MAX_TOTAL_BYTES) fail('TOTAL_TOO_LARGE')
-            const target = join(staging, targetName)
+            const target = join(stagingCanonical, targetName)
+            verifyRoot()
             try {
               copyFileSync(source, target)
-              const copied = lstatSync(target)
-              if (copied.isSymbolicLink() || !copied.isFile() || copied.size !== info.size) fail('COPY_MISMATCH')
+              verifyRoot()
+              const copied = describe(target, 'COPY_MISSING', 'COPY_IDENTITY')
+              if (copied.symlink || !copied.file || copied.size !== info.size) fail('COPY_MISMATCH')
               const digest = sha256(target)
               if (expected !== undefined && (copied.size !== expected.bytes || digest !== expected.sha256)) {
                 fail('HASH_MISMATCH')
@@ -356,7 +498,12 @@ jobs:
               state.files.push({ name: targetName, kind: kindOf(targetName), bytes: copied.size, sha256: digest })
               return { bytes: copied.size, sha256: digest }
             } catch (error) {
-              rmSync(target, { force: true })
+              try {
+                unlinkSync(target)
+              } catch {
+                // Absent or non-regular target: the guarded finalize/cleanup path
+                // handles it without following a link or recursing.
+              }
               throw error
             }
           }
@@ -430,53 +577,91 @@ jobs:
             const admitted = []
             let admittedBytes = 0
             try {
-              const realStaging = realpathSync(staging)
+              verifyRoot()
               // Anything that is not a registered evidence name is not admissible.
-              for (const name of readdirSync(staging)) {
-                if (!expectedNames.includes(name)) {
-                  rmSync(join(staging, name), { recursive: true, force: true })
-                  failure ??= 'FINAL_SET_MISMATCH'
+              // Only unlink direct files/links or remove an empty directory here;
+              // a non-empty unexpected directory is a trust failure and is never
+              // recursively traversed.
+              for (const name of readdirSync(stagingCanonical)) {
+                if (expectedNames.includes(name)) continue
+                verifyRoot()
+                failure ??= 'FINAL_SET_MISMATCH'
+                const target = join(stagingCanonical, name)
+                let entry
+                try {
+                  entry = lstatSync(target, { bigint: true })
+                } catch {
+                  continue
+                }
+                if (entry.isSymbolicLink() || entry.isFile()) {
+                  unlinkSync(target)
+                } else if (entry.isDirectory()) {
+                  try {
+                    rmdirSync(target)
+                  } catch {
+                    fail('FINAL_UNEXPECTED_DIRECTORY')
+                  }
+                } else {
+                  fail('FINAL_UNEXPECTED_ENTRY')
                 }
               }
               // Re-admit each copied file only after checking the final bytes on disk.
               for (const file of [...state.files].sort((a, b) => a.name.localeCompare(b.name))) {
-                const target = join(staging, file.name)
+                verifyRoot()
+                if (file.name !== basename(file.name)) {
+                  failure ??= 'FINAL_PATH_ESCAPE'
+                  continue
+                }
+                const target = join(stagingCanonical, file.name)
                 let info
                 try {
-                  info = lstatSync(target)
+                  info = lstatSync(target, { bigint: true })
                 } catch {
                   failure ??= 'FINAL_FILE_MISSING'
-                  rmSync(target, { recursive: true, force: true })
                   continue
                 }
                 if (info.isSymbolicLink()) {
                   failure ??= 'FINAL_SYMLINK'
-                  rmSync(target, { recursive: true, force: true })
+                  unlinkSync(target)
+                  continue
+                }
+                if (info.isDirectory()) {
+                  failure ??= 'FINAL_NOT_REGULAR'
+                  try {
+                    rmdirSync(target)
+                  } catch {
+                    fail('FINAL_DIRECTORY_NOT_EMPTY')
+                  }
                   continue
                 }
                 if (!info.isFile()) {
                   failure ??= 'FINAL_NOT_REGULAR'
-                  rmSync(target, { recursive: true, force: true })
+                  try {
+                    unlinkSync(target)
+                  } catch {
+                    // A non-unlinkable entry cannot be admitted; fail closed below.
+                  }
                   continue
                 }
-                if (!isInside(realStaging, realpathSync(target))) {
+                if (!samePath(realpathSync(target), target)) {
                   failure ??= 'FINAL_PATH_ESCAPE'
-                  rmSync(target, { recursive: true, force: true })
+                  unlinkSync(target)
                   continue
                 }
-                if (info.size <= 0 || info.size > MAX_FILE_BYTES || info.size !== file.bytes) {
+                const size = Number(info.size)
+                if (size <= 0 || size > MAX_FILE_BYTES || size !== file.bytes) {
                   failure ??= 'FINAL_HASH_MISMATCH'
-                  rmSync(target, { recursive: true, force: true })
+                  unlinkSync(target)
                   continue
                 }
                 const digest = sha256(target)
                 if (digest !== file.sha256) {
                   failure ??= 'FINAL_HASH_MISMATCH'
-                  rmSync(target, { recursive: true, force: true })
+                  unlinkSync(target)
                   continue
                 }
-                admitted.push({ name: file.name, kind: file.kind, bytes: info.size, sha256: digest })
-                admittedBytes += info.size
+                admitted.push({ name: file.name, kind: file.kind, bytes: size, sha256: digest })
+                admittedBytes += size
               }
               if (admittedBytes > MAX_TOTAL_BYTES) fail('FINAL_TOTAL_TOO_LARGE')
               if (admitted.length !== expectedNames.length) failure ??= 'FINAL_SET_INCOMPLETE'
@@ -490,14 +675,16 @@ jobs:
               // and keep the upload step disabled.
               if (admitted.length === 0) fail('FINAL_NO_VERIFIED_EVIDENCE')
 
+              verifyRoot()
               let text = buildManifest()
               if (Buffer.byteLength(text) > MAX_MANIFEST_BYTES) fail('MANIFEST_TOO_LARGE')
-              const manifestPath = join(staging, 'carrier-manifest.json')
+              const manifestPath = join(stagingCanonical, 'carrier-manifest.json')
               writeFileSync(manifestPath, text, { mode: 0o600 })
-              const manifestInfo = lstatSync(manifestPath)
-              if (manifestInfo.isSymbolicLink() || !manifestInfo.isFile()
+              verifyRoot()
+              const manifestInfo = describe(manifestPath, 'MANIFEST_MISSING', 'MANIFEST_IDENTITY')
+              if (manifestInfo.symlink || !manifestInfo.file
                 || manifestInfo.size <= 0 || manifestInfo.size > MAX_MANIFEST_BYTES) fail('MANIFEST_NOT_REGULAR')
-              if (!isInside(realStaging, realpathSync(manifestPath))) fail('MANIFEST_PATH_ESCAPE')
+              if (!samePath(realpathSync(manifestPath), manifestPath)) fail('MANIFEST_PATH_ESCAPE')
               const manifestRaw = readFileSync(manifestPath)
               let parsed
               try {
@@ -521,23 +708,29 @@ jobs:
               if (parsed.evidence?.bytes !== admittedBytes || parsed.evidence?.files !== admitted.length) fail('MANIFEST_VERIFY')
               if (parsed.status?.failure !== state.failure || parsed.status?.complete !== state.complete) fail('MANIFEST_VERIFY')
               const expectedFinal = [...admitted.map(file => file.name), 'carrier-manifest.json'].sort()
-              const actualFinal = readdirSync(staging).sort()
+              const actualFinal = readdirSync(stagingCanonical).sort()
               if (JSON.stringify(actualFinal) !== JSON.stringify(expectedFinal)) fail('FINAL_SET_MISMATCH')
               const manifestHash = createHash('sha256').update(manifestRaw).digest('hex')
+              // Final handoff check: the guard step repeats this identity/manifest
+              // verification immediately before upload so a later root swap is
+              // rejected rather than uploaded.
+              verifyRoot()
               const line = `evidence_state=${state.state} complete=${state.complete} files=${admitted.length} bytes=${admittedBytes} failure=${state.failure ?? 'none'} carrier_manifest_sha256=${manifestHash} upload=true`
               process.stdout.write(`${line}\n`)
               appendSummary(line)
+              setOutput('staging_dir', stagingCanonical)
+              setOutput('staging_identity', stagingIdentity)
+              setOutput('staging_parent_identity', parentIdentity)
+              setOutput('staging_manifest_sha256', manifestHash)
               setOutput('upload', 'true')
               process.exitCode = state.complete ? 0 : 1
             } catch (error) {
-              // Unable to establish a verified final set/manifest: fail closed, delete
-              // every staged byte, and disable the upload step.
+              // Unable to establish a verified final set/manifest: fail closed and
+              // disable upload. Cleanup is attempted only while the root still
+              // matches the identity created above; an untrusted/redirected root is
+              // never traversed or deleted through.
               const code = error instanceof StageError ? error.code : 'FINALIZE_FAILED'
-              try {
-                rmSync(staging, { recursive: true, force: true })
-              } catch {
-                // Best effort; the upload step is disabled regardless.
-              }
+              safeCleanup()
               state.files = []
               state.evidenceBytes = 0
               state.failure = code
@@ -550,12 +743,8 @@ jobs:
 
           try {
             if (workspace === undefined || workspace === '') fail('WORKSPACE_MISSING')
-            if (staging === '' || basename(staging) !== 'winrc2-carrier-evidence') fail('STAGING_NAME')
-            if (hasHiddenPart(staging)) fail('STAGING_HIDDEN')
-            mkdirSync(dirname(staging), { recursive: true })
-            rmSync(staging, { recursive: true, force: true })
-            mkdirSync(staging, { recursive: true })
-            stagingReady = true
+            bindRunnerTemp()
+            createStaging()
             if (!/^[0-9a-f]{40}$/.test(carrierSha)) fail('CARRIER_SHA_INVALID')
             if (!/^[0-9a-f]{40}$/.test(sourceSha)) fail('SOURCE_SHA_INVALID')
             if (!carrierRef.startsWith('refs/heads/')) fail('CARRIER_REF_INVALID')
@@ -648,28 +837,130 @@ jobs:
             finalize()
           }
           '@
-          $script = Join-Path $root 'stage-evidence.mjs'
-          $code | Out-File -FilePath $script -Encoding utf8
-          node $script
+          # Pipe the embedded module to node instead of writing a helper file:
+          # the evidence step must not create anything outside the staging root
+          # before the RUNNER_TEMP trust anchor has been verified.
+          $code | node --input-type=module -
           $rc = $LASTEXITCODE
           "evidence_stage_exit=$rc" >> $env:GITHUB_STEP_SUMMARY
+          exit $rc
+
+      # Repeated immediately before upload: the evidence step's verified identity
+      # and manifest hash must still match, and the exact root/file set must be
+      # unchanged. Failure keeps upload disabled and writes nothing into staging.
+      - name: Re-verify staging root and manifest before upload
+        id: guard
+        if: always() && steps.evidence.outputs.upload == 'true'
+        shell: pwsh
+        env:
+          STAGING_DIR: ${{ steps.evidence.outputs.staging_dir }}
+          STAGING_IDENTITY: ${{ steps.evidence.outputs.staging_identity }}
+          STAGING_PARENT_IDENTITY: ${{ steps.evidence.outputs.staging_parent_identity }}
+          STAGING_MANIFEST_SHA256: ${{ steps.evidence.outputs.staging_manifest_sha256 }}
+        run: |
+          $code = @'
+          import { createHash } from 'node:crypto'
+          import { appendFileSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
+          import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+
+          const SCHEMA = 'dsh-ssh-tui/winrc2-carrier-manifest/v1'
+          const HASH = /^[0-9a-f]{64}$/
+          const fail = code => { throw new Error(code) }
+          const sha256 = file => createHash('sha256').update(readFileSync(file)).digest('hex')
+          const samePath = (a, b) => {
+            const left = resolve(a)
+            const right = resolve(b)
+            return process.platform === 'win32'
+              ? left.toLowerCase() === right.toLowerCase()
+              : left === right
+          }
+          const setOutput = (name, value) => {
+            const outputFile = process.env.GITHUB_OUTPUT
+            if (typeof outputFile !== 'string' || outputFile === '') return
+            try {
+              appendFileSync(outputFile, `${name}=${value}\n`)
+            } catch {
+              // An absent/failed output keeps the upload condition false.
+            }
+          }
+
+          try {
+            const staging = process.env.STAGING_DIR
+            const expectedIdentity = process.env.STAGING_IDENTITY
+            const expectedParentIdentity = process.env.STAGING_PARENT_IDENTITY
+            const expectedManifestHash = process.env.STAGING_MANIFEST_SHA256
+            if (typeof staging !== 'string' || staging === '' || !isAbsolute(staging)) fail('GUARD_STAGING_MISSING')
+            if (typeof expectedIdentity !== 'string' || !/^\d+:\d+$/.test(expectedIdentity)) fail('GUARD_IDENTITY_MISSING')
+            if (typeof expectedParentIdentity !== 'string' || !/^\d+:\d+$/.test(expectedParentIdentity)) fail('GUARD_PARENT_IDENTITY_MISSING')
+            if (typeof expectedManifestHash !== 'string' || !HASH.test(expectedManifestHash)) fail('GUARD_MANIFEST_HASH_MISSING')
+            const root = lstatSync(staging, { bigint: true })
+            if (root.isSymbolicLink() || !root.isDirectory()) fail('GUARD_ROOT_NOT_DIRECTORY')
+            if (`${root.dev}:${root.ino}` !== expectedIdentity) fail('GUARD_ROOT_IDENTITY')
+            if (!samePath(realpathSync(staging), staging)) fail('GUARD_ROOT_REDIRECTED')
+            const parentPath = dirname(staging)
+            const parent = lstatSync(parentPath, { bigint: true })
+            if (parent.isSymbolicLink() || !parent.isDirectory()) fail('GUARD_PARENT_NOT_DIRECTORY')
+            if (`${parent.dev}:${parent.ino}` !== expectedParentIdentity) fail('GUARD_PARENT_IDENTITY')
+            if (!samePath(realpathSync(parentPath), parentPath)) fail('GUARD_PARENT_REDIRECTED')
+            const manifestPath = join(staging, 'carrier-manifest.json')
+            const raw = readFileSync(manifestPath)
+            if (createHash('sha256').update(raw).digest('hex') !== expectedManifestHash) fail('GUARD_MANIFEST_HASH')
+            let document
+            try {
+              document = JSON.parse(raw.toString('utf8'))
+            } catch {
+              fail('GUARD_MANIFEST_JSON')
+            }
+            if (document?.schema !== SCHEMA) fail('GUARD_SCHEMA')
+            const listed = document?.evidence?.files_listed
+            if (!Array.isArray(listed)) fail('GUARD_LIST')
+            const names = listed.map(entry => entry?.name)
+            if (names.some(name => typeof name !== 'string' || name !== basename(name))) fail('GUARD_NAME')
+            if (new Set(names).size !== names.length) fail('GUARD_DUPLICATE')
+            const expectedSet = [...names, 'carrier-manifest.json'].sort()
+            const actualSet = readdirSync(staging).sort()
+            if (JSON.stringify(actualSet) !== JSON.stringify(expectedSet)) fail('GUARD_SET')
+            let bytes = 0
+            for (const entry of listed) {
+              if (!Number.isSafeInteger(entry?.bytes) || entry.bytes <= 0
+                || typeof entry.sha256 !== 'string' || !HASH.test(entry.sha256)) fail('GUARD_ENTRY')
+              const target = join(staging, entry.name)
+              const info = lstatSync(target, { bigint: true })
+              if (info.isSymbolicLink() || !info.isFile()) fail('GUARD_NOT_REGULAR')
+              if (Number(info.size) !== entry.bytes) fail('GUARD_SIZE')
+              if (!samePath(realpathSync(target), target)) fail('GUARD_PATH')
+              if (sha256(target) !== entry.sha256) fail('GUARD_FILE_HASH')
+              bytes += Number(info.size)
+            }
+            if (document.evidence.files !== listed.length || document.evidence.bytes !== bytes) fail('GUARD_COUNTS')
+            setOutput('upload', 'true')
+            console.log(`staging-guard=PASS root_identity=${expectedIdentity} manifest_sha256=${expectedManifestHash} files=${listed.length} bytes=${bytes}`)
+          } catch (error) {
+            setOutput('upload', 'false')
+            console.error(`staging-guard=FAIL ${error instanceof Error ? error.message : String(error)}`)
+            process.exitCode = 1
+          }
+          '@
+          $code | node --input-type=module -
+          $rc = $LASTEXITCODE
+          "staging_guard_exit=$rc" >> $env:GITHUB_STEP_SUMMARY
           exit $rc
 
       # Explicit paths only: four evidence file types plus the bounded manifest.
       # The whole .ci-diagnostics directory is never uploaded.
       - name: Upload explicit evidence allowlist
-        if: always() && steps.evidence.outputs.upload == 'true'
+        if: always() && steps.evidence.outputs.upload == 'true' && steps.guard.outputs.upload == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: winrc2-carrier-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: error
           retention-days: 3
           path: |
-            ${{ runner.temp }}/winrc2-carrier-evidence/diagnostics.json
-            ${{ runner.temp }}/winrc2-carrier-evidence/observation-summary.json
-            ${{ runner.temp }}/winrc2-carrier-evidence/observation-*-obs-launcher-*.jsonl
-            ${{ runner.temp }}/winrc2-carrier-evidence/observation-*-obs-host-*.jsonl
-            ${{ runner.temp }}/winrc2-carrier-evidence/carrier-manifest.json
+            ${{ steps.evidence.outputs.staging_dir }}/diagnostics.json
+            ${{ steps.evidence.outputs.staging_dir }}/observation-summary.json
+            ${{ steps.evidence.outputs.staging_dir }}/observation-*-obs-launcher-*.jsonl
+            ${{ steps.evidence.outputs.staging_dir }}/observation-*-obs-host-*.jsonl
+            ${{ steps.evidence.outputs.staging_dir }}/carrier-manifest.json
 
       - name: Carrier verdict
         if: always()
@@ -677,11 +968,20 @@ jobs:
         run: |
           "packed=${{ steps.packed.outcome }}"
           "evidence=${{ steps.evidence.outcome }}"
+          "guard=${{ steps.guard.outcome }}"
           if ('${{ steps.packed.outcome }}' -ne 'success') {
             Write-Error "packed smoke outcome is ${{ steps.packed.outcome }}; carrier is not green"
             exit 1
           }
           if ('${{ steps.evidence.outcome }}' -ne 'success') {
             Write-Error "evidence stage outcome is ${{ steps.evidence.outcome }}; carrier is not green"
+            exit 1
+          }
+          if ('${{ steps.evidence.outputs.upload }}' -ne 'true') {
+            Write-Error "evidence stage succeeded without a verified upload output; carrier is not green"
+            exit 1
+          }
+          if ('${{ steps.guard.outcome }}' -ne 'success') {
+            Write-Error "staging guard outcome is ${{ steps.guard.outcome }}; carrier is not green"
             exit 1
           }
