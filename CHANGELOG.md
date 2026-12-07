@@ -10,12 +10,28 @@
 
 ---
 
+## 0.9.1-rc.1 — 发布候选（未发布）
+
+发版说明：[docs/release-notes-0.9.1-rc.1.md](docs/release-notes-0.9.1-rc.1.md)。
+
+`0.9.1-rc.1` 是 0.9.1 维护线的首个发布候选，**尚未发布**；package identity 为
+`0.9.1-rc.1`。预期通道为 GitHub prerelease 与 npm dist-tag `next`，`latest` 保持
+`0.9.0`。本候选不改运行时源码，只更新版本身份、发布材料与回归测试。
+
+### Changed
+
+- **版本身份**：`package.json` 与 lockfile 根版本从 `0.9.0` 改为 `0.9.1-rc.1`；
+  `dsh.compatibility.dsh`、根 peer 与 `dshReleases` 保持精确九 Host 并集不变。
+- **Windows CI**：`test-windows (0.2.2-rc.2)` 在 run `47739481451` 已绿；本地隔离
+  Win10 19045 复现结论为 `ORIGINAL_RED_NOT_REPRODUCED / ENV_COMPATIBILITY`，
+  不声称已修复全部 Windows 兼容问题；Windows 红根因排查推迟到冻结期。
+
 ## 0.9.1 — 开发中（未发布）
 
-`0.9.1` 是 0.9.0 发布后的维护开发线，**尚未发布**；package identity 仍为 `0.9.0`，
-不创建 `0.9.1` Git tag、GitHub Release 或 npm 版本，也不修改 dist-tags。
-本开发线按 #94 的 I1 范围只合入安装/发布状态文档与回归测试，没有运行时、
-版本号或兼容窗口变更。发布材料以将来单独授权的 0.9.1 发版单为准。
+`0.9.1` 是 0.9.0 发布后的维护开发线；本轮发布准备把 `0.9.1-rc.1` 作为首个候选，
+package identity 为 `0.9.1-rc.1`。`0.9.1` 本身尚未发布，不创建 `0.9.1` Git tag、
+GitHub Release 或 npm 版本，也不修改 dist-tags。本开发线除本轮候选的版本身份外，
+没有运行时或兼容窗口变更；发布材料以将来单独授权的 0.9.1 发版单为准。
 
 ## 0.9.0 — 稳定版（2026-11-26）
 
