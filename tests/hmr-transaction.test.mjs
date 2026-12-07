@@ -91,3 +91,115 @@ test('the same service is patched once and keeps returning the operation value',
   assert.equal(second, 11)
   assert.deepEqual(events, ['enter', 'release', 'enter', 'release'])
 })
+
+/** Let queued microtasks and the host's promise chain drain deterministically. */
+function flush() {
+  return new Promise(resolve => setImmediate(resolve))
+}
+
+test('a detached descendant cannot bypass a later unrelated transaction', async () => {
+  const events = []
+  const hmr = fakeHmr(events)
+  let releaseDetached
+  const delayed = new Promise(resolve => { releaseDetached = resolve })
+  let late
+  await runInHmrTransaction(hmr, async () => {
+    events.push('save')
+    // Started inside the save but never awaited by it: this is the descendant
+    // whose inherited marker used to outlive the lock.
+    late = delayed.then(() => hmr.runExclusive(async () => { events.push('detached-reload') }))
+  })
+  assert.deepEqual(events, ['enter', 'save', 'release'])
+
+  let releaseOther
+  const held = new Promise(resolve => { releaseOther = resolve })
+  const other = hmr.runExclusive(async () => {
+    events.push('other-start')
+    await held
+    events.push('other-end')
+  })
+  await flush()
+  assert.deepEqual(events, ['enter', 'save', 'release', 'enter', 'other-start'])
+
+  releaseDetached()
+  await flush()
+  assert.equal(events.includes('detached-reload'), false,
+    'the stale descendant must wait for the unrelated lock instead of bypassing it')
+
+  releaseOther()
+  await Promise.all([other, late])
+  assert.deepEqual(events, [
+    'enter', 'save', 'release',
+    'enter', 'other-start', 'other-end', 'release',
+    'enter', 'detached-reload', 'release',
+  ])
+})
+
+test('a cross-service call uses its own queue instead of the outer transaction', async () => {
+  const aEvents = []
+  const bEvents = []
+  const a = fakeHmr(aEvents)
+  const b = fakeHmr(bEvents)
+  // B has to be patched (as it is after any real use) for the old global marker
+  // to be visible inside its wrapper.
+  await runInHmrTransaction(b, async () => {})
+  bEvents.length = 0
+
+  let releaseB
+  const heldB = new Promise(resolve => { releaseB = resolve })
+  const external = b.runExclusive(async () => {
+    bEvents.push('B-start')
+    await heldB
+    bEvents.push('B-end')
+  })
+  await flush()
+  assert.deepEqual(bEvents, ['enter', 'B-start'])
+
+  let crossRan = false
+  const cross = runInHmrTransaction(a, async () => {
+    await b.runExclusive(async () => {
+      bEvents.push('B-cross')
+      crossRan = true
+    })
+  })
+  await flush()
+  assert.equal(crossRan, false, 'B must be entered only after B releases its own lock')
+
+  releaseB()
+  await Promise.all([external, cross])
+  assert.deepEqual(bEvents, [
+    'enter', 'B-start', 'B-end', 'release',
+    'enter', 'B-cross', 'release',
+  ])
+  assert.deepEqual(aEvents, ['enter', 'release'])
+})
+
+test('a rejected transaction releases its lock and does not bless later descendants', async () => {
+  const events = []
+  const hmr = fakeHmr(events)
+  let releaseStale
+  const gate = new Promise(resolve => { releaseStale = resolve })
+  let stale
+  await assert.rejects(
+    runInHmrTransaction(hmr, async () => {
+      events.push('save-start')
+      stale = gate.then(() => hmr.runExclusive(async () => { events.push('stale-descendant') }))
+      throw new Error('save rejected')
+    }),
+    /save rejected/,
+  )
+  assert.deepEqual(events, ['enter', 'save-start', 'release'],
+    'a rejected transaction still releases the host lock')
+
+  await runInHmrTransaction(hmr, async () => { events.push('next-save') })
+  assert.deepEqual(events, ['enter', 'save-start', 'release', 'enter', 'next-save', 'release'],
+    'the next transaction acquires the lock normally')
+
+  releaseStale()
+  await stale
+  assert.deepEqual(events, [
+    'enter', 'save-start', 'release',
+    'enter', 'next-save', 'release',
+    'enter', 'stale-descendant', 'release',
+  ])
+})
