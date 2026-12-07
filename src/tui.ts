@@ -109,6 +109,7 @@ import type {} from '@deepseek-ai/dsh-session-persistence'
 import { formatFooterCwd } from './session-list.js'
 import { pruneBlankSessions } from './session-list.js'
 import { collectDiag, formatDiag } from './diag.js'
+import { runInHmrTransaction, type HmrTransactions } from './hmr-transaction.js'
 import { createDiagnosticIncident, publishDiagnosticFailure } from './diagnostics/index.js'
 import { ApprovalVerdictCache, cacheableShape, verdictKey, type VerdictKeyInput } from './approval-cache.js'
 import { collectDoctor, doctorChecks, formatDoctorReport, rowsToRepair, type DoctorFacts, type DoctorRouting } from './doctor.js'
@@ -15180,6 +15181,15 @@ export class SshTui {
   }
 
   private async saveOnboarding(): Promise<void> {
+    // One transaction for the whole save, so the host's config watcher cannot
+    // reconcile the profile between the patch write and the workspace paint.
+    // See `runInHmrTransaction` for why the earlier per-service transactions
+    // could invert that order on Windows.
+    const hmr = this.ctx.get('hmr') as HmrTransactions | undefined
+    await runInHmrTransaction(hmr, () => this.saveOnboardingWithinTransaction())
+  }
+
+  private async saveOnboardingWithinTransaction(): Promise<void> {
     const state = this.onboarding
     if (state === undefined) return
     // `/setup` can switch the parent route (that is the point of adding a key),
