@@ -30,9 +30,9 @@ dsh plugin --profile tui add dsh-ssh-tui@0.9.0
 dsh --profile tui
 ```
 
-`0.9.0` 是 2026-11-26 发布的当前 Stable（npm `latest`）；`0.9.1-rc.1` 是本轮发布候选，尚未发布，预期走 npm `next`。`0.2.2-rc.5` + `0.9.0` 是一个已知的精确组合，两者都要求 Node.js `>=24.9.0`。不要省略 Host 版本，也不要把未准入的新 Host 当成默认；九条精确 pin 与 `NOT_ADMITTED` 边界见[兼容范围](#harness-本身仍在快速变化)。断开后接回来：`dsh --profile tui --resume`。
+`0.9.0` 是 2026-11-26 发布的当前 Stable（npm `latest`）；`0.9.1-rc.2` 是本轮发布候选，尚未发布，预期走 npm `next`。`0.2.2-rc.5` + `0.9.0` 是一个已知的精确组合，两者都要求 Node.js `>=24.9.0`。不要省略 Host 版本，也不要把未准入的新 Host 当成默认；九条精确 pin 与 `NOT_ADMITTED` 边界见[兼容范围](#harness-本身仍在快速变化)。断开后接回来：`dsh --profile tui --resume`。
 
-> **本轮候选 `0.9.1-rc.1`（尚未发布）**：发布后从 prerelease 通道安装
+> **本轮候选 `0.9.1-rc.2`（尚未发布）**：发布后从 prerelease 通道安装
 > `dsh plugin --profile tui add dsh-ssh-tui@next`；`latest` 保持 `0.9.0`。
 
 ![重连演示：一轮正在流式输出时窗口关闭，宿主进程不退出，同一条命令接回来，这个会话还在原处；演示用 continue 策略，所以这一轮也在后台跑完了](docs/screenshots/reconnect.gif)
@@ -199,7 +199,7 @@ TTY 是一种能力，不是宿主存在的前提。
 
 这是精确并集，不是无界 semver 窗口。Node.js 最低版本为 `>=24.9.0`；原有七条 Host 在新矩阵验收和退役裁决前继续保留。**当前已发布的稳定版是 `0.9.0`（2026-11-26），覆盖九条精确 Host**；`0.8.6`（七个冻结 Host）和 `0.9.0-rc.1`（2026-11-24）均为历史版本。九条 Host 线保留**已发布范围内的有限技术准入（qualified technical admission，`EVIDENCE_LIMITED`）**，不等于所有终端/平台组合都已实测。发布读回时 npm `latest` / `next` 均为 `0.9.0`；这是 2026-11-26 的读回，不是永久指针承诺。最终独立 registry/asset 字节读回仍为 HOLD，不能把发布回执当作独立字节验证。
 
-**本轮发布候选是 `0.9.1-rc.1`（package identity `0.9.1-rc.1`，尚未发布）；`0.9.1` 开发线尚未发布，`0.9.2` 是更后的未来版本，尚未发布。已发布 `0.9.0` 的 package identity 保持 `0.9.0`**；本准备单不创建 `0.9.1` / `0.9.1-rc.1` 的 tag、GitHub Release 或 npm 版本，发布事务由单独授权的发布单执行，发布前不把候选写成已发布。九条精确 pin 之外（例如更新的 0.2.3 alpha）一律是 **NOT_ADMITTED**：不要因为“更新”就替换 Host，也不要用 `--force` / `--legacy-peer-deps` 绕过 peer 解析。
+**本轮发布候选是 `0.9.1-rc.2`（package identity `0.9.1-rc.2`，尚未发布）；`0.9.1` 开发线尚未发布，`0.9.2` 是更后的未来版本，尚未发布。已发布 `0.9.0` 的 package identity 保持 `0.9.0`**；本准备单不创建 `0.9.1` / `0.9.1-rc.2` 的 tag、GitHub Release 或 npm 版本，发布事务由单独授权的发布单执行，发布前不把候选写成已发布。九条精确 pin 之外（例如更新的 0.2.3 alpha）一律是 **NOT_ADMITTED**：不要因为“更新”就替换 Host，也不要用 `--force` / `--legacy-peer-deps` 绕过 peer 解析。
 
 > **⚠️ Windows Server 不在 `0.9.0` 支持范围**
 >

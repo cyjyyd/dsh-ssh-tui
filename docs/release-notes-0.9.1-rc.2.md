@@ -1,0 +1,85 @@
+# 0.9.1-rc.2 — 发布候选（未发布）
+
+> **RELEASE CANDIDATE — NOT_RELEASE.** 本文档是 `0.9.1-rc.2` 的发布准备材料，不是发布回执。
+> 本准备单不创建 tag、不创建 GitHub Release、不执行 `npm publish`、不修改 dist-tags、
+> 不合并 PR。发布事务（tag `v0.9.1-rc.2`、GitHub Pre-release、npm `next`）由单独授权的
+> 发布单执行；`latest` 保持 `0.9.0`。
+
+## 来源与身份
+
+- 源码基线：`main` = `c14e01a79d2379a3b7d7163d81877243769012cc`
+  （tree `373d590ee1213ca455f07ff43be32c7c4a8d682a`）；该提交是 RC1 cut 提交
+  `527cf8921500afdc1bfaa7df87adf29fbb671d3b` 的作者归属更正版本，树与消息不变。
+- 本准备分支：`agent/dev091-rc2-win-local-r1`，自 PR #125 HEAD `68d5323` 新建；
+  PR #125（D2b 单文件修复）保持原样。
+- 版本变更：`package.json` 与 `package-lock.json` 根版本（含 `packages[""]`）
+  `0.9.1-rc.1` → `0.9.1-rc.2`。
+- 未改 `src/**` 产品运行逻辑，未改 `.github/workflows/ci.yml`、矩阵、timeout 或 job。
+- 兼容窗口保持九条精确 Host 并集不变：
+  `0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5`。
+
+## 变更内容
+
+- **完成列表 Esc 时序（测试侧）**：`P6` / `N6` 的固定 `tick(140)` 改为有界状态等待。
+  Esc 释放是 30 ms guard + 60 ms hold 两级链式定时器，固定截止时间在负载下会读到释放前
+  状态（main run `47771057234` attempt 1 job `146467374294` 即此签名）。新增延迟调度器
+  下的 RED/GREEN 与“事件永不到达”负控；产品侧定时契约未改。
+  审计结论：`search-screen` 的六处同类等待不再修改——Screen 消费的 Esc 只经过 30 ms
+  单一定时器（本机实测 37 ms；+250 ms 延迟下 293 ms，仍早于同倍延迟的 390 ms 截止线），
+  不具备同一失败类别。
+- **探针 teardown（脚本侧）**：`scripts/probe-diagnostics.mjs` 新增 `stopOwnedChild`：
+  先冻结观测、标记 teardown、kill 一次，再在 5 s 上界内等待退出事件；超时上报
+  `timedOut` 而不抛出，调用方的原始断言仍然先说话。退出事件是唯一权威，不按 pid 判断
+  （pid 可被回收），持久 resume Host 不在其范围内。`tui-setup-probe.mjs` 三处
+  teardown 改为 `await`，凭据恢复与临时 Home 清理因此发生在子进程真正退出之后。
+- **发布材料**：新增本文档；`CHANGELOG.md` 新增 `0.9.1-rc.2` 小节；双语 README 的候选
+  身份更新为 `0.9.1-rc.2`；`0.9.1-rc.1` 小节与发版说明保留为历史。
+
+## Windows 状态
+
+- **CI 首次红已保留**：run
+  [`47971006753`](https://github.com/cyjyyd/dsh-ssh-tui/actions/runs/47971006753) attempt 1,
+  job [`147156800892`](https://github.com/cyjyyd/dsh-ssh-tui/actions/runs/47971006753/job/147156800892)
+  （`test-windows (0.2.2-rc.3)`）在 `artifact-smoke.mjs` 上给出
+  `launcher-exited-host-unknown`：配置写入成功、launcher 自发 exit 0、host 在其退出后
+  才被观测为 `missing`、当前帧空白。**不做重跑到绿**，该结果原样保留。
+- **本地 Windows 11 25H2（26100.9457）打包冒烟未复现该签名**：两次采样均在更早的
+  “partial-profile repair boot”处以 `exit 1` 失败（一次 `--keep` 采样措辞为
+  “the restarted partial profile exited 1”），因此**没有走到** resumed-save 阶段。
+  该本地失败与报告的症状不同类，机制未定，本轮不声称 `NOT_REPRODUCED`，也不声称
+  `FIXED`；`ROOT_CAUSE_OPEN` 与历史 `INCONCLUSIVE` 分类不变。
+- **未测边界**：Windows Server 系列（含 Server 2025）不在支持范围；真机 Windows 11
+  终端/IME 组合、以及“所有桌面 Windows 组合”仍为 `NOT_MEASURED`；ConPTY CI 覆盖
+  不等于这些通过。
+
+> **⚠️ Windows Server 不在 `0.9.1-rc.2` 支持范围。**
+> Windows Server 系列（含 Server 2025）不在本候选支持范围；历史 Windows Server 2025
+> question-wait 双换行 CI RED 仍保留，根因未明，不保证 Server 兼容性。
+>
+> **Windows Server family (including Server 2025) is outside the supported scope of
+> `0.9.1-rc.2`.** The historical Windows Server 2025 question-wait double-newline CI RED
+> remains, with root cause unknown; Server compatibility is not guaranteed.
+
+## 来源披露（RC1 遗留）
+
+- **作者归属更正**：RC1 cut 提交的作者邮箱曾映射到无关第三方账号，已改写为
+  `DSH <dsh@local>`；`main` 由 `527cf89` 重指到 `c14e01a`，tag `v0.9.1-rc.1` 重建为
+  `4a4def4`。PR #124 的 `merge_commit_sha` 仍记录旧 SHA，GitHub 不允许改写；CI run
+  `47768962716` 跑的是旧对象（树相同）。旧提交仍可按 SHA 取回。
+- **npm `gitHead` 不一致，未修复**：`dsh-ssh-tui@0.9.1-rc.1` 的 `gitHead` 为
+  `7d8bb62681ad0e798bef36cef9df23d98423aa2b`，与 RC1 源码不同。本候选不重写已发布工件，
+  也不把该问题写成已解决；0.9.1-rc.2 的发布来源验证应在实际发布单中重新取证。
+
+## 已知排除项（不变）
+
+无运行时功能扩展：不含 Relay Core/Ops、Web/Desktop/mobile、历史 Reader/#49/#50/#73、
+`/search`、Picker/F2、W6C、archive/restore/delete/reset、AgentTeam 深化；不做旧 Host
+退役或默认值变更。任何真实凭据/路由风险即 STOP。不使用付费 Provider、生产 Home、
+强制安装或静默测试跳过。
+
+## 验证状态（本准备单）
+
+- 本地：`node --test --test-isolation=none` 覆盖相关文件；`npm run typecheck` 通过。
+- 打包：`npm pack` 产出的候选 tarball 版本与文件数记录在验收回执中；本机 Windows 11
+  的 packed smoke 结果如上，不作为通过证据。
+- 统一 Draft PR 的首次 CI 结果原样保留，不做重跑到绿。

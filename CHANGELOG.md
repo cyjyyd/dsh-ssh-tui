@@ -10,6 +10,40 @@
 
 ---
 
+## 0.9.1-rc.2 — 发布候选（未发布）
+
+发版说明：[docs/release-notes-0.9.1-rc.2.md](docs/release-notes-0.9.1-rc.2.md)。
+
+`0.9.1-rc.2` 是 `0.9.1-rc.1` 的收口候选，**尚未发布**；package identity 为
+`0.9.1-rc.2`。预期通道仍为 GitHub prerelease 与 npm dist-tag `next`，`latest` 保持
+`0.9.0`。相对 rc.1：不改运行时产品逻辑，修掉两类已证实的不确定性，并纠正 RC1 的
+来源归属；Windows 打包冒烟的红仍为 `ROOT_CAUSE_OPEN`。
+
+### Changed
+
+- **版本身份**：`package.json` 与 lockfile 根版本 `0.9.1-rc.1` → `0.9.1-rc.2`；
+  九 Host 并集、根 peer 窗口与 `dshReleases` 不变。
+
+### Fixed
+
+- **完成列表的 Esc 时序**：`P6` / `N6` 不再用固定 `tick(140)` 赌 Esc 释放，改为有界
+  状态等待；新增延迟调度器下的 RED/GREEN 与“事件永不到达”负控。产品侧 30 ms guard /
+  60 ms hold 契约未改。
+- **探针自持子进程的 teardown**：`stopOwnedChild` 观察后 kill 并等待退出事件（5 s 上界），
+  超时如实上报而不是静默通过；三处 teardown 调用点改为 `await`，凭据恢复与临时 Home
+  清理因此在子进程真正退出之后才发生。
+
+### Docs
+
+- **RC1 来源归属更正记录**：`0.9.1-rc.1` 的 cut 提交作者曾误用映射到第三方账号的
+  noreply 地址，已改写为 `DSH <dsh@local>`（树与提交消息不变，`main` 由 `527cf89`
+  指向 `c14e01a`，tag 重建）；RC1 的历史证据、CI 结论与 npm 工件不被重写。
+- **npm `gitHead` 不一致保留披露**：`0.9.1-rc.1` 的 npm 工件 `gitHead`
+  `7d8bb62681ad0e798bef36cef9df23d98423aa2b` 与 RC1 源码不同，问题仍未解决，不在本候选
+  中伪装修复。
+
+---
+
 ## 0.9.1-rc.1 — 发布候选（未发布）
 
 发版说明：[docs/release-notes-0.9.1-rc.1.md](docs/release-notes-0.9.1-rc.1.md)。

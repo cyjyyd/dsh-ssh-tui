@@ -35,7 +35,7 @@ const HOSTS = [
   '0.2.2-rc.5',
 ];
 const UNION = HOSTS.join(' || ');
-const RELEASE = '0.9.1-rc.1';
+const RELEASE = '0.9.1-rc.2';
 const PREVIOUS_STABLE = '0.9.0';
 const RC1 = '0.9.0-rc.1';
 const FUTURE = '0.9.2';
@@ -133,7 +133,7 @@ test('READMEs distinguish the 0.9.1-rc.1 candidate from published 0.9.0, histori
     );
     assert.match(
       text,
-      /package identity[^\n]{0,50}`0\.9\.1-rc\.1`/i,
+      /package identity[^\n]{0,50}`0\.9\.1-rc\.2`/i,
       `${name} must name the ${RELEASE} candidate package identity`,
     );
     assert.ok(text.includes(RELEASE), `${name} must name the current ${RELEASE} release candidate`);
@@ -316,12 +316,17 @@ test('release notes record the immutable published 0.9.0 release and exact evide
   );
 });
 
-test('CHANGELOG records published 0.9.0, historical rc.1 and the unreleased 0.9.1-rc.1 / 0.9.1 line', () => {
+test('CHANGELOG records published 0.9.0, historical rc.1/rc.2 and the unreleased 0.9.1-rc.2 / 0.9.1 line', () => {
   const changelog = read('CHANGELOG.md');
   assert.match(
     changelog,
+    /## 0\.9\.1-rc\.2 — 发布候选（未发布）/,
+    'CHANGELOG.md must record the 0.9.1-rc.2 release candidate as unpublished',
+  );
+  assert.match(
+    changelog,
     /## 0\.9\.1-rc\.1 — 发布候选（未发布）/,
-    'CHANGELOG.md must record the 0.9.1-rc.1 release candidate as unpublished',
+    'CHANGELOG.md must keep the historical 0.9.1-rc.1 candidate section',
   );
   assert.match(
     changelog,
@@ -364,7 +369,7 @@ test('CHANGELOG records published 0.9.0, historical rc.1 and the unreleased 0.9.
     'CHANGELOG.md must not invent a second, undated 0.9.0 stable section',
   );
 
-  const futureStart = changelog.indexOf('## 0.9.1-rc.1');
+  const futureStart = changelog.indexOf('## 0.9.1-rc.2');
   const releaseStart = changelog.indexOf('## 0.9.0 — 稳定版');
   assert.ok(
     futureStart >= 0 && releaseStart > futureStart,
