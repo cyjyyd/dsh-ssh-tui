@@ -11,7 +11,8 @@ import assert from 'node:assert/strict'
 import { getLocale, installUiLocale, setLocale } from '../lib/i18n/index.js'
 import { SshTui } from '../lib/tui.js'
 import { checkCompletionWrites } from '../scripts/completion-write-guard.mjs'
-import { tick } from './wait.mjs'
+import { tick, waitFor } from './wait.mjs'
+import { withDelayedTimers } from './timers.mjs'
 
 setLocale('zh')
 
@@ -153,7 +154,12 @@ test('P6: Esc dismisses persistently and a real edit re-lists', async () => {
   const { tui } = makeTui()
   tui.handleData(Buffer.from('/'))
   tui.handleData(Buffer.from('\x1b'))
-  await tick(140)
+  // The release is a chain of two timers (30 ms guard, 60 ms hold); wait for the
+  // state instead of betting on a deadline (see tests/timers.mjs).
+  await waitFor(() => tui.completion.phase === 'dismissed', {
+    describe: 'the Reader to release the held Escape',
+    timeoutMs: 2_000,
+  })
   assert.equal(tui.completion.phase, 'dismissed')
   assert.equal(tui.completion.dismissedFor, '/')
   assert.equal(listRows(paint(tui)).length, 0)
@@ -353,12 +359,20 @@ test('N6: submit resets the state; the list can only return after a new draft', 
   assert.equal(tui.completion.visible, false)
   assert.equal(tui.input, '')
   tui.handleData(Buffer.from('\x1b'))
-  await tick(140)
+  // A Screen closes on the guard's release; wait for the close, not a deadline.
+  await waitFor(() => tui.screen === undefined, {
+    describe: 'the held Escape to close the report Screen',
+    timeoutMs: 2_000,
+  })
   assert.equal(tui.screen, undefined)
   tui.handleData(Buffer.from('/'))
   assert.equal(tui.completion.visible, true)
   tui.handleData(Buffer.from('\x1b'))
-  await tick(140)
+  // The workspace path adds the 60 ms reader hold on top of the guard.
+  await waitFor(() => tui.completion.phase === 'dismissed', {
+    describe: 'the Reader to release the held Escape',
+    timeoutMs: 2_000,
+  })
   tui.handleData(Buffer.from('\x1b[B'))
   assert.equal(tui.completion.phase, 'dismissed')
 })
@@ -448,4 +462,35 @@ test('the state fingerprint is stable across a repeated arrow and a no-op Esc-fr
   assert.equal(tui.input, '/')
   assert.deepEqual(fingerprint(tui).completion.items, first.completion.items)
   assert.equal(tui.completion.index, 0, 'a query change starts the rebuilt list at the top')
+})
+
+test('P6 TIMING: a delayed scheduler exposes the deadline race, and the bounded wait survives it', async () => {
+  // Two controls in one case, deterministic on any machine:
+  //   - the pre-fix shape (`await tick(140)` then assert) reads `listed`, because
+  //     the 30 ms guard and the 60 ms hold are chained and the lateness compounds;
+  //   - the shipped shape waits for the state it asserts, under the same delay.
+  await withDelayedTimers(90, async () => {
+    const stale = makeTui().tui
+    stale.handleData(Buffer.from('/'))
+    stale.handleData(Buffer.from('\x1b'))
+    await tick(140)
+    assert.equal(stale.completion.phase, 'listed', 'the raw deadline still sees the pre-release state')
+
+    const { tui } = makeTui()
+    tui.handleData(Buffer.from('/'))
+    tui.handleData(Buffer.from('\x1b'))
+    await waitFor(() => tui.completion.phase === 'dismissed', {
+      describe: 'the Reader to release the held Escape under a delayed scheduler',
+      timeoutMs: 4_000,
+    })
+    assert.equal(tui.completion.dismissedFor, '/')
+    assert.equal(listRows(paint(tui)).length, 0, 'the release dismissed the list')
+  })
+})
+
+test('P6 TIMING: the condition wait fails loudly instead of passing silently', async () => {
+  await assert.rejects(
+    waitFor(() => false, { describe: 'a state that never arrives', timeoutMs: 80 }),
+    /timed out waiting for a state that never arrives/u,
+  )
 })
