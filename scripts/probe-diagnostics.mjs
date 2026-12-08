@@ -742,3 +742,35 @@ export function writeDiagnosticBundle({
   write('versions.txt', versionsText)
   return { dir: runDir, files: ['diagnostics.json', 'screen.txt', 'transcript.txt', 'versions.txt'] }
 }
+
+/**
+ * Stop a child the probe owns, and wait until it is actually gone.
+ *
+ * The pre-fix shape observed the child, marked teardown and called `kill()`
+ * without waiting. On Windows that let the probe process exit while the pty child
+ * still held the synthetic home's handles (CI run 47971006753 attempt 1:
+ * `could not remove … EPERM`), and a teardown that never finished could not be
+ * told apart from one that did.
+ *
+ * The exit *event* is the authority, never `kill(pid, 0)`: a pid can be recycled,
+ * and a probe that trusts it can report a stranger's process as its own child.
+ * The wait is bounded; a bound that expires is reported (`timedOut`,
+ * `state.teardownTimedOut`) rather than thrown, so a caller's original assertion
+ * still speaks first.
+ *
+ * Scope: only the child the probe spawned. A persistent resume Host is not this
+ * function's to stop, and nothing here signals by pid.
+ */
+export async function stopOwnedChild(state, options = {}) {
+  const timeoutMs = options.timeoutMs ?? 5_000
+  const sleep = options.delay ?? (ms => new Promise(resolve => setTimeout(resolve, ms)))
+  const now = options.now ?? Date.now
+  if (state.observed === undefined) state.observed = observeChild(state)
+  markTeardown(state)
+  try { state.child.kill() } catch { /* already gone */ }
+  const deadline = now() + timeoutMs
+  while (state.exit === undefined && now() < deadline) await sleep(20)
+  const exited = state.exit !== undefined
+  state.teardownTimedOut = !exited
+  return { exited, timedOut: !exited, ...(state.exit === undefined ? {} : { exit: state.exit }) }
+}

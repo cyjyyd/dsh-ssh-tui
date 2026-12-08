@@ -36,6 +36,7 @@ import {
   hostObservation,
   markTeardown,
   observeChild,
+  stopOwnedChild,
   patchDelta,
   patchFacts,
   recordStage,
@@ -423,12 +424,11 @@ async function runProbe(argv) {
   }
   // The observation belongs at the readiness/timeout boundary, not after `kill()`
   // has made every child look exited. `markTeardown` then records that the exit (if
-  // any) was ours, without changing what the observation saw.
-  const stopChild = state => {
-    if (state.observed === undefined) state.observed = observeChild(state)
-    markTeardown(state)
-    try { state.child.kill() } catch { /* already gone */ }
-  }
+  // any) was ours, without changing what the observation saw. The wait is bounded
+  // and awaited: a probe that exits while its pty child still holds the synthetic
+  // home is how `could not remove … EPERM` reached CI, and a teardown that never
+  // finished has to be reported instead of being mistaken for one that did.
+  const stopChild = state => stopOwnedChild(state)
   const termState = trackChild('setup', term)
   // The child/output the diagnostics should read when a phase fails. Updated as the
   // probe moves from the wizard to the configured boot to the resumed save.
@@ -605,7 +605,7 @@ async function runProbe(argv) {
   } catch (error) {
     problems.push(error instanceof Error ? error.message : String(error))
   } finally {
-    stopChild(termState)
+    await stopChild(termState)
     if (keep) console.log(`probe home kept: ${PROBE_HOME_LOCATION}`)
   }
 
@@ -672,7 +672,7 @@ async function runProbe(argv) {
     } catch (error) {
       problems.push(error instanceof Error ? error.message : String(error))
     } finally {
-      stopChild(secondState)
+      await stopChild(secondState)
       // Put the home back the way this run found it.
       if (previousCredential === undefined) rmSync(credentialFile, { force: true })
       else writeFileSync(credentialFile, previousCredential, { mode: 0o600 })
@@ -840,7 +840,7 @@ async function runProbe(argv) {
       } catch (error) {
         problems.push(error instanceof Error ? error.message : String(error))
       } finally {
-        stopChild(resumedState)
+        await stopChild(resumedState)
         // The saved key is this phase's own doing: put the home back unconfigured, or
         // the next run of this probe skips phase 1 as "already configured".
         if (previousCredential === undefined) rmSync(credentialFile, { force: true })
