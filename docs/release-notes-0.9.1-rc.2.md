@@ -1,9 +1,10 @@
-# 0.9.1-rc.2 — 发布候选（未发布）
+# 0.9.1-rc.2 — 发布候选（冻结于 2026-12-10）
 
-> **RELEASE CANDIDATE — NOT_RELEASE.** 本文档是 `0.9.1-rc.2` 的发布准备材料，不是发布回执。
-> 本准备单不创建 tag、不创建 GitHub Release、不执行 `npm publish`、不修改 dist-tags、
-> 不合并 PR。发布事务（tag `v0.9.1-rc.2`、GitHub Pre-release、npm `next`）由单独授权的
-> 发布单执行；`latest` 保持 `0.9.0`。
+> **RELEASE CANDIDATE — NOT_RELEASE.** 本文档写于 2026-12-10 候选冻结，是发布准备材料，
+> 不是发布回执；冻结时尚未发布。本准备单不创建 tag、不创建 GitHub Release、不执行
+> `npm publish`、不修改 dist-tags、不合并 PR。发布事务（tag `v0.9.1-rc.2`、
+> GitHub Pre-release、npm `next`）由单独授权的发布单执行；`latest` 保持 `0.9.0`。
+> 发布后的实际通道与读回以 registry 与 Release 页为准，发布产物不因发布结果回写。
 
 ## 来源与身份
 
@@ -12,9 +13,9 @@
   `527cf8921500afdc1bfaa7df87adf29fbb671d3b` 的作者归属更正版本，树与消息不变。
 - 本准备分支：`agent/dev091-rc2-win-local-r1`，自 PR #125 HEAD `68d5323` 新建；
   PR #125（D2b 单文件修复）保持原样。
-- **发布通道现状**：`0.9.1-rc.1` 已于 2026-12-07 发布（GitHub Pre-release id
-  `471935812` + npm `next`）；本候选 `0.9.1-rc.2` **尚未发布**，发布后替换 `next`，
-  `latest` 保持 `0.9.0`。
+- **发布通道现状（截至 2026-12-10 冻结）**：`0.9.1-rc.1` 已于 2026-12-07 发布
+  （GitHub Pre-release id `471935812` + npm `next`）；本候选 `0.9.1-rc.2` 冻结时
+  **尚未发布**，发布后替换 `next`，`latest` 保持 `0.9.0`；实际指向以 registry 读回为准。
 - 版本变更：`package.json` 与 `package-lock.json` 根版本（含 `packages[""]`）
   `0.9.1-rc.1` → `0.9.1-rc.2`。
 - 未改 `src/**` 产品运行逻辑，未改 `.github/workflows/ci.yml`、矩阵、timeout 或 job。

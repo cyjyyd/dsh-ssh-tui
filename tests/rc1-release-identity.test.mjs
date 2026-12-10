@@ -412,8 +412,13 @@ test('CHANGELOG records published 0.9.0, published rc.1 and the unreleased 0.9.1
   const changelog = read('CHANGELOG.md');
   assert.match(
     changelog,
-    /## 0\.9\.1-rc\.2 — 发布候选（未发布）/,
-    'CHANGELOG.md must record the 0.9.1-rc.2 release candidate as unpublished',
+    /## 0\.9\.1-rc\.2 — 发布候选（冻结于 2026-12-10）/,
+    'CHANGELOG.md must record the 0.9.1-rc.2 candidate with its freeze date',
+  );
+  assert.match(
+    changelog,
+    /冻结时尚未发布/,
+    'CHANGELOG.md must qualify the unpublished status with the freeze, not an unqualified claim',
   );
   assert.match(
     changelog,
@@ -530,6 +535,12 @@ test('rc.2 notes document R1/R2/R3 closure, open risks, scope and channels witho
   const notes = read(path);
 
   assert.match(notes, /RELEASE CANDIDATE — NOT_RELEASE/, `${path} must stay a preparation document`);
+  assert.match(notes, /冻结于 2026-12-10/, `${path} must record the freeze date`);
+  assert.match(
+    notes,
+    /冻结时\s*\n?>?\s*\**尚未发布/,
+    `${path} must qualify the unpublished status with the freeze, not an unqualified claim`,
+  );
   for (const token of [
     '0.9.1-rc.2',
     '0.9.1-rc.1',

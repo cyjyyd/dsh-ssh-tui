@@ -10,13 +10,14 @@
 
 ---
 
-## 0.9.1-rc.2 — 发布候选（未发布）
+## 0.9.1-rc.2 — 发布候选（冻结于 2026-12-10）
 
 发版说明：[docs/release-notes-0.9.1-rc.2.md](docs/release-notes-0.9.1-rc.2.md)。
 
-`0.9.1-rc.2` 是 `0.9.1-rc.1` 的收口候选，**尚未发布**；package identity 为
-`0.9.1-rc.2`。预期通道仍为 GitHub prerelease 与 npm dist-tag `next`，`latest` 保持
-`0.9.0`。相对 rc.1：不改运行时产品逻辑；收口 Esc 时序、探针生命周期登记、严格安全
+`0.9.1-rc.2` 是 `0.9.1-rc.1` 的收口候选，**冻结于 2026-12-10，冻结时尚未发布**；
+package identity 为 `0.9.1-rc.2`。预期通道为 GitHub prerelease 与 npm dist-tag
+`next`，`latest` 保持 `0.9.0`；发布后的实际通道与读回以对应 Release 单为准，发布产物
+不因发布结果回写。相对 rc.1：不改运行时产品逻辑；收口 Esc 时序、探针生命周期登记、严格安全
 凭证、EPERM 清理硬门禁与脱敏诊断，并保留 RC1 来源归属记录；Windows 打包冒烟与
 Admission / launcher 根因仍为 `ROOT_CAUSE_OPEN`。
 

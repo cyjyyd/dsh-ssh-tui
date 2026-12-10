@@ -95,39 +95,65 @@ function assertNoUnauthorizedReleaseClaims(name, text) {
   }
 }
 
-/**
- * The readback line that actually records both dist-tags. A plain date search
- * would find the RC1 publication sentence first and never reach the readback.
- */
-function readbackWindow(text, date, span = 360) {
-  const lines = text.split(/\r?\n/);
-  for (let index = 0; index < lines.length; index += 1) {
-    if (!lines[index].includes(date)) continue;
-    const joined = lines.slice(index, index + 3).join(' ');
-    if (joined.includes('latest') && joined.includes('next')) return joined;
+const VERSION_PATTERN = '\\d+\\.\\d+\\.\\d+(?:-rc\\.\\d+)?';
+const VERSION_RE = new RegExp(VERSION_PATTERN, 'gu');
+
+/** All readback sentences that mention `date`, longest-first is not needed. */
+function readbackSentences(text, date) {
+  const sentences = [];
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf(date, from);
+    if (at < 0) break;
+    const rest = text.slice(at);
+    const end = /[；;。]|\.(?=\s|$)/u.exec(rest);
+    sentences.push(end === null ? rest.slice(0, 260) : rest.slice(0, end.index));
+    from = at + date.length;
   }
-  const at = text.indexOf(date);
-  return at < 0 ? '' : text.slice(at, at + span);
+  return sentences;
+}
+
+/** The version that follows a tag mention inside one sentence. */
+function versionAfterTag(sentence, tag) {
+  const match = new RegExp(`\`?${tag}\`?`, 'u').exec(sentence);
+  if (match === null) return undefined;
+  const after = sentence.slice(match.index + match[0].length);
+  const versions = [...after.matchAll(VERSION_RE)].map(entry => entry[0]);
+  return versions[0];
+}
+
+function parseDistTags(sentence) {
+  const tags = {};
+  for (const tag of ['latest', 'next']) {
+    const version = versionAfterTag(sentence, tag);
+    if (version !== undefined) tags[tag] = version;
+  }
+  return tags;
 }
 
 /**
- * Date/status relation: each readback names both dist-tags and the values that
- * applied on that date. This replaced a single-Chinese-wording match that broke
- * when the RC1 publication sentence was added.
+ * Date/status relation with per-tag binding. A window that merely contains the
+ * right strings passes neither a swapped pair, a longer `-rc.10` version, nor a
+ * wrong value rescued by a correct version in a nearby note.
  */
 function assertReadbackStatus(name, text, expected) {
-  const window = readbackWindow(text, expected.date);
-  assert.ok(window !== '', `${name} must record the ${expected.date} readback`);
-  for (const tag of ['latest', 'next']) {
-    assert.ok(window.includes(tag), `${name} ${expected.date} readback must mention ${tag}`);
-  }
-  assert.ok(
-    window.includes(expected.latest),
-    `${name} ${expected.date} readback must record latest = ${expected.latest}`,
+  const sentences = readbackSentences(text, expected.date);
+  assert.ok(sentences.length > 0, `${name} must record the ${expected.date} readback`);
+  const sentence = sentences.find(candidate => {
+    const parsed = parseDistTags(candidate);
+    return parsed.latest !== undefined && parsed.next !== undefined;
+  });
+  assert.ok(sentence !== undefined, `${name} ${expected.date} readback must name latest and next`);
+  const tags = parseDistTags(sentence);
+  assert.equal(
+    tags.latest,
+    expected.latest,
+    `${name} ${expected.date} readback must bind latest to ${expected.latest}`,
   );
-  assert.ok(
-    window.includes(expected.next),
-    `${name} ${expected.date} readback must record next = ${expected.next}`,
+  assert.equal(
+    tags.next,
+    expected.next,
+    `${name} ${expected.date} readback must bind next to ${expected.next}`,
   );
 }
 
@@ -415,14 +441,41 @@ test('release-claim oracle accepts the published RC1 and rejects unpublished ver
     '2026-11-26 readback: latest 0.9.0, next 0.9.0',
     { date: '2026-11-26', latest: '0.9.0', next: '0.9.0' },
   ));
+  assert.doesNotThrow(() => assertReadbackStatus(
+    'readback-shared',
+    '2026-11-26 readback: latest / next both 0.9.0',
+    { date: '2026-11-26', latest: '0.9.0', next: '0.9.0' },
+  ));
+
+  // Independent RED 1: latest and next are swapped.
   assert.throws(
     () => assertReadbackStatus(
-      'readback-bad',
-      '2026-11-26 readback: latest 0.8.6, next 0.9.1-rc.1',
+      'readback-swapped',
+      '2026-11-26 readback: latest 0.9.1-rc.2, next 0.9.0',
       { date: '2026-11-26', latest: '0.9.0', next: '0.9.0' },
     ),
-    /readback must record latest = 0\.9\.0/,
-    'a readback with the wrong status must be rejected',
+    /must bind latest to 0\.9\.0/,
+    'a swapped latest/next pair must be rejected',
+  );
+  // Independent RED 2: a longer prerelease must not satisfy rc.1.
+  assert.throws(
+    () => assertReadbackStatus(
+      'readback-rc10',
+      '2026-11-26 readback: latest 0.9.0, next 0.9.1-rc.10',
+      { date: '2026-11-26', latest: '0.9.0', next: '0.9.1-rc.1' },
+    ),
+    /must bind next to 0\.9\.1-rc\.1/,
+    'a longer -rc.10 must not satisfy -rc.1',
+  );
+  // Independent RED 3: the right value only appears in a note.
+  assert.throws(
+    () => assertReadbackStatus(
+      'readback-note',
+      '2026-11-26 readback: latest 0.9.0, next 0.9.1-rc.2 (note: 0.9.1-rc.1)',
+      { date: '2026-11-26', latest: '0.9.0', next: '0.9.1-rc.1' },
+    ),
+    /must bind next to 0\.9\.1-rc\.1/,
+    'a correct value in a note must not rescue a wrong next',
   );
 });
 
