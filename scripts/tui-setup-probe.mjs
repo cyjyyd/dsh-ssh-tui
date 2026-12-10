@@ -36,6 +36,7 @@ import {
   declareHomeContract,
   finishHomeContract,
   createTimeline,
+  startTrackedChild,
   hostObservation,
   markTeardown,
   observeChild,
@@ -361,6 +362,64 @@ function rowsOf(chunk) {
  *  before it removes the synthetic home. One probe run per process. */
 const homeContract = createHomeContract()
 
+/** PTY options shared by the three boots this probe drives. */
+function launchOptions(home) {
+  return {
+    name: 'xterm-256color',
+    cols: 100,
+    rows: 30,
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      DSH_HOME: home,
+      TERM: 'xterm-256color',
+      DSH_TUI_NO_UPDATE_CHECK: '1',
+      // No provider, no key: the wizard is what these boots show.
+      DEEPSEEK_API_KEY: '',
+      SSH_CONNECTION: '10.0.0.2 55555 10.0.0.1 22',
+      SSH_TTY: '/dev/pts/9',
+    },
+  }
+}
+
+/**
+ * Spawn one PTY child and put it under the lifecycle contract before any event is
+ * bound (R3/P0). `startTrackedChild` claims it as unconfirmed the moment it exists;
+ * the observed exit event is the only thing that clears that, and a spawn/binding
+ * failure poisons the contract instead of leaving an empty ledger behind.
+ */
+function trackChild(name, spawnChild, onData) {
+  const state = {
+    name,
+    role: 'pty-launcher',
+    pid: undefined,
+    child: undefined,
+    startedAt: Date.now(),
+    exit: undefined,
+    observed: undefined,
+    teardown: false,
+    // Monotonic relative stages: spawn, a provable attach, then whatever this
+    // session's caller observes. The launcher is the PTY child, never the Host.
+    timeline: createTimeline(name),
+  }
+  const { child, claim } = startTrackedChild({
+    contract: homeContract,
+    label: name,
+    spawn: spawnChild,
+    onData,
+    onExit: ({ exitCode, signal } = {}) => {
+      if (state.exit !== undefined) return
+      state.exit = { exitCode: exitCode ?? null, signal: signal ?? null, at: Date.now() }
+      recordStage(state.timeline, 'launcher-exit')
+    },
+  })
+  state.child = child
+  state.pid = child.pid
+  state.claim = claim
+  recordStage(state.timeline, 'spawn')
+  return state
+}
+
 async function runProbe(argv) {
   try {
     return await probeBody(argv)
@@ -398,25 +457,13 @@ async function probeBody(argv) {
     return 1
   }
   // No `--resume`: a resume is not a first run, and the wizard is what this probe is
-  // about (the launcher mints a fresh session id for a plain launch).
-  const term = pty.spawn(process.execPath, [CLI, '--profile', 'tui'], {
-    name: 'xterm-256color',
-    cols: 100,
-    rows: 30,
-    cwd: process.cwd(),
-    env: {
-      ...process.env,
-      DSH_HOME: home,
-      TERM: 'xterm-256color',
-      DSH_TUI_NO_UPDATE_CHECK: '1',
-      // No provider, no key: the wizard is what this boot shows.
-      DEEPSEEK_API_KEY: '',
-      SSH_CONNECTION: '10.0.0.2 55555 10.0.0.1 22',
-      SSH_TTY: '/dev/pts/9',
-    },
-  })
+  // about (the launcher mints a fresh session id for a plain launch). The child is
+  // claimed before any event is bound; a binding failure keeps it registered.
   let output = ''
-  term.onData(chunk => { output += chunk })
+  const termState = trackChild('setup',
+    () => pty.spawn(process.execPath, [CLI, '--profile', 'tui'], launchOptions(home)),
+    chunk => { output += chunk })
+  const term = termState.child
   const successLines = []
   const startedAt = Date.now()
   let phase = 'first-run'
@@ -427,28 +474,6 @@ async function probeBody(argv) {
   // a slow frame: the wait loop only read bytes. Keep the exit status so a failure
   // can say which one happened, and freeze the observation before cleanup so a
   // deliberate kill is never reported as the run's own exit.
-  const trackChild = (name, child) => {
-    const state = {
-      name,
-      role: 'pty-launcher',
-      pid: child.pid,
-      child,
-      startedAt: Date.now(),
-      exit: undefined,
-      observed: undefined,
-      teardown: false,
-      // Monotonic relative stages: spawn, a provable attach, then whatever this
-      // session's caller observes. The launcher is the PTY child, never the Host.
-      timeline: createTimeline(name),
-    }
-    recordStage(state.timeline, 'spawn')
-    child.onExit(({ exitCode, signal }) => {
-      if (state.exit !== undefined) return
-      state.exit = { exitCode: exitCode ?? null, signal: signal ?? null, at: Date.now() }
-      recordStage(state.timeline, 'launcher-exit')
-    })
-    return state
-  }
   // The observation belongs at the readiness/timeout boundary, not after `kill()`
   // has made every child look exited. `markTeardown` then records that the exit (if
   // any) was ours, without changing what the observation saw. The wait is bounded
@@ -466,7 +491,6 @@ async function probeBody(argv) {
     label: state.name,
     ...extra,
   })
-  const termState = trackChild('setup', term)
   // The child/output the diagnostics should read when a phase fails. Updated as the
   // probe moves from the wizard to the configured boot to the resumed save.
   let active = { name: 'setup', output: () => output, child: termState, cols: 100, rows: 30 }
@@ -669,24 +693,11 @@ async function probeBody(argv) {
       previousCredential = undefined
     }
     provisionProbeCredential({ home, profile: 'tui', cli: CLI, log: () => {} })
-    const second = pty.spawn(process.execPath, [CLI, '--profile', 'tui'], {
-      name: 'xterm-256color',
-      cols: 100,
-      rows: 30,
-      cwd: process.cwd(),
-      env: {
-        ...process.env,
-        DSH_HOME: home,
-        TERM: 'xterm-256color',
-        DSH_TUI_NO_UPDATE_CHECK: '1',
-        DEEPSEEK_API_KEY: '',
-        SSH_CONNECTION: '10.0.0.2 55555 10.0.0.1 22',
-        SSH_TTY: '/dev/pts/9',
-      },
-    })
     let secondOutput = ''
-    second.onData(chunk => { secondOutput += chunk })
-    const secondState = trackChild('second-boot', second)
+    const secondState = trackChild('second-boot',
+      () => pty.spawn(process.execPath, [CLI, '--profile', 'tui'], launchOptions(home)),
+      chunk => { secondOutput += chunk })
+    const second = secondState.child
     active = { name: 'second-boot', output: () => secondOutput, child: secondState, cols: 100, rows: 30 }
     phase = 'configured-boot'
     try {
@@ -741,24 +752,11 @@ async function probeBody(argv) {
     if (sessionId === undefined) {
       console.log('SKIP: the home holds no session to resume, so the saved-wizard phase did not run')
     } else {
-      const resumed = pty.spawn(process.execPath, [CLI, '--profile', 'tui', `--resume=${sessionId}`], {
-        name: 'xterm-256color',
-        cols: 100,
-        rows: 30,
-        cwd: process.cwd(),
-        env: {
-          ...process.env,
-          DSH_HOME: home,
-          TERM: 'xterm-256color',
-          DSH_TUI_NO_UPDATE_CHECK: '1',
-          DEEPSEEK_API_KEY: '',
-          SSH_CONNECTION: '10.0.0.2 55555 10.0.0.1 22',
-          SSH_TTY: '/dev/pts/9',
-        },
-      })
       let thirdOutput = ''
-      resumed.onData(chunk => { thirdOutput += chunk })
-      const resumedState = trackChild('resumed-save', resumed)
+      const resumedState = trackChild('resumed-save',
+        () => pty.spawn(process.execPath, [CLI, '--profile', 'tui', `--resume=${sessionId}`], launchOptions(home)),
+        chunk => { thirdOutput += chunk })
+      const resumed = resumedState.child
       active = { name: 'resumed-save', output: () => thirdOutput, child: resumedState, cols: 100, rows: 30 }
       phase = 'resumed-save'
       const waitForStep = async (want, label) => {

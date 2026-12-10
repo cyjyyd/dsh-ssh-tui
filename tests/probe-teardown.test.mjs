@@ -25,6 +25,7 @@ import {
   stopOwnedPhase,
 } from '../scripts/probe-diagnostics.mjs'
 import { finalizeProbeHome } from '../scripts/probe-home.mjs'
+import * as probeDiagnostics from '../scripts/probe-diagnostics.mjs'
 
 /** A stand-in for a pty window: only kill/pid/onExit, which is all the helper may use. */
 function fakeChild({ exitAfterMs = undefined, killThrows = false, pid = 4242 } = {}) {
@@ -519,6 +520,191 @@ test('B1 contract: labels that are not internal phase names are not echoed', () 
     contract.owned.push('setup', 'C:\\Users\\someone', 'sk-secret')
     const written = finishHomeContract(contract)
     assert.deepEqual(written.verdict.owned, ['setup', 'unknown'])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+// --- R3: lifecycle registration at spawn (P0) -------------------------------
+//
+// The independent fault injection spawned a child, threw while binding its data
+// handler, skipped teardown, and the run still wrote a safe verdict because the
+// ledger had never been touched. Registration now happens at spawn, before any
+// event binding, and every binding failure poisons the contract.
+
+function trackedChild({ pid = 5151, onDataThrows = false } = {}) {
+  let exitHandler
+  return {
+    pid,
+    onExit(handler) { exitHandler = handler },
+    onData() { if (onDataThrows) throw new Error('event binding exploded') },
+    exit(event = { exitCode: 0, signal: null }) { exitHandler?.(event) },
+  }
+}
+
+test('R3 spawn: a child is unconfirmed from the moment it exists', () => {
+  const home = scratchHome()
+  try {
+    const contract = createHomeContract(home)
+    declareHomeContract(contract)
+    assert.equal(typeof probeDiagnostics.startTrackedChild, 'function', 'startTrackedChild must exist')
+    const child = trackedChild()
+
+    const started = probeDiagnostics.startTrackedChild({
+      contract,
+      label: 'setup',
+      spawn: () => child,
+      onData: () => {},
+    })
+    assert.equal(started.child, child)
+    assert.deepEqual(contract.owned, ['setup'])
+    assert.deepEqual(contract.unconfirmed, ['setup'], 'no exit evidence yet')
+
+    assert.equal(finishHomeContract(contract).verdict.safeToDiscard, false, 'an unconfirmed child is never safe')
+    child.exit()
+    assert.equal(finishHomeContract(contract).verdict.safeToDiscard, true, 'only the observed exit clears it')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('R3 spawn: a data-binding failure after spawn keeps the home and fails the gate', () => {
+  const home = scratchHome()
+  try {
+    const contract = createHomeContract(home)
+    declareHomeContract(contract)
+    const child = trackedChild({ onDataThrows: true })
+
+    assert.throws(() => probeDiagnostics.startTrackedChild({
+      contract,
+      label: 'setup',
+      spawn: () => child,
+      onData: () => {},
+    }))
+    assert.deepEqual(contract.owned, ['setup'], 'the spawned child stays registered')
+    assert.deepEqual(contract.unconfirmed, ['setup'])
+    assert.deepEqual(contract.unrecordable, ['bind'], 'the binding failure is recorded')
+
+    assert.equal(finishHomeContract(contract).verdict.safeToDiscard, false)
+    assert.equal(probeDiagnostics.readHomeVerdict(home).state, 'unsafe')
+    assert.equal(
+      finalizeProbeHome({ home, code: 1, requireVerdict: true, log: () => {}, error: () => {} }),
+      1,
+    )
+    assert.equal(existsSync(home), true, 'nothing may be deleted from an empty ledger')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('R3 spawn: a spawn failure poisons the contract instead of leaving it empty', () => {
+  const home = scratchHome()
+  try {
+    const contract = createHomeContract(home)
+    declareHomeContract(contract)
+    assert.throws(() => probeDiagnostics.startTrackedChild({
+      contract,
+      label: 'setup',
+      spawn: () => { throw new Error('spawn exploded') },
+      onData: () => {},
+    }))
+    assert.deepEqual(contract.owned, [])
+    assert.deepEqual(contract.unrecordable, ['spawn'])
+    assert.equal(finishHomeContract(contract).verdict.safeToDiscard, false)
+    assert.equal(
+      finalizeProbeHome({ home, code: 1, requireVerdict: true, log: () => {}, error: () => {} }),
+      1,
+    )
+    assert.equal(existsSync(home), true)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('R3 teardown: a late exit cannot erase an unconfirmed teardown', async () => {
+  const { state, options } = ownedChildHarness()
+  const home = scratchHome()
+  try {
+    const facts = createHomeContract(home)
+    declareHomeContract(facts)
+    const problems = []
+    await stopOwnedPhase(state, {
+      problems,
+      facts,
+      label: 'setup',
+      timeoutMs: options.timeoutMs,
+      now: options.now,
+      delay: options.delay,
+    })
+    assert.deepEqual(facts.unconfirmed, ['setup'])
+    assert.deepEqual(facts.unrecordable, ['setup'], 'the unconfirmed teardown is permanent evidence')
+
+    // What `claim.confirm()` does when the child finally reports its exit.
+    facts.unconfirmed.length = 0
+    const written = finishHomeContract(facts)
+    assert.equal(written.verdict.safeToDiscard, false, 'a late exit does not retroactively confirm the teardown')
+    assert.equal(readHomeVerdict(home).state, 'unsafe')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+// --- R3: strict safe-credential parsing (P1) --------------------------------
+//
+// The consumer must not default a missing or mistyped field into a proof. Each
+// document below was accepted as safe by the R2 parser.
+
+test('R3 home: a verdict missing a lifecycle field is not permission to delete', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
+  try {
+    const { unrecordable: _dropped, ...partial } = verdictDoc()
+    putVerdict(home, partial)
+    const code = finalizeProbeHome({
+      home, code: 0, requireVerdict: true, log: () => {}, error: () => {},
+    })
+    assert.equal(code, 1, 'a missing lifecycle field cannot prove safety')
+    assert.equal(existsSync(home), true)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('R3 home: an unrecordable entry contradicts safeToDiscard', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
+  try {
+    putVerdict(home, verdictDoc({ unrecordable: ['declaration'], safeToDiscard: true }))
+    const code = finalizeProbeHome({
+      home, code: 0, requireVerdict: true, log: () => {}, error: () => {},
+    })
+    assert.equal(code, 1, 'a contradictory credential is not proof')
+    assert.equal(existsSync(home), true)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('R3 home: an unconfirmed field of the wrong type is not proof', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
+  try {
+    putVerdict(home, verdictDoc({ unconfirmed: 'resumed' }))
+    const code = finalizeProbeHome({
+      home, code: 0, requireVerdict: true, log: () => {}, error: () => {},
+    })
+    assert.equal(code, 1, 'a malformed field cannot be defaulted to empty')
+    assert.equal(existsSync(home), true)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('R3 home/contract: a complete, consistent credential still removes the home', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
+  try {
+    putVerdict(home, verdictDoc())
+    const code = finalizeProbeHome({
+      home, code: 0, requireVerdict: true, log: () => {}, error: () => {},
+    })
+    assert.equal(code, 0)
+    assert.equal(existsSync(home), false)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

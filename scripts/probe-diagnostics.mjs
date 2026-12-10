@@ -873,10 +873,84 @@ export function finishHomeContract(contract, options = {}) {
 }
 
 /**
+ * Register one child in the run's lifecycle ledger at the moment it exists.
+ *
+ * R3/P0. The ledger used to be written only by the teardown helper, so a phase
+ * that threw between `spawn()` and that call left it empty — and an empty ledger
+ * was indistinguishable from "nothing was ever owned" when the final verdict was
+ * written. A claim is unconfirmed by default; only the observed exit event
+ * confirms it. There is deliberately no way to clear it from anywhere else.
+ *
+ * @returns a handle whose `confirm()` must be wired to the child's exit event.
+ */
+export function claimOwnedChild(contract, label) {
+  const name = safeLabel(label)
+  if (contract === null || typeof contract !== 'object' ||
+    !Array.isArray(contract.owned) || !Array.isArray(contract.unconfirmed) ||
+    !Array.isArray(contract.unrecordable)) {
+    throw new Error('the home contract ledger is unavailable')
+  }
+  contract.owned.push(name)
+  contract.unconfirmed.push(name)
+  let confirmed = false
+  return {
+    label: name,
+    confirm() {
+      if (confirmed) return
+      confirmed = true
+      const at = contract.unconfirmed.indexOf(name)
+      if (at !== -1) contract.unconfirmed.splice(at, 1)
+    },
+  }
+}
+
+/**
+ * Spawn one probe child under the lifecycle contract, in the only safe order:
+ * spawn → claim → bind events.
+ *
+ * R3/P0. Binding used to happen before registration, so a throw from `onData`
+ * skipped registration entirely, no teardown ran, and the final verdict was
+ * still `safeToDiscard: true`. A failure in `spawn` (which may still have left an
+ * OS process behind) or in event binding now poisons the contract as well; the
+ * caller keeps its own state building on top of the returned child.
+ */
+export function startTrackedChild({ contract, label, spawn, onData, onExit } = {}) {
+  const name = safeLabel(label)
+  let child
+  try {
+    if (typeof spawn !== 'function') throw new Error('no spawn function')
+    child = spawn()
+  } catch (error) {
+    if (Array.isArray(contract?.unrecordable)) contract.unrecordable.push('spawn')
+    throw error
+  }
+  const claim = claimOwnedChild(contract, name)
+  try {
+    child.onExit?.((event = {}) => {
+      // The exit event is the only confirmation; it is recorded before the
+      // caller's own observer runs so a throwing observer cannot resurrect it.
+      claim.confirm()
+      onExit?.(event)
+    })
+    if (typeof onData === 'function') child.onData(onData)
+  } catch (error) {
+    if (Array.isArray(contract.unrecordable)) contract.unrecordable.push('bind')
+    throw error
+  }
+  return { child, claim }
+}
+
+/**
  * Classify what is on disk. `absent` is the only case that is not a verdict at all
  * — it belongs to the probes that have no teardown contract — and the harness keeps
  * its legacy behaviour for it. Everything else must be proven safe, or the home is
  * kept.
+ *
+ * R3/P1. The proof is strict now: every lifecycle field must be present and an
+ * array of internal phase labels, `safeToDiscard` must be a boolean, and a final
+ * `safeToDiscard: true` is only proof when both `unconfirmed` and `unrecordable`
+ * are empty. A missing field is not an empty one, and a contradiction is not a
+ * proof.
  */
 export function readHomeVerdict(home, options = {}) {
   const exists = options.exists ?? existsSync
@@ -894,18 +968,42 @@ export function readHomeVerdict(home, options = {}) {
   } catch {
     return { state: 'unreadable', reason: 'unparseable' }
   }
-  if (parsed === null || typeof parsed !== 'object' || parsed.schema !== HOME_VERDICT_SCHEMA) {
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { state: 'unreadable', reason: 'schema' }
   }
-  const owned = Array.isArray(parsed.owned) ? parsed.owned.map(safeLabel) : []
-  const unconfirmed = Array.isArray(parsed.unconfirmed) ? parsed.unconfirmed.map(safeLabel) : []
-  if (parsed.state === 'final' && parsed.safeToDiscard === true && unconfirmed.length === 0) {
-    return { state: 'safe', verdict: { owned, unconfirmed } }
+  if (parsed.schema !== HOME_VERDICT_SCHEMA) {
+    return { state: 'unreadable', reason: 'schema' }
+  }
+  if (parsed.state !== 'declared' && parsed.state !== 'final') {
+    return { state: 'unreadable', reason: 'state' }
+  }
+  if (typeof parsed.safeToDiscard !== 'boolean') {
+    return { state: 'unreadable', reason: 'safe-to-discard' }
+  }
+  const fields = {}
+  for (const name of ['owned', 'unconfirmed', 'unrecordable']) {
+    const value = parsed[name]
+    if (!Array.isArray(value)) return { state: 'unreadable', reason: `field-${name}` }
+    if (value.some(entry =>
+      typeof entry !== 'string' || !SAFE_LABEL.test(entry) || KEY_SHAPE.test(entry))) {
+      return { state: 'unreadable', reason: `field-${name}` }
+    }
+    fields[name] = [...new Set(value.map(safeLabel))]
+  }
+  const verdict = { owned: fields.owned, unconfirmed: fields.unconfirmed }
+  if (parsed.state === 'final' && parsed.safeToDiscard === true) {
+    if (fields.unconfirmed.length > 0) {
+      return { state: 'unsafe', reason: 'not-proven-safe', verdict }
+    }
+    if (fields.unrecordable.length > 0) {
+      return { state: 'unsafe', reason: 'contradictory', verdict }
+    }
+    return { state: 'safe', verdict }
   }
   return {
     state: 'unsafe',
     reason: parsed.state === 'final' ? 'not-proven-safe' : 'declared-only',
-    verdict: { owned, unconfirmed },
+    verdict,
   }
 }
 
@@ -1040,6 +1138,10 @@ export async function stopOwnedPhase(state, options = {}) {
     await onConfirmed?.(result)
   } else {
     facts?.unconfirmed.push(label)
+    // R3: a late exit event must not erase the fact that this teardown was never
+    // confirmed. The unconfirmed entry is cleared by a real exit (as designed),
+    // but this record is permanent for the run, so the home stays as evidence.
+    if (Array.isArray(facts?.unrecordable)) facts.unrecordable.push(label)
     problems?.push(
       `${label} probe child teardown was not confirmed: no exit event arrived within ` +
       `${timeoutMs} ms after one kill, so the fixture was kept and no later phase ran on it`,
