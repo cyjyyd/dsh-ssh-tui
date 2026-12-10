@@ -6,7 +6,8 @@ name: diag-rc4-smoke
 # causal analysis needs. It never runs on push or pull_request, never touches
 # PR #126, `main`, or the frozen candidate branch.
 on:
-  workflow_dispatch:
+  push:
+    branches: [diag/rc4-smoke-r3]
 permissions:
   contents: read
 jobs:
