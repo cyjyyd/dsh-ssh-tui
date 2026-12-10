@@ -25,6 +25,8 @@ jobs:
           Remove-Item package-lock.json -Force
       - run: npm install --no-audit --no-fund
       - run: npx tsc -p tsconfig.json --noEmit
+      - name: Install pnpm (as the rc.4 leg does before its probes)
+        run: npm install -g pnpm@10 --no-audit --no-fund
       - name: Process snapshot (before)
         if: always()
         shell: pwsh
