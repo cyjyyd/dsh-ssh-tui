@@ -1,9 +1,24 @@
-# 0.9.1-rc.1 — 发布候选（未发布）
+# 0.9.1-rc.1 — 已发布预发布（2026-12-07）/ 历史
 
-> **RELEASE CANDIDATE — NOT_RELEASE.** 本文档是 `0.9.1-rc.1` 的发布准备材料，不是发布回执。
-> 本准备单不创建 tag、不创建 GitHub Release、不执行 `npm publish`、不修改 dist-tags、
-> 不合并 PR。发布事务（tag `v0.9.1-rc.1`、GitHub Pre-release、npm `next`）由单独授权的
-> 发布单执行；`latest` 保持 `0.9.0`。
+> **HISTORICAL PUBLISHED PRERELEASE.** `0.9.1-rc.1` 已于 2026-12-07 发布：
+> GitHub Pre-release（release id `471935812`，published `2026-12-07T07:21:41Z`）
+> 与 npm `dsh-ssh-tui@0.9.1-rc.1`（dist-tag `next`；`latest` 保持 `0.9.0`）。
+> 本文档保留发布准备阶段原文，并补充发布后的实际读回；不重写已发布工件。
+
+## 发布回执（发布后读回）
+
+- GitHub：`v0.9.1-rc.1`，release id `471935812`，Pre-release，published
+  `2026-12-07T07:21:41Z`。
+- tag：annotated tag object `4a4def4f9dba5a562c7fe08625cefa529daecab9`，指向 commit
+  `c14e01a79d2379a3b7d7163d81877243769012cc`。
+- npm：`dsh-ssh-tui@0.9.1-rc.1`，shasum `88bfe939a183a5dffb8889b9860526c50d3b2184`，
+  integrity `sha512-25FUxZFDjEh/YmannMLrPbjnB8NiGKuNowWJTe80eB1AJt1W/jrCGfeKqdiIec7hQW+XRvt8CisCT+K2ZAsZow==`，
+  306 files。
+- dist-tags 读回：`latest` = `0.9.0`，`next` = `0.9.1-rc.1`。
+- **已知遗留**：npm 工件 `gitHead` 为 `7d8bb62681ad0e798bef36cef9df23d98423aa2b`，
+  与 RC1 源码不同；问题未修复，本文档不写成已解决。
+
+## 发布准备阶段记录（历史原文）
 
 ## 来源与身份
 

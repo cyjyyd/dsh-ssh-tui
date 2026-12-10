@@ -12,11 +12,15 @@
   `527cf8921500afdc1bfaa7df87adf29fbb671d3b` 的作者归属更正版本，树与消息不变。
 - 本准备分支：`agent/dev091-rc2-win-local-r1`，自 PR #125 HEAD `68d5323` 新建；
   PR #125（D2b 单文件修复）保持原样。
+- **发布通道现状**：`0.9.1-rc.1` 已于 2026-12-07 发布（GitHub Pre-release id
+  `471935812` + npm `next`）；本候选 `0.9.1-rc.2` **尚未发布**，发布后替换 `next`，
+  `latest` 保持 `0.9.0`。
 - 版本变更：`package.json` 与 `package-lock.json` 根版本（含 `packages[""]`）
   `0.9.1-rc.1` → `0.9.1-rc.2`。
 - 未改 `src/**` 产品运行逻辑，未改 `.github/workflows/ci.yml`、矩阵、timeout 或 job。
 - 兼容窗口保持九条精确 Host 并集不变：
-  `0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5`。
+  `0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5`；
+  九条 Host 的 `EVIDENCE_LIMITED` 有限准入不变。
 
 ## 变更内容
 
@@ -34,6 +38,27 @@
   teardown 改为 `await`，凭据恢复与临时 Home 清理因此发生在子进程真正退出之后。
 - **发布材料**：新增本文档；`CHANGELOG.md` 新增 `0.9.1-rc.2` 小节；双语 README 的候选
   身份更新为 `0.9.1-rc.2`；`0.9.1-rc.1` 小节与发版说明保留为历史。
+
+## 探针与测试收口（R1 / R2 / R3）
+
+以下**仅**涉及测试与探针（`scripts/**`、`tests/**`）的收口，**不新增用户功能、不修改
+`src/**` 产品运行时**，也不改兼容窗口、矩阵、超时、锁身份或精确数量断言。
+
+- **R1 — Esc 时序**：`P6` / `N6` 的固定 `tick(140)` 改为有界状态等待；产品侧
+  30 ms guard / 60 ms hold 契约未改。
+- **R1 — teardown 等待**：`stopOwnedChild` 观察后 kill 并等待退出事件（5 s 上界），
+  三处调用点 `await`，凭据恢复与临时 Home 清理在子进程真正退出之后。
+- **R2 — 证据保全合同**：外层只按正向凭证清理；`unsafe` / `declared` / unreadable /
+  无凭证一律保留 Home；清理失败按失败门禁处理并保留原始退出码。
+- **R2 — EPERM 硬门禁与脱敏诊断**：主 Probe 成功但外层清理失败时写
+  `.ci-diagnostics`（目标固定 `<probe-home>`、持有者 `UNKNOWN`、errno / 错误类），
+  不推测持有者、不上传凭据夹具。
+- **R3 — 生命周期正向登记**：spawn 成功即登记 `owned + unconfirmed`，只有退出事件
+  解除；spawn / 绑定 / 初始化 / teardown 异常标记不可证明，空台账不再生成安全凭证；
+  覆盖 setup probe 三处子进程。
+- **R3 — 严格凭证解析**：schema、字段存在性、类型、状态一致性全部校验；缺失字段、
+  `unrecordable` 非空却声明 safe、`unconfirmed` 类型错误均拒绝；迟到退出不能洗掉
+  未确认 teardown。
 
 ## Windows 状态
 
@@ -66,9 +91,10 @@
   `DSH <dsh@local>`；`main` 由 `527cf89` 重指到 `c14e01a`，tag `v0.9.1-rc.1` 重建为
   `4a4def4`。PR #124 的 `merge_commit_sha` 仍记录旧 SHA，GitHub 不允许改写；CI run
   `47768962716` 跑的是旧对象（树相同）。旧提交仍可按 SHA 取回。
-- **npm `gitHead` 不一致，未修复**：`dsh-ssh-tui@0.9.1-rc.1` 的 `gitHead` 为
-  `7d8bb62681ad0e798bef36cef9df23d98423aa2b`，与 RC1 源码不同。本候选不重写已发布工件，
-  也不把该问题写成已解决；0.9.1-rc.2 的发布来源验证应在实际发布单中重新取证。
+- **npm `gitHead` 不一致，未修复**：`dsh-ssh-tui@0.9.1-rc.1` 已于 2026-12-07 发布，
+  其 `gitHead` 为 `7d8bb62681ad0e798bef36cef9df23d98423aa2b`，与 RC1 源码不同。
+  已发布工件不可重写，本候选也不把该问题写成已解决；`0.9.1-rc.2` 自身的发布来源
+  （gitHead / 规范 tarball 摘要）在 CUT.P1 回执中重新取证，不复用 rc.1 的数字。
 
 ## 已知排除项（不变）
 
@@ -76,6 +102,15 @@
 `/search`、Picker/F2、W6C、archive/restore/delete/reset、AgentTeam 深化；不做旧 Host
 退役或默认值变更。任何真实凭据/路由风险即 STOP。不使用付费 Provider、生产 Home、
 强制安装或静默测试跳过。
+
+## 保留的历史红与根因
+
+- Windows packed smoke / `launcher-exited-host-unknown`：`ROOT_CAUSE_OPEN`。
+- Admission 有界只读调查：`ROOT_CAUSE_OPEN`（2 s 等待超时与锁内文件系统错误在运行
+  记录中不可分；本轮不继续扩大调查）。
+- EPERM 清理失败：已由 R2 硬门禁与脱敏附件覆盖，但“谁持有目录”仍为 `UNKNOWN`，
+  不推测持有者。
+- 历史 CI run 与 RED 链接原样保留，不重跑到绿；未测边界保持 `NOT_MEASURED`。
 
 ## 验证状态（本准备单）
 

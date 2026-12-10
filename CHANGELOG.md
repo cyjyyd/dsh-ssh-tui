@@ -16,8 +16,9 @@
 
 `0.9.1-rc.2` 是 `0.9.1-rc.1` 的收口候选，**尚未发布**；package identity 为
 `0.9.1-rc.2`。预期通道仍为 GitHub prerelease 与 npm dist-tag `next`，`latest` 保持
-`0.9.0`。相对 rc.1：不改运行时产品逻辑，修掉两类已证实的不确定性，并纠正 RC1 的
-来源归属；Windows 打包冒烟的红仍为 `ROOT_CAUSE_OPEN`。
+`0.9.0`。相对 rc.1：不改运行时产品逻辑；收口 Esc 时序、探针生命周期登记、严格安全
+凭证、EPERM 清理硬门禁与脱敏诊断，并保留 RC1 来源归属记录；Windows 打包冒烟与
+Admission / launcher 根因仍为 `ROOT_CAUSE_OPEN`。
 
 ### Changed
 
@@ -33,6 +34,20 @@
   超时如实上报而不是静默通过；三处 teardown 调用点改为 `await`，凭据恢复与临时 Home
   清理因此在子进程真正退出之后才发生。
 
+### Internal
+
+- **探针生命周期正向登记（R3）**：子进程 spawn 成功即登记为“未确认退出”，只有退出
+  事件能解除；spawn / 事件绑定 / 初始化 / teardown 异常会把合同标为不可证明，空台账
+  不再生成安全凭证。覆盖 setup probe 三处子进程调用点。
+- **严格安全凭证解析（R3）**：schema、字段存在性、类型与状态一致性缺一不可；缺失
+  字段、`unrecordable` 非空却声明 safe、`unconfirmed` 类型错误均不授权清理；迟到退出
+  不能洗掉未确认 teardown。
+- **EPERM 清理硬门禁与脱敏诊断（R2）**：主 Probe 成功但外层清理失败时门禁非零、保留
+  原始退出码，并写 `.ci-diagnostics` 脱敏附件（目标固定为 `<probe-home>`、持有者
+  `UNKNOWN`、只记录 errno / 错误类）；安全清理只接受正向凭证。
+- **范围声明**：以上均为测试与探针（`scripts/**`、`tests/**`）收口，不新增用户功能、
+  不修改 `src/**` 产品运行时、不改矩阵 / 超时 / 锁身份 / 精确数量断言。
+
 ### Docs
 
 - **RC1 来源归属更正记录**：`0.9.1-rc.1` 的 cut 提交作者曾误用映射到第三方账号的
@@ -44,13 +59,17 @@
 
 ---
 
-## 0.9.1-rc.1 — 发布候选（未发布）
+## 0.9.1-rc.1 — 已发布预发布 / 历史（2026-12-07）
 
 发版说明：[docs/release-notes-0.9.1-rc.1.md](docs/release-notes-0.9.1-rc.1.md)。
 
-`0.9.1-rc.1` 是 0.9.1 维护线的首个发布候选，**尚未发布**；package identity 为
-`0.9.1-rc.1`。预期通道为 GitHub prerelease 与 npm dist-tag `next`，`latest` 保持
-`0.9.0`。本候选不改运行时源码，只更新版本身份、发布材料与回归测试。
+`0.9.1-rc.1` 已于 2026-12-07 发布为 GitHub Pre-release（release id `471935812`），
+并作为 npm dist-tag `next`；`latest` 保持 `0.9.0`。以下保留发布准备阶段的记录，
+不重写已发布工件与历史证据。本候选不改运行时源码，只更新版本身份、发布材料与回归测试。
+
+发布回执（读回）：tag object `4a4def4f9dba5a562c7fe08625cefa529daecab9` 指向 commit
+`c14e01a79d2379a3b7d7163d81877243769012cc`；npm `0.9.1-rc.1` shasum
+`88bfe939a183a5dffb8889b9860526c50d3b2184`、306 files。
 
 ### Changed
 
