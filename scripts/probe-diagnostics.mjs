@@ -774,3 +774,40 @@ export async function stopOwnedChild(state, options = {}) {
   state.teardownTimedOut = !exited
   return { exited, timedOut: !exited, ...(state.exit === undefined ? {} : { exit: state.exit }) }
 }
+
+/** Marker a probe leaves in its synthetic home when it could not confirm that its
+ *  own child is gone. `probe-home.mjs` reads it before removing anything: an
+ *  unconfirmed teardown means the directory is evidence, not garbage. */
+export const TEARDOWN_UNCONFIRMED_MARKER = '.probe-teardown-unconfirmed'
+
+/** Caller-side half of an owned-child teardown.
+ *
+ * `stopOwnedChild` reports `{ exited: false, timedOut: true }` when the exit event
+ * never arrives. The callers used to discard that value: they restored the
+ * credential fixture and let a later phase run on the same home while the child
+ * they had spawned might still be alive. That is why "the credentials are restored
+ * only after the child is gone" and "a teardown that never finished is a failed
+ * gate" were claims about code nobody executed (independent review of 8846369).
+ *
+ * The branch is the contract. `onConfirmed` runs only after an observed exit and
+ * `onUnconfirmed` only when there was none, so a caller cannot touch the fixture
+ * over a child it never saw leave. An unconfirmed teardown records one sanitised
+ * problem in the caller's own list: every later phase guards on
+ * `problems.length === 0`, so that single entry also keeps the next phase off the
+ * same home and fails the gate without a second rule to forget.
+ */
+export async function stopOwnedPhase(state, options = {}) {
+  const { problems, label = 'owned', onConfirmed, onUnconfirmed, timeoutMs = 5_000, ...rest } = options
+  const result = await stopOwnedChild(state, { ...rest, timeoutMs })
+  const confirmed = result.exited === true
+  if (confirmed) {
+    await onConfirmed?.(result)
+  } else {
+    problems?.push(
+      `${label} probe child teardown was not confirmed: no exit event arrived within ` +
+      `${timeoutMs} ms after one kill, so the fixture was kept and no later phase ran on it`,
+    )
+    await onUnconfirmed?.(result)
+  }
+  return { ...result, confirmed, mayTouchHome: confirmed }
+}

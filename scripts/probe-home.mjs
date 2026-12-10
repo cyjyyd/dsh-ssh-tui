@@ -39,6 +39,8 @@ import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
+import { TEARDOWN_UNCONFIRMED_MARKER } from './probe-diagnostics.mjs'
+
 const require = createRequire(import.meta.url)
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..')
 const CLI = require.resolve('@deepseek-ai/dsh/lib/bin.js')
@@ -278,16 +280,54 @@ export function packCheckout({ repo = REPO, log = console.log } = {}) {
   return join(dir, tarball)
 }
 
-/** Kill whatever host the probe left behind, then drop the home. */
-function discardHome(home, log = console.log) {
+/** Kill whatever host the probe left behind, then drop the home.
+ *  @returns true when the directory is gone, false when something still holds it. */
+function discardHome(home, log = console.log, remove = rmSync) {
   try {
-    rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+    remove(home, { recursive: true, force: true, maxRetries: 3 })
     log(`==> removed ${home}`)
+    return true
   } catch (error) {
-    // A leftover Host can hold files on Windows; a dirty temp dir is not a
-    // probe failure, so say so and move on.
+    // A leftover Host can hold files on Windows. That is not a reason to pretend
+    // the teardown was clean: the caller turns a false here into a failed gate.
     log(`==> could not remove ${home}: ${error instanceof Error ? error.message : String(error)}`)
+    return false
   }
+}
+
+/** Decide what the outer harness may do with the synthetic home, and what it returns.
+ *
+ * The probe's own marker wins over `--keep`: a child it never saw leave may still
+ * hold the directory, so the directory is evidence whether or not anybody asked
+ * for it. A cleanup that fails is a failed gate too — logging `could not remove`
+ * and returning the probe's own code made "a teardown that never finished is a
+ * failure" unobservable from outside. An original nonzero code is preserved, so
+ * the outer harness never hides the probe's own failure behind cleanup.
+ */
+export function finalizeProbeHome({
+  home,
+  keep = false,
+  code = 0,
+  log = console.log,
+  error = console.error,
+  remove = rmSync,
+  exists = existsSync,
+} = {}) {
+  const failed = value => (typeof value === 'number' && value !== 0 ? value : 1)
+  const unconfirmed = typeof home === 'string' && exists(join(home, TEARDOWN_UNCONFIRMED_MARKER))
+  if (unconfirmed) {
+    error(`==> teardown unconfirmed: keeping ${home} (the probe could not confirm its owned child exited)`)
+    return failed(code)
+  }
+  if (keep) {
+    log(`==> kept ${home}`)
+    return code
+  }
+  if (!discardHome(home, log, remove)) {
+    error(`==> cleanup failed: ${home} is still present`)
+    return failed(code)
+  }
+  return code
 }
 
 async function main(argv) {
@@ -363,9 +403,7 @@ async function main(argv) {
     child.on('exit', value => resolve(value ?? 1))
   })
 
-  if (!keep) discardHome(home)
-  else console.log(`==> kept ${home}`)
-  return code
+  return finalizeProbeHome({ home, keep, code })
 }
 
 if (process.argv[1] !== undefined && import.meta.url.startsWith('file:')) {

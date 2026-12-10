@@ -32,11 +32,12 @@ import { provisionProbeCredential } from './probe-home.mjs'
 // The pty in front may rewrite the frame shape these row checks read (see the export).
 import { PTY_IS_CONPTY } from './pty-window.mjs'
 import {
+  TEARDOWN_UNCONFIRMED_MARKER,
   createTimeline,
   hostObservation,
   markTeardown,
   observeChild,
-  stopOwnedChild,
+  stopOwnedPhase,
   patchDelta,
   patchFacts,
   recordStage,
@@ -426,9 +427,23 @@ async function runProbe(argv) {
   // has made every child look exited. `markTeardown` then records that the exit (if
   // any) was ours, without changing what the observation saw. The wait is bounded
   // and awaited: a probe that exits while its pty child still holds the synthetic
-  // home is how `could not remove … EPERM` reached CI, and a teardown that never
-  // finished has to be reported instead of being mistaken for one that did.
-  const stopChild = state => stopOwnedChild(state)
+  // home is how `could not remove … EPERM` reached CI.
+  //
+  // Only an observed exit lets the fixture be touched again. A child that never
+  // confirms its exit records one problem — every later phase guards on
+  // `problems.length === 0`, so that entry is also what keeps the next phase off a
+  // home a live child may still hold — and marks the home, so the outer harness
+  // keeps the directory as evidence instead of deleting it.
+  const stopChild = (state, extra = {}) => stopOwnedPhase(state, {
+    problems,
+    label: state.name,
+    onUnconfirmed: () => {
+      try {
+        writeFileSync(join(home, TEARDOWN_UNCONFIRMED_MARKER), 'teardown unconfirmed\n', { mode: 0o600 })
+      } catch { /* the recorded problem already fails the gate */ }
+    },
+    ...extra,
+  })
   const termState = trackChild('setup', term)
   // The child/output the diagnostics should read when a phase fails. Updated as the
   // probe moves from the wizard to the configured boot to the resumed save.
@@ -672,10 +687,15 @@ async function runProbe(argv) {
     } catch (error) {
       problems.push(error instanceof Error ? error.message : String(error))
     } finally {
-      await stopChild(secondState)
-      // Put the home back the way this run found it.
-      if (previousCredential === undefined) rmSync(credentialFile, { force: true })
-      else writeFileSync(credentialFile, previousCredential, { mode: 0o600 })
+      // Put the home back the way this run found it — but only once the boot this
+      // phase spawned is observed gone. Restoring over a child that never reported
+      // its exit is how the old shape claimed a clean teardown it never had.
+      await stopChild(secondState, {
+        onConfirmed: () => {
+          if (previousCredential === undefined) rmSync(credentialFile, { force: true })
+          else writeFileSync(credentialFile, previousCredential, { mode: 0o600 })
+        },
+      })
     }
   }
 
@@ -840,11 +860,15 @@ async function runProbe(argv) {
       } catch (error) {
         problems.push(error instanceof Error ? error.message : String(error))
       } finally {
-        await stopChild(resumedState)
         // The saved key is this phase's own doing: put the home back unconfigured, or
-        // the next run of this probe skips phase 1 as "already configured".
-        if (previousCredential === undefined) rmSync(credentialFile, { force: true })
-        else writeFileSync(credentialFile, previousCredential, { mode: 0o600 })
+        // the next run of this probe skips phase 1 as "already configured". Same rule
+        // as the configured boot — the observation of the exit comes first.
+        await stopChild(resumedState, {
+          onConfirmed: () => {
+            if (previousCredential === undefined) rmSync(credentialFile, { force: true })
+            else writeFileSync(credentialFile, previousCredential, { mode: 0o600 })
+          },
+        })
       }
     }
   }
