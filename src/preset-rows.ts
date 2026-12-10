@@ -25,6 +25,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import yaml from 'js-yaml'
 import type { SettingsGeneration } from './dsh-compat.js'
+import { diag } from './diag-lifecycle.js'
 
 /** Which host line the profile being repaired boots on. */
 export type HostGeneration = SettingsGeneration
@@ -490,6 +491,7 @@ export async function ensureRosterRows(
   stamp?: string,
 ): Promise<'present' | 'written'> {
   const path = rosterPatchPath(home, profile)
+  diag('host', 'roster.begin', { rows_missing: missing.length, generation })
   let existing: string | undefined
   try {
     existing = await readFile(path, 'utf8')
@@ -502,7 +504,10 @@ export async function ensureRosterRows(
     }
   }
   const repair = planRosterRepair(existing ?? PATCH_TEMPLATE, missing, generation)
-  if (repair === undefined) return 'present'
+  if (repair === undefined) {
+    diag('host', 'roster.present', { wrote: false })
+    return 'present'
+  }
   if (existing === undefined) {
     await mkdir(dirname(path), { recursive: true })
     await writeFile(path, repair.text, 'utf8')
@@ -511,6 +516,7 @@ export async function ensureRosterRows(
     // before it is replaced, and a failed backup aborts the write.
     await writePatchWithBackup(path, repair.text, stamp)
   }
+  diag('host', 'roster.written', { wrote: true })
   return 'written'
 }
 
@@ -563,6 +569,7 @@ export async function writePatchWithBackup(
   }
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, text, 'utf8')
+  diag('host', 'roster.write.committed', { backup: backup !== undefined })
   return backup
 }
 

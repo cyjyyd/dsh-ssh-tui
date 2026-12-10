@@ -34,6 +34,7 @@ function readAgentDefaultFromFile(): Record<string, unknown> | undefined {
 import { showSessionPicker } from './picker.js'
 import { createDiagnosticIncident, drainDiagnosticsSpool, publishDiagnosticFailure } from './diagnostics/index.js'
 import { copyTrapHint } from './doctor.js'
+import { diag, diagErrorClass, setDiagRole } from './diag-lifecycle.js'
 import { presetLabel } from './preset-label.js'
 
 // The attach/recovery state machine (and its constants) live in attach.ts so
@@ -240,6 +241,7 @@ export function apply(ctx: Context, config: Config): void {
   // cannot break anything, and the line says which command brings the TUI back.
   // `requireTerminal: true` restores the hard failure for callers who want it.
   const hostProcess = isTuiHostProcess()
+  setDiagRole(hostProcess ? 'host' : 'launcher')
   const desktop = desktopLauncher({
     electron: process.versions.electron,
     execPath: process.execPath,
@@ -286,6 +288,23 @@ export function apply(ctx: Context, config: Config): void {
   const subagentSelection = createSubagentSelection(ctx)
   installRouteMemory(ctx)
   installUiLocale(ctx)
+  // RC4-DIAG.R2: record the host half of one first-save lifecycle. Both
+  // listeners only observe; a diagnostic failure can never change behaviour.
+  diag('host', 'host.start', { host_pid: process.pid, is_host_process: hostProcess })
+  ctx.on('loader/partial-dispose', (entry: unknown, legacy?: unknown, active?: unknown) => {
+    const id = (entry as { options?: { id?: unknown } } | undefined)?.options?.id
+    diag('host', 'loader.partial-dispose', {
+      entry_id: typeof id === 'string' ? id : 'unknown',
+      legacy: legacy === true,
+      active: active === true,
+    })
+  })
+  // `app-boot/config-reload` is emitted by the boot layer but is not part of the
+  // typed Cordis Events map this package compiles against.
+  const looseOn = (ctx as unknown as { on: (name: string, listener: () => void) => unknown }).on.bind(ctx)
+  looseOn('app-boot/config-reload', () => {
+    diag('host', 'app-boot.config-reload', {})
+  })
   ctx.effect(() => {
     let disposed = false
     let handle: AgentHandle | undefined
@@ -808,6 +827,7 @@ export function apply(ctx: Context, config: Config): void {
     })
 
     return async (): Promise<void> => {
+      diag('host', 'host.dispose.begin', { orphaned: hostOrphaned, has_controller: controller !== undefined })
       if (hostOrphaned) {
         // Busy SSH drop: keep agent + display socket. Launcher fiber dispose
         // must not release the lock or cancel the leftover Host. Idle hangup
@@ -816,8 +836,11 @@ export function apply(ctx: Context, config: Config): void {
       }
       disposed = true
       pickerAbort.abort()
+      diag('host', 'tui.dispose.begin', {})
       await controller?.dispose()
+      diag('host', 'tui.dispose.done', {})
       await handle?.dispose()
+      diag('host', 'agent.handle.dispose.done', {})
       // A launch that never saw the reader's input leaves nothing worth keeping:
       // the picker hides such sessions, but other profiles' menus (the web one)
       // list the same artifacts, so quitting straight away used to litter them.
@@ -827,6 +850,7 @@ export function apply(ctx: Context, config: Config): void {
         await pruneSessionById(ctx.get('sessionPersistence'), String(config.sessionId))
       }
       await dropSessionLock()
+      diag('host', 'host.shutdown', { session_lock: 'released' })
     }
   }, 'ssh-tui')
 }

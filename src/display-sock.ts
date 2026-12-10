@@ -49,6 +49,7 @@ import { createParentResizeFilter } from './display-mode.js'
 import { ambiguousWidthIsTwo, setAmbiguousWidthMeasured, setAmbiguousWidthReserve } from './term-text.js'
 import { measureAmbiguousGlyphWidth } from './glyph-measure.js'
 import type { GlyphWidthMeasurement } from './glyph-measure.js'
+import { diag } from './diag-lifecycle.js'
 
 export const FRAME_STDIN = 1
 export const FRAME_STDOUT = 2
@@ -696,6 +697,7 @@ export class DisplayHost {
         }, FAREWELL_FLUSH_MS)
         reap.unref?.()
         try {
+          diag('host', 'display.frame.write', { frame: 'replaced' })
           previous.end(encodeFrame(FRAME_REPLACED), () => {
             clearTimeout(reap)
             try {
@@ -924,6 +926,7 @@ export class DisplayHost {
       const reap = setTimeout(done, FAREWELL_FLUSH_MS)
       reap.unref?.()
       try {
+        diag('host', 'display.frame.write', { frame: 'goodbye' })
         socket.end(encodeFrame(FRAME_GOODBYE), done)
       } catch {
         done()
@@ -933,6 +936,7 @@ export class DisplayHost {
 
   async close(): Promise<void> {
     const socket = this.socket
+    diag('host', 'display.close.begin', { has_socket: socket !== undefined, attached: this.attached })
     this.socket = undefined
     this.attached = false
     if (socket !== undefined) await this.farewellAndReap(socket)

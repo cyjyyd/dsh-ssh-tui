@@ -12,6 +12,8 @@
  * any leftover launcher from an older release that would ignore it.
  */
 
+import { diag } from './diag-lifecycle.js'
+
 /** Why one relay session ended. */
 export type RelayReason = 'goodbye' | 'host-closed' | 'signal' | 'replaced'
 
@@ -180,6 +182,12 @@ export function createAttacher(deps: AttacherDeps): Attacher {
       throw new Error(deps.messages.zombie(sessionId, live.pid))
     }
     const spawned = deps.spawnHost(sessionId, options)
+    diag('launcher', 'host.spawned', {
+      host_pid: spawned.pid,
+      launcher_pid: process.pid,
+      bootstrap_pid: process.ppid,
+      host_stderr_file: spawned.errFile !== undefined,
+    })
     // The Host boots with the TTY in cooked mode: quiet it first so a reply
     // still in flight cannot be echoed over the boot splash, and keep whatever
     // the user types meanwhile instead of dropping it.
@@ -266,10 +274,12 @@ export function createAttacher(deps: AttacherDeps): Attacher {
     try {
       result = await deps.relay(sock, seed, announce)
     } catch (error) {
+      diag('launcher', 'relay.threw', { error_class: error instanceof Error ? (error as { code?: string }).code ?? error.name : 'UNKNOWN' })
       if (!recover || !attachPeerVanished(error, now() - startedAt)) throw error
       await recoverAttach(sessionId)
       return
     }
+    diag('launcher', 'relay.settle', { reason: result.reason, launcher_pid: process.pid, elapsed_ms: now() - startedAt })
     if (result.reason === 'replaced') {
       // A newer Display claimed this session — the user opened another window
       // on it, or this launcher outlived an SSH drop. Exit instead of
@@ -287,16 +297,19 @@ export function createAttacher(deps: AttacherDeps): Attacher {
       // the shell, which echoes them as `^[[17;1R` — the garbage the user sees
       // on top of the shell prompt right after a launch.
       deps.quiet()
+      diag('launcher', 'launcher.exit', { branch: 'replaced', code: 0 })
       deps.exit(0)
       return
     }
     if (recover && result.reason === 'host-closed' && now() - startedAt < ATTACH_RECOVERY_WINDOW_MS) {
       // Accepted, then closed with no goodbye: the Host we reached was on its
       // way out. A second manual attempt used to be the only way in.
+      diag('launcher', 'relay.recover', { branch: 'host-closed-within-window' })
       await recoverAttach(sessionId)
       return
     }
     deps.quiet()
+    diag('launcher', 'launcher.exit', { branch: result.reason, code: 0 })
     deps.exit(0)
   }
 

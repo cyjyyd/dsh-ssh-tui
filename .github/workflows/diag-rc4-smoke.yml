@@ -1,0 +1,62 @@
+name: diag-rc4-smoke
+# Diagnostics-only, manual-dispatch workflow for RC4-DIAG.R3.
+#
+# It reproduces exactly one step of `test-windows / 0.2.2-rc.4` — the packed
+# artifact smoke — with the lifecycle trace enabled, and uploads everything the
+# causal analysis needs. It never runs on push or pull_request, never touches
+# PR #126, `main`, or the frozen candidate branch.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rc4-smoke:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Pin the tree to the dsh 0.2.2-rc.4 line
+        run: |
+          node scripts/ci-pin-line.mjs 0.2.2-rc.4
+          Remove-Item package-lock.json -Force
+      - run: npm install --no-audit --no-fund
+      - run: npx tsc -p tsconfig.json --noEmit
+      - name: Process snapshot (before)
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path .ci-diagnostics\diag | Out-Null
+          Get-Process | Select-Object Id, ProcessName, StartTime | Sort-Object Id |
+            Out-File .ci-diagnostics\processes-before.txt -Encoding utf8
+      - name: Packed-artifact smoke (ConPTY, lifecycle diagnostics)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path .ci-diagnostics\diag | Out-Null
+          $env:DSH_TUI_DEBUG = '1'
+          $env:DSH_TUI_DIAG_FILE = "${{ github.workspace }}\.ci-diagnostics\diag\lifecycle"
+          $env:DSH_TUI_DIAG_CORRELATION = "rc4-diag-r3-${{ github.run_id }}-${{ github.run_attempt }}"
+          node scripts/artifact-smoke.mjs 2>&1 | Tee-Object -FilePath .ci-diagnostics\smoke.log
+          $code = $LASTEXITCODE
+          "smoke_exit=$code" | Out-File -FilePath .ci-diagnostics\verdict.txt -Encoding utf8
+          exit $code
+      - name: Process snapshot (after)
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process | Select-Object Id, ProcessName, StartTime | Sort-Object Id |
+            Out-File .ci-diagnostics\processes-after.txt -Encoding utf8
+          Get-ChildItem .ci-diagnostics -Recurse -File |
+            Select-Object FullName, Length |
+            Out-File .ci-diagnostics\files.txt -Encoding utf8
+      - name: Upload lifecycle diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rc4-diag-r3-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .ci-diagnostics/
+          if-no-files-found: warn
+          include-hidden-files: true
+          retention-days: 7
