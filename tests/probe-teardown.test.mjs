@@ -12,11 +12,18 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { TEARDOWN_UNCONFIRMED_MARKER, stopOwnedChild, stopOwnedPhase } from '../scripts/probe-diagnostics.mjs'
+import {
+  createHomeContract,
+  declareHomeContract,
+  finishHomeContract,
+  readHomeVerdict,
+  stopOwnedChild,
+  stopOwnedPhase,
+} from '../scripts/probe-diagnostics.mjs'
 import { finalizeProbeHome } from '../scripts/probe-home.mjs'
 
 /** A stand-in for a pty window: only kill/pid/onExit, which is all the helper may use. */
@@ -203,44 +210,267 @@ test('B1 caller: an intended Host is not this teardown\'s and is never signalled
   assert.equal(result.confirmed, false)
 })
 
-// --- outer harness ----------------------------------------------------------
+// --- outer harness: positive evidence only ----------------------------------
+//
+// R2/P0. The previous rule was "delete unless a danger marker exists", so a marker
+// write that failed turned into an absent marker and the outer harness deleted the
+// directory anyway — absence of a negative read as permission. The rule is now the
+// other way round: the probe records a verdict, and the harness removes the
+// directory only when that verdict positively proves the teardown safe. Anything
+// else — unsafe, declared-but-unfinished, unreadable, unwritable — keeps it.
+//
+// The wire format is pinned as a literal on purpose: these tests are what stop the
+// producer and the consumer from drifting apart.
 
-test('B1 home: an unconfirmed teardown becomes evidence and fails the gate', async () => {
+const VERDICT_FILE = '.probe-home-verdict.json'
+const VERDICT_SCHEMA = 'dsh-ssh-tui/probe-home-verdict/v1'
+
+function putVerdict(home, verdict) {
+  writeFileSync(join(home, VERDICT_FILE), `${JSON.stringify(verdict)}\n`)
+}
+
+function verdictDoc(overrides = {}) {
+  return {
+    schema: VERDICT_SCHEMA,
+    state: 'final',
+    safeToDiscard: true,
+    owned: ['setup'],
+    unconfirmed: [],
+    unrecordable: [],
+    ...overrides,
+  }
+}
+
+test('B1 home: a verdict that does not prove safety keeps the directory and fails the gate', () => {
   const home = mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
   try {
-    writeFileSync(join(home, TEARDOWN_UNCONFIRMED_MARKER), 'teardown unconfirmed\n')
+    putVerdict(home, verdictDoc({ safeToDiscard: false, unconfirmed: ['resumed'] }))
     const lines = []
     const code = finalizeProbeHome({ home, code: 0, log: () => {}, error: line => lines.push(line) })
 
-    assert.equal(code, 1, 'a green probe over an unconfirmed teardown is not a green gate')
-    assert.equal(existsSync(join(home, TEARDOWN_UNCONFIRMED_MARKER)), true, 'the directory is kept for forensics')
-    assert.ok(lines.some(line => /teardown unconfirmed/u.test(line)), 'the reason is stated')
+    assert.equal(code, 1, 'an unproven teardown is not a green gate')
+    assert.equal(existsSync(home), true, 'the directory is kept as evidence')
+    assert.ok(lines.some(line => /safe to discard/u.test(line)), 'the reason is stated')
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
 })
 
-test('B1 home: a confirmed teardown still removes the home and keeps a green code', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
-  const code = finalizeProbeHome({ home, code: 0, log: () => {} })
-
-  assert.equal(code, 0)
-  assert.equal(existsSync(home), false, 'a confirmed teardown still cleans up')
-})
-
-test('B1 home: a cleanup failure is a failed gate and never masks an original failure', async () => {
+test('B1 home: a declared-but-unfinished verdict keeps the directory', () => {
   const home = mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
   try {
-    const lines = []
-    const failRemove = () => { throw new Error('EPERM: a Host still holds the directory') }
-    const green = finalizeProbeHome({
-      home, code: 0, log: () => {}, error: line => lines.push(line), remove: failRemove,
-    })
-    assert.equal(green, 1, 'a cleanup failure is a failure, not a log line')
-    assert.ok(lines.some(line => /cleanup failed/u.test(line)), 'the failure is stated')
+    putVerdict(home, verdictDoc({ state: 'declared', safeToDiscard: false, owned: [], unconfirmed: [], unrecordable: ['declaration'] }))
+    const code = finalizeProbeHome({ home, code: 0, log: () => {}, error: () => {} })
 
+    assert.equal(code, 1, 'a run that never finished proving safety is not green')
+    assert.equal(existsSync(home), true, 'the declaration alone is not permission to delete')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('B1 home: a verdict that cannot be read is not permission to delete', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
+  try {
+    writeFileSync(join(home, VERDICT_FILE), '{"schema": "dsh-ssh-tui/probe-home-verdict/v1", "state": ')
+    const lines = []
+    const code = finalizeProbeHome({ home, code: 0, log: () => {}, error: line => lines.push(line) })
+
+    assert.equal(code, 1, 'unreadable state is not evidence of safety')
+    assert.equal(existsSync(home), true, 'the directory is kept')
+    assert.ok(lines.some(line => /unreadable/u.test(line)))
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('B1 home: only a verdict that proves safety removes the directory', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
+  try {
+    putVerdict(home, verdictDoc())
+    const code = finalizeProbeHome({ home, code: 0, log: () => {}, error: () => {} })
+
+    assert.equal(code, 0)
+    assert.equal(existsSync(home), false, 'a proven teardown still cleans up')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('B1 home: the other probes, which record no verdict, keep the legacy removal', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
+  const code = finalizeProbeHome({ home, code: 0, log: () => {}, error: () => {} })
+
+  assert.equal(code, 0)
+  assert.equal(existsSync(home), false, 'a probe with no teardown contract still cleans up')
+})
+
+test('P1 home: a cleanup-only failure writes a sanitised diagnostic bundle', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
+  const diagnostics = mkdtempSync(join(tmpdir(), 'dsh-probe-diag-'))
+  try {
+    putVerdict(home, verdictDoc())
+    const failRemove = () => {
+      const error = new Error(`EPERM: operation not permitted, rm '${home}'`)
+      error.code = 'EPERM'
+      error.errno = -4048
+      error.syscall = 'rm'
+      throw error
+    }
+    const code = finalizeProbeHome({
+      home,
+      code: 0,
+      log: () => {},
+      error: () => {},
+      remove: failRemove,
+      diagnosticDir: diagnostics,
+      probeScript: 'tui-setup-probe.mjs',
+    })
+
+    assert.equal(code, 1, 'a cleanup failure is a failed gate, not a log line')
+    const runs = readdirSync(diagnostics)
+    assert.equal(runs.length, 1, 'exactly one diagnostic run is written')
+    const json = readFileSync(join(diagnostics, runs[0], 'cleanup.json'), 'utf8')
+    const doc = JSON.parse(json)
+
+    assert.ok(json.includes('EPERM'), 'the error class is recorded')
+    assert.equal(json.includes(home), false, 'the synthetic home path is never written')
+    assert.equal(doc.holder.identity, 'UNKNOWN', 'the holder is not guessed')
+    assert.equal(doc.cleanup.outcome, 'still-present')
+    assert.equal(doc.probe.exitCode, 0, 'the probe\'s own exit code is recorded as-is')
+    assert.ok(readdirSync(join(diagnostics, runs[0])).includes('cleanup.txt'), 'a readable summary is written too')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    rmSync(diagnostics, { recursive: true, force: true })
+  }
+})
+
+test('B1 home: a cleanup failure keeps a non-zero original code', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
+  try {
+    const failRemove = () => { throw new Error('EPERM: a Host still holds the directory') }
+    putVerdict(home, verdictDoc())
     const red = finalizeProbeHome({ home, code: 3, log: () => {}, error: () => {}, remove: failRemove })
     assert.equal(red, 3, 'an original failure keeps its own code')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+// --- contract producer side: the faults P0 names ----------------------------
+//
+// The harness cases above prove the consumer. These prove the producer: a
+// declaration exists before anything is spawned, an unwritable declaration is
+// reported rather than assumed, and a final verdict that cannot be written leaves
+// the pessimistic declaration behind instead of silently upgrading to "safe".
+
+function scratchHome() {
+  return mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
+}
+
+function errorWith(code) {
+  return () => {
+    const error = new Error(`${code}: injected`)
+    error.code = code
+    throw error
+  }
+}
+
+test('B1 contract: a run that dies after declaring leaves "declared", never "safe"', () => {
+  const home = scratchHome()
+  try {
+    const contract = createHomeContract(home)
+    assert.deepEqual(declareHomeContract(contract), { ok: true })
+
+    const verdict = readHomeVerdict(home)
+    assert.equal(verdict.state, 'unsafe')
+    assert.equal(verdict.reason, 'declared-only')
+    assert.equal(finalizeProbeHome({ home, code: 0, log: () => {}, error: () => {} }), 1)
+    assert.equal(existsSync(home), true, 'a declared-only home is evidence, not garbage')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('B1 contract: a declaration that cannot be written is reported, not assumed', () => {
+  const home = scratchHome()
+  try {
+    const contract = createHomeContract(home)
+    const result = declareHomeContract(contract, { writeFile: errorWith('EACCES') })
+    assert.equal(result.ok, false, 'the probe must be able to fail closed on its own')
+    assert.equal(result.errorClass, 'EACCES')
+    assert.equal(existsSync(join(home, VERDICT_FILE)), false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('B1 contract: a declaration with no home is refused', () => {
+  assert.deepEqual(declareHomeContract(createHomeContract(undefined)), { ok: false, errorClass: 'NO_HOME' })
+})
+
+test('B1 contract: an unconfirmed child makes the final verdict refuse the directory', () => {
+  const home = scratchHome()
+  try {
+    const contract = createHomeContract(home)
+    declareHomeContract(contract)
+    contract.owned.push('setup', 'resumed')
+    contract.unconfirmed.push('resumed')
+
+    const written = finishHomeContract(contract)
+    assert.equal(written.verdict.safeToDiscard, false)
+    assert.deepEqual(written.verdict.unconfirmed, ['resumed'])
+    assert.equal(readHomeVerdict(home).state, 'unsafe')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('B1 contract: a final verdict that cannot be written keeps the pessimistic declaration', () => {
+  const home = scratchHome()
+  try {
+    const contract = createHomeContract(home)
+    declareHomeContract(contract)
+    contract.owned.push('setup')
+
+    const written = finishHomeContract(contract, { writeFile: errorWith('ENOSPC') })
+    assert.equal(written.written, false)
+    assert.equal(written.errorClass, 'ENOSPC')
+    // What is on disk still says "not safe", which is why the write failure is not a hole.
+    assert.equal(readHomeVerdict(home).state, 'unsafe')
+    assert.equal(finalizeProbeHome({ home, code: 0, log: () => {}, error: () => {} }), 1)
+    assert.equal(existsSync(home), true)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('B1 contract: a proof of safety round-trips from producer to harness', () => {
+  const home = scratchHome()
+  try {
+    const contract = createHomeContract(home)
+    declareHomeContract(contract)
+    contract.owned.push('setup', 'second-boot', 'resumed')
+
+    const written = finishHomeContract(contract)
+    assert.equal(written.verdict.safeToDiscard, true)
+    assert.equal(readHomeVerdict(home).state, 'safe')
+
+    assert.equal(finalizeProbeHome({ home, code: 0, log: () => {}, error: () => {} }), 0)
+    assert.equal(existsSync(home), false, 'a proven home is still removed')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('B1 contract: labels that are not internal phase names are not echoed', () => {
+  const home = scratchHome()
+  try {
+    const contract = createHomeContract(home)
+    declareHomeContract(contract)
+    contract.owned.push('setup', 'C:\\Users\\someone', 'sk-secret')
+    const written = finishHomeContract(contract)
+    assert.deepEqual(written.verdict.owned, ['setup', 'unknown'])
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

@@ -39,8 +39,7 @@ import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
-import { TEARDOWN_UNCONFIRMED_MARKER } from './probe-diagnostics.mjs'
-
+import { readHomeVerdict, writeCleanupDiagnostic } from './probe-diagnostics.mjs'
 const require = createRequire(import.meta.url)
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..')
 const CLI = require.resolve('@deepseek-ai/dsh/lib/bin.js')
@@ -281,28 +280,34 @@ export function packCheckout({ repo = REPO, log = console.log } = {}) {
 }
 
 /** Kill whatever host the probe left behind, then drop the home.
- *  @returns true when the directory is gone, false when something still holds it. */
+ *  @returns `{ removed: true }`, or `{ removed: false, error }` when something still holds it. */
 function discardHome(home, log = console.log, remove = rmSync) {
   try {
     remove(home, { recursive: true, force: true, maxRetries: 3 })
     log(`==> removed ${home}`)
-    return true
+    return { removed: true }
   } catch (error) {
     // A leftover Host can hold files on Windows. That is not a reason to pretend
-    // the teardown was clean: the caller turns a false here into a failed gate.
+    // the teardown was clean: the caller turns this into a failed gate.
     log(`==> could not remove ${home}: ${error instanceof Error ? error.message : String(error)}`)
-    return false
+    return { removed: false, error }
   }
 }
 
 /** Decide what the outer harness may do with the synthetic home, and what it returns.
  *
- * The probe's own marker wins over `--keep`: a child it never saw leave may still
- * hold the directory, so the directory is evidence whether or not anybody asked
- * for it. A cleanup that fails is a failed gate too — logging `could not remove`
- * and returning the probe's own code made "a teardown that never finished is a
- * failure" unobservable from outside. An original nonzero code is preserved, so
- * the outer harness never hides the probe's own failure behind cleanup.
+ * R2/P0 — positive evidence only. The probe records a verdict before it exits; the
+ * directory is removed only when that verdict proves the teardown safe. Unsafe,
+ * declared-but-unfinished and unreadable verdicts all keep it, so a marker the
+ * probe could not write can no longer be read as permission to delete.
+ *
+ * `absent` is the one exception, and deliberately so: the other probes never own a
+ * child through this helper and record no verdict at all, so `absent` keeps their
+ * legacy removal instead of leaking a home on every CI step.
+ *
+ * A cleanup that fails is a failed gate, and it writes a sanitised packet: CI
+ * uploads `.ci-diagnostics/` only on failure, so a cleanup-only red used to carry
+ * no evidence at all. An original nonzero code is preserved.
  */
 export function finalizeProbeHome({
   home,
@@ -312,19 +317,48 @@ export function finalizeProbeHome({
   error = console.error,
   remove = rmSync,
   exists = existsSync,
+  readFile = readFileSync,
+  diagnosticDir = undefined,
+  probeScript = undefined,
+  now = () => new Date(),
+  pid = process.pid,
 } = {}) {
   const failed = value => (typeof value === 'number' && value !== 0 ? value : 1)
-  const unconfirmed = typeof home === 'string' && exists(join(home, TEARDOWN_UNCONFIRMED_MARKER))
-  if (unconfirmed) {
-    error(`==> teardown unconfirmed: keeping ${home} (the probe could not confirm its owned child exited)`)
-    return failed(code)
-  }
+  if (typeof home !== 'string' || home === '') return code
   if (keep) {
     log(`==> kept ${home}`)
     return code
   }
-  if (!discardHome(home, log, remove)) {
+
+  const verdict = readHomeVerdict(home, { exists, readFile })
+  const attachEvidence = (phase, failure) => {
+    const written = writeCleanupDiagnostic({
+      home,
+      phase,
+      probeExitCode: code,
+      probeScript,
+      verdict,
+      cleanup: { outcome: 'still-present', error: failure },
+      ...(diagnosticDir === undefined ? {} : { dir: diagnosticDir }),
+      now,
+      pid,
+    })
+    if (typeof written?.dir === 'string') error(`==> cleanup evidence: ${written.dir}`)
+    else error(`==> cleanup evidence could not be written (${written?.error ?? 'UNKNOWN'})`)
+  }
+
+  if (verdict.state === 'unsafe' || verdict.state === 'unreadable') {
+    error(verdict.state === 'unreadable'
+      ? `==> teardown verdict unreadable: keeping ${home} (${verdict.reason})`
+      : `==> teardown not proven safe: keeping ${home} (no positive evidence that the synthetic home is safe to discard)`)
+    attachEvidence(verdict.state === 'unreadable' ? 'verdict-unreadable' : 'verdict-unsafe', undefined)
+    return failed(code)
+  }
+
+  const { removed, error: failure } = discardHome(home, log, remove)
+  if (!removed) {
     error(`==> cleanup failed: ${home} is still present`)
+    attachEvidence('cleanup-failed', failure)
     return failed(code)
   }
   return code
@@ -403,7 +437,7 @@ async function main(argv) {
     child.on('exit', value => resolve(value ?? 1))
   })
 
-  return finalizeProbeHome({ home, keep, code })
+  return finalizeProbeHome({ home, keep, code, probeScript: script })
 }
 
 if (process.argv[1] !== undefined && import.meta.url.startsWith('file:')) {

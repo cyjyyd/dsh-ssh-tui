@@ -32,7 +32,9 @@ import { provisionProbeCredential } from './probe-home.mjs'
 // The pty in front may rewrite the frame shape these row checks read (see the export).
 import { PTY_IS_CONPTY } from './pty-window.mjs'
 import {
-  TEARDOWN_UNCONFIRMED_MARKER,
+  createHomeContract,
+  declareHomeContract,
+  finishHomeContract,
   createTimeline,
   hostObservation,
   markTeardown,
@@ -355,9 +357,25 @@ function rowsOf(chunk) {
   return [...chunk.matchAll(/\x1b\[(\d+);1H/gu)].map(match => Number(match[1]))
 }
 
+/** The home contract for this run: the positive evidence `probe-home.mjs` needs
+ *  before it removes the synthetic home. One probe run per process. */
+const homeContract = createHomeContract()
+
 async function runProbe(argv) {
+  try {
+    return await probeBody(argv)
+  } finally {
+    // Written last, on every exit path. If this write itself fails the pessimistic
+    // declaration is still on disk and still says "not safe", which is exactly what
+    // the outer harness must act on — the directory is kept rather than deleted.
+    finishHomeContract(homeContract)
+  }
+}
+
+async function probeBody(argv) {
   const keep = argv.includes('--keep')
   const home = process.env.PROBE_HOME ?? process.env.DSH_HOME
+  homeContract.home = home
   if (home === undefined) {
     console.log('SKIP: set PROBE_HOME to a home whose tui profile is already installed')
     return 0
@@ -369,6 +387,15 @@ async function runProbe(argv) {
   if (pty === undefined) {
     console.log('SKIP: node-pty is unavailable, so the wizard cannot be driven on a PTY here')
     return 0
+  }
+  // Declare the contract before anything is spawned: from here on, a run that dies
+  // mid-teardown leaves "not proven safe" behind instead of an absent verdict that
+  // could be mistaken for permission to delete the directory.
+  const problems = []
+  const declared = declareHomeContract(homeContract)
+  if (!declared.ok) {
+    console.error(`FAIL: the probe could not record its home contract (${declared.errorClass}); nothing was spawned, so no evidence is lost`)
+    return 1
   }
   // No `--resume`: a resume is not a first run, and the wizard is what this probe is
   // about (the launcher mints a fresh session id for a plain launch).
@@ -390,7 +417,6 @@ async function runProbe(argv) {
   })
   let output = ''
   term.onData(chunk => { output += chunk })
-  const problems = []
   const successLines = []
   const startedAt = Date.now()
   let phase = 'first-run'
@@ -432,16 +458,12 @@ async function runProbe(argv) {
   // Only an observed exit lets the fixture be touched again. A child that never
   // confirms its exit records one problem — every later phase guards on
   // `problems.length === 0`, so that entry is also what keeps the next phase off a
-  // home a live child may still hold — and marks the home, so the outer harness
-  // keeps the directory as evidence instead of deleting it.
+  // home a live child may still hold — and lands in the run's verdict, which is what
+  // stops the outer harness from deleting the directory.
   const stopChild = (state, extra = {}) => stopOwnedPhase(state, {
     problems,
+    facts: homeContract,
     label: state.name,
-    onUnconfirmed: () => {
-      try {
-        writeFileSync(join(home, TEARDOWN_UNCONFIRMED_MARKER), 'teardown unconfirmed\n', { mode: 0o600 })
-      } catch { /* the recorded problem already fails the gate */ }
-    },
     ...extra,
   })
   const termState = trackChild('setup', term)
