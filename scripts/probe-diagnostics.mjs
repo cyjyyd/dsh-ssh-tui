@@ -837,6 +837,10 @@ export function declareHomeContract(contract, options = {}) {
     }, null, 2)}\n`, { mode: 0o600 })
     return { ok: true }
   } catch (error) {
+    // The declaration is the pessimistic baseline: a run that never durably
+    // declared must not be able to upgrade itself to "safe" in its finally
+    // block. Poison the contract so the final write stays unsafe too.
+    if (Array.isArray(contract.unrecordable)) contract.unrecordable.push('declaration')
     return { ok: false, errorClass: errorClassOf(error) }
   }
 }

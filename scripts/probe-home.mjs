@@ -301,9 +301,12 @@ function discardHome(home, log = console.log, remove = rmSync) {
  * declared-but-unfinished and unreadable verdicts all keep it, so a marker the
  * probe could not write can no longer be read as permission to delete.
  *
- * `absent` is the one exception, and deliberately so: the other probes never own a
- * child through this helper and record no verdict at all, so `absent` keeps their
- * legacy removal instead of leaking a home on every CI step.
+ * `absent` is the one case that is not a verdict at all. For a probe that owns a
+ * teardown contract (`requireVerdict`) it means the declaration could not be
+ * written, or the probe died before writing one: there is no positive evidence,
+ * so the home is kept. The other probes never own a child through this helper and
+ * record no verdict, so they keep their legacy removal instead of leaking a home
+ * on every CI step.
  *
  * A cleanup that fails is a failed gate, and it writes a sanitised packet: CI
  * uploads `.ci-diagnostics/` only on failure, so a cleanup-only red used to carry
@@ -313,6 +316,7 @@ export function finalizeProbeHome({
   home,
   keep = false,
   code = 0,
+  requireVerdict = false,
   log = console.log,
   error = console.error,
   remove = rmSync,
@@ -347,6 +351,14 @@ export function finalizeProbeHome({
     else error(`==> cleanup evidence could not be written (${written?.error ?? 'UNKNOWN'})`)
   }
 
+  if (verdict.state === 'absent' && requireVerdict) {
+    // No declaration and no final verdict: the probe never proved anything. That
+    // is not permission to delete the directory, and the gate is not green.
+    error(`==> no verdict: keeping ${home} (this probe owns a teardown contract but left no proof on disk)`)
+    attachEvidence('verdict-absent', undefined)
+    return failed(code)
+  }
+
   if (verdict.state === 'unsafe' || verdict.state === 'unreadable') {
     error(verdict.state === 'unreadable'
       ? `==> teardown verdict unreadable: keeping ${home} (${verdict.reason})`
@@ -363,6 +375,13 @@ export function finalizeProbeHome({
   }
   return code
 }
+
+/**
+ * Probes that record a teardown contract in the home. Only these may be read as
+ * "no verdict means not proven safe"; the other probes own no child through this
+ * helper and have no contract to prove.
+ */
+const CONTRACT_PROBES = new Set(['tui-setup-probe.mjs'])
 
 async function main(argv) {
   const probeAt = argv.indexOf('--')
@@ -437,7 +456,7 @@ async function main(argv) {
     child.on('exit', value => resolve(value ?? 1))
   })
 
-  return finalizeProbeHome({ home, keep, code, probeScript: script })
+  return finalizeProbeHome({ home, keep, code, probeScript: script, requireVerdict: CONTRACT_PROBES.has(script) })
 }
 
 if (process.argv[1] !== undefined && import.meta.url.startsWith('file:')) {

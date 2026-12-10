@@ -305,6 +305,29 @@ test('B1 home: the other probes, which record no verdict, keep the legacy remova
   assert.equal(existsSync(home), false, 'a probe with no teardown contract still cleans up')
 })
 
+test('B1 home: a contract probe with no verdict on disk keeps the home', () => {
+  const home = mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
+  try {
+    // The declaration write failed, or the probe died before it could write one.
+    // There is no verdict at all; a probe that owns a teardown contract must not
+    // read that absence as permission to delete the directory.
+    const lines = []
+    const code = finalizeProbeHome({
+      home,
+      code: 0,
+      requireVerdict: true,
+      log: () => {},
+      error: line => lines.push(line),
+    })
+
+    assert.equal(code, 1, 'an unproven contract probe is not a green gate')
+    assert.equal(existsSync(home), true, 'no positive evidence means the home is kept')
+    assert.ok(lines.some(line => /no verdict/u.test(line)), 'the reason is stated')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test('P1 home: a cleanup-only failure writes a sanitised diagnostic bundle', () => {
   const home = mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
   const diagnostics = mkdtempSync(join(tmpdir(), 'dsh-probe-diag-'))
@@ -400,6 +423,31 @@ test('B1 contract: a declaration that cannot be written is reported, not assumed
     assert.equal(result.ok, false, 'the probe must be able to fail closed on its own')
     assert.equal(result.errorClass, 'EACCES')
     assert.equal(existsSync(join(home, VERDICT_FILE)), false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('B1 contract: a failed declaration cannot be upgraded to safe by a later final write', () => {
+  const home = scratchHome()
+  try {
+    const contract = createHomeContract(home)
+    const declared = declareHomeContract(contract, { writeFile: errorWith('EACCES') })
+    assert.equal(declared.ok, false)
+
+    // The probe's finally still runs after a failed declaration. It must stay
+    // unsafe: the pessimistic baseline was never durable, so a later write may
+    // not claim the home is proven safe.
+    const written = finishHomeContract(contract)
+    assert.equal(written.verdict.safeToDiscard, false, 'a missing declaration cannot become proof')
+    assert.deepEqual(written.verdict.unrecordable, ['declaration'])
+    assert.equal(readHomeVerdict(home).state, 'unsafe')
+    assert.equal(
+      finalizeProbeHome({ home, code: 1, requireVerdict: true, log: () => {}, error: () => {} }),
+      1,
+      'the original failure is preserved',
+    )
+    assert.equal(existsSync(home), true, 'the home stays as evidence')
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
