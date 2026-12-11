@@ -75,23 +75,49 @@ test('the marker records the question', async () => {
 
 test('a reader in another process never sees a partial marker', async () => {
   // The real reader is a jump-host shell polling `ls`/`cat`, i.e. another
-  // process, so that is what this spawns. `writeFile` creates the file before it
-  // has content, so an empty sample is expected — the writer's docstring records
-  // why the staged-rename version is not an option (Windows refuses to replace a
-  // file the reader has open, i.e. it stops updating exactly while it is being
-  // read). What must never happen is a marker that is present and half-written:
-  // every non-empty sample has to be a whole one.
+  // process, so that is what this spawns. `writeFile` truncates to nothing before
+  // it writes, so an empty sample is expected — the writer's docstring records why
+  // the staged-rename version is not an option (Windows refuses to replace a file
+  // the reader has open, measured: both a bare reader handle and a polling
+  // `readFileSync` loop make the rename fail with EPERM). What must never happen
+  // is a marker that is present and half-written: every non-empty sample has to
+  // be a whole one.
+  //
+  // The reader therefore takes one *validated snapshot* per sample: size, one
+  // read of exactly that many bytes, then size again, and the sample is kept only
+  // when both sizes agree. `readFileSync` cannot be used here: its UTF-8 fast path
+  // keeps reading to EOF after it has measured the file, so when the marker grows
+  // between those two steps it returns generation N spliced together with the tail
+  // of generation N+1. Measured with a 48 MB file and an append landing inside the
+  // read: 8/8 rounds returned post-stat bytes. That splice is a reader artifact —
+  // `.tmp-run/marker-race/stitch-probe.mjs` reproduces it — and it is what produced
+  // the CI sample `…？\n\n`, i.e. `waiting=9` plus the last byte of `waiting=10`.
   const home = mkdtempSync(join(tmpdir(), 'dsh-question-wait-race-'))
   const path = waitingMarkerPath(question.sessionId, home)
   const reader = spawn(process.execPath, ['-e', `
-    const { readFileSync } = require('node:fs')
+    const fs = require('node:fs')
     const [path, ms] = process.argv.slice(1)
-    const seen = new Set()
+    const seen = new Map()
     const deadline = Date.now() + Number(ms)
     do {
-      try { seen.add(readFileSync(path, 'utf8')) } catch { /* not there yet */ }
+      let fd
+      try {
+        fd = fs.openSync(path, 'r')
+        const before = fs.fstatSync(fd).size
+        const buf = Buffer.alloc(before)
+        const read = fs.readSync(fd, buf, 0, before, 0)
+        const after = fs.fstatSync(fd).size
+        // The file changed while this sample was being taken: the sample would be
+        // a slice of two instants, so it is not evidence either way.
+        if (after !== before) continue
+        seen.set(buf.subarray(0, read).toString('utf8'), before)
+      } catch { /* not there yet */ } finally {
+        if (fd !== undefined) fs.closeSync(fd)
+      }
     } while (Date.now() < deadline)
-    process.stdout.write(JSON.stringify([...seen]))
+    process.stdout.write(JSON.stringify(
+      Array.from(seen, ([text, size]) => ({ text, size })),
+    ))
   `, path, '1200'], { stdio: ['ignore', 'pipe', 'inherit'] })
   const samples = new Promise((resolve, reject) => {
     let out = ''
@@ -111,12 +137,12 @@ test('a reader in another process never sees a partial marker', async () => {
     }
     const seen = await samples
     assert.ok(seen.length > 0, 'the reader has to catch the marker at least once for this to mean anything')
-    for (const text of seen) {
-      if (text === '') continue
+    for (const sample of seen) {
+      if (sample.text === '') continue
       assert.match(
-        text,
+        sample.text,
         /^session=main\/session\nwaiting=\d+\nsince=2026-09-26T08:00:00\.000Z\nquestion=部署到哪个环境？\n$/u,
-        `a marker that exists must be whole, got ${JSON.stringify(text)}`,
+        `a marker that exists must be whole, got ${JSON.stringify(sample.text)} from a stable ${sample.size}-byte snapshot`,
       )
     }
   } finally {
