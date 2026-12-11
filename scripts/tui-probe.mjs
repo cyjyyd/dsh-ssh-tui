@@ -676,9 +676,36 @@ async function runProbe({ sessionId, keep, home, lineMode }) {
       // frames below cannot be attributed to the key, and a probe that measured anyway
       // would be measuring the model's latency.
       check(settled, 'the dialog window needs a settled turn: the status strip was still reporting work after 20s')
+      // Attribution needs a quiet stream, not just a settled turn. The dialog's
+      // appearance appends the question's own card, and that append re-windows the
+      // transcript: on a loaded runner (run 48814867135, packed smoke on the Linux
+      // rc.5 leg) that frame was still in flight when the arrow key was written, so
+      // the key's window carried 30 addressed rows and a transcript re-window the
+      // layer never caused. Bounded and reported like the settle wait above — a
+      // stream that never goes quiet is a precondition failure, not a verdict on the
+      // painter. The waiting card's one-second clock leaves gaps this can observe.
+      const quiet = await (async () => {
+        const deadline = Date.now() + 10_000
+        let seen = output.length
+        let quietSince = Date.now()
+        for (;;) {
+          if (output.length !== seen) {
+            seen = output.length
+            quietSince = Date.now()
+          }
+          if (Date.now() - quietSince >= 250) return true
+          if (Date.now() >= deadline) return false
+          await new Promise(resolve => setTimeout(resolve, 25))
+        }
+      })()
+      console.log(`dialog window: paint stream ${quiet ? 'quiet' : 'still arriving after 10s'}`)
+      check(quiet, 'the dialog window needs a quiet paint stream: frames were still arriving after 10s')
       const beforeMove = output.length
       term.write('\x1b[B')
-      await new Promise(resolve => setTimeout(resolve, 500))
+      // Long enough for the move's frame to land on a busy runner, still short enough
+      // that the window holds one repaint plus at most one tick of the waiting clock
+      // (the judgement's tick budget covers that).
+      await new Promise(resolve => setTimeout(resolve, 800))
       const moving = output.slice(beforeMove)
       const movedRows = [...moving.matchAll(/\x1b\[(\d+);1H/gu)].map(match => Number(match[1]))
       check(movedRows.length > 0, 'moving the selection must repaint the layer')
