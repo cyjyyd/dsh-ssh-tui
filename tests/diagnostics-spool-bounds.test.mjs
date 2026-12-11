@@ -678,14 +678,19 @@ test('a concurrent lister never sees a half-written entry', async () => {
     // and may only ever see the complete file set, because the publish is a rename
     // of a directory nothing else can name.
     slow.delayMs = 60
-    const enqueued = spool.enqueue(bundle, config(), 1)
+    let settled = false
+    const enqueued = spool.enqueue(bundle, config(), 1).finally(() => { settled = true })
     const observations = []
-    const deadline = Date.now() + 1_500
+    // Keep polling until the entry has been observed *and* the publish settled, so a
+    // loaded runner cannot turn slowness into "the lister never saw anything". The
+    // bound only exists so a hung publish cannot spin here forever.
+    const deadline = Date.now() + 20_000
     while (Date.now() < deadline) {
       for (const name of await readdir(root)) {
         if (!/^[0-9]{8}-[0-9]{6}-[0-9]{3}-[0-9a-f]{16}$/u.test(name)) continue
         observations.push((await readdir(join(root, name))).sort().join(','))
       }
+      if (settled && observations.length > 0) break
       await new Promise(resolve => setTimeout(resolve, 5))
     }
     slow.delayMs = 0
