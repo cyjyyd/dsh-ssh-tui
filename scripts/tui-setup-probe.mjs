@@ -24,10 +24,12 @@
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import process from 'node:process'
+import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 
+import { writeSessionWithAssistant } from './session-fixture.mjs'
 import { provisionProbeCredential } from './probe-home.mjs'
 // The pty in front may rewrite the frame shape these row checks read (see the export).
 import { PTY_IS_CONPTY } from './pty-window.mjs'
@@ -159,22 +161,6 @@ function frameReader(feed, cols = 100, rows = 30) {
 /** The row the wizard draws its field on — the only one that opens with `›`. */
 function fieldRowOf(rows) {
   return rows.find(row => row.trimStart().startsWith('›')) ?? ''
-}
-
-/** The newest session a home holds: what `--resume=<id>` needs. */
-function newestSessionId(home) {
-  const dir = join(home, 'sessions')
-  const entries = readdirSync(dir).filter(name => {
-    try {
-      return statSync(join(dir, name)).isDirectory()
-    } catch {
-      return false
-    }
-  })
-  if (entries.length === 0) return undefined
-  return entries
-    .map(name => ({ name, at: statSync(join(dir, name)).mtimeMs }))
-    .sort((a, b) => b.at - a.at)[0].name
 }
 
 /**
@@ -748,148 +734,149 @@ async function probeBody(argv) {
     } catch {
       previousCredential = undefined
     }
-    const sessionId = newestSessionId(home)
-    if (sessionId === undefined) {
-      console.log('SKIP: the home holds no session to resume, so the saved-wizard phase did not run')
-    } else {
-      let thirdOutput = ''
-      const resumedState = trackChild('resumed-save',
-        () => pty.spawn(process.execPath, [CLI, '--profile', 'tui', `--resume=${sessionId}`], launchOptions(home)),
-        chunk => { thirdOutput += chunk })
-      const resumed = resumedState.child
-      active = { name: 'resumed-save', output: () => thirdOutput, child: resumedState, cols: 100, rows: 30 }
-      phase = 'resumed-save'
-      const waitForStep = async (want, label) => {
-        const deadline = Date.now() + 60_000
-        while (Date.now() < deadline) {
-          if (resumedState.exit !== undefined) {
-            if (resumedState.observed === undefined) resumedState.observed = observeChild(resumedState)
-            throw new Error(`the PTY launcher exited while waiting for step ${want.join('/')} (${label}); launcher exit ${resumedState.exit.exitCode}, signal ${resumedState.exit.signal}; Host state is not inferred from it\n--- captured ---\n${safeDetail(wizardOf(thirdOutput).text, 1200, { home: knownHome })}`)
-          }
-          if (want.includes(wizardOf(thirdOutput).step)) return
-          await delay(100)
+    // The first launch can prune its empty session on exit. Resume a log with
+    // known history so the Host's create-on-missing fallback cannot pass FI1.
+    const sessionId = 'main-session-' + randomUUID()
+    const history = 'setup probe saved reply'
+    writeSessionWithAssistant(home, sessionId, { text: history })
+    let thirdOutput = ''
+    const resumedState = trackChild('resumed-save',
+      () => pty.spawn(process.execPath, [CLI, '--profile', 'tui', `--resume=${sessionId}`], launchOptions(home)),
+      chunk => { thirdOutput += chunk })
+    const resumed = resumedState.child
+    active = { name: 'resumed-save', output: () => thirdOutput, child: resumedState, cols: 100, rows: 30 }
+    phase = 'resumed-save'
+    const waitForStep = async (want, label) => {
+      const deadline = Date.now() + 60_000
+      while (Date.now() < deadline) {
+        if (resumedState.exit !== undefined) {
+          if (resumedState.observed === undefined) resumedState.observed = observeChild(resumedState)
+          throw new Error(`the PTY launcher exited while waiting for step ${want.join('/')} (${label}); launcher exit ${resumedState.exit.exitCode}, signal ${resumedState.exit.signal}; Host state is not inferred from it\n--- captured ---\n${safeDetail(wizardOf(thirdOutput).text, 1200, { home: knownHome })}`)
         }
-        if (resumedState.observed === undefined) resumedState.observed = observeChild(resumedState)
-        throw new Error(`timed out waiting for step ${want.join('/')} (${label}); at ${wizardOf(thirdOutput).step}\n--- captured ---\n${safeDetail(wizardOf(thirdOutput).text, 1200, { home: knownHome })}`)
+        if (want.includes(wizardOf(thirdOutput).step)) return
+        await delay(100)
       }
-      try {
-        const deadline = Date.now() + 60_000
-        while (Date.now() < deadline && wizardOf(thirdOutput).step === 0) await delay(100)
-        check(wizardOf(thirdOutput).step === 1, `a resumed first run opens the wizard at step 1 (at ${wizardOf(thirdOutput).step})`)
-        // A Host-painted wizard frame proves the relay attached; the launcher's own
-        // boot splash cannot paint step 1.
-        if (wizardOf(thirdOutput).step !== 0) recordStage(resumedState.timeline, 'attach')
-        resumed.write('\r') // the highlighted provider
-        await waitForStep([4], 'the key step')
-        resumed.write('\x1b[200~sk-probe-saved-key\x1b[201~') // a key is pasted, not typed
-        await delay(400)
-        resumed.write('\r') // key → models
-        await waitForStep([5], 'the models step')
-        resumed.write('deepseek-v4-pro\r') // a typed list skips the picker
-        // Sized from the installed catalog, this lands on the confirmation; a model it
-        // cannot size gets the context step first. Both are the wizard's own path.
-        await waitForStep([8, 9], 'the context step or the confirmation')
-        if (wizardOf(thirdOutput).step === 8) {
-          resumed.write('\r') // keep the inferred window
-          await waitForStep([9], 'the confirmation')
-        }
-        // FI1's whole point is that the first real save is this one. Capture the patch
-        // state *before* `y`, and again after the outcome, before any configured boot
-        // could repair it. Only counts/existence leave this function; never the text.
-        const firstSave = process.env.PROBE_FI1_FIRST_SAVE === '1'
-        const configuredBootBeforeSave = !firstSave
-        const patchBefore = readPatchFacts(home)
-        const beforeSave = thirdOutput.length
-        recordStage(resumedState.timeline, 'save-request')
-        resumed.write('y') // save — and nothing is pressed after this
-        const back = Date.now() + 30_000
-        // The workspace is ready only when the *current visible grid* carries the
-        // composer (boundary + prompt) and the footer cwd chip. The old test read the
-        // accumulated stream, where a cleared dialog and its stale glyphs survive
-        // forever; this one replays the stream into the terminal grid the reader is
-        // actually looking at.
-        const currentFrame = frameReader(() => thirdOutput)
-        let patchAfter = patchBefore
-        const notePatchStages = () => {
-          patchAfter = readPatchFacts(home)
-          if (patchAfter.rowCount > patchBefore.rowCount) recordStage(resumedState.timeline, 'row-insert')
-          if (patchAfter.backupCount > patchBefore.backupCount) recordStage(resumedState.timeline, 'backup')
-        }
-        let sawConfirmation = false
-        while (Date.now() < back) {
-          const frame = await currentFrame()
-          notePatchStages()
-          if (!sawConfirmation && /配置完成/u.test(plain(thirdOutput))) {
-            recordStage(resumedState.timeline, 'confirmation')
-            sawConfirmation = true
-          }
-          if (workspaceFrameReady(frame)) {
-            recordStage(resumedState.timeline, 'current-frame')
-            break
-          }
-          if (resumedState.exit !== undefined) break
-          await delay(100)
-        }
+      if (resumedState.observed === undefined) resumedState.observed = observeChild(resumedState)
+      throw new Error(`timed out waiting for step ${want.join('/')} (${label}); at ${wizardOf(thirdOutput).step}\n--- captured ---\n${safeDetail(wizardOf(thirdOutput).text, 1200, { home: knownHome })}`)
+    }
+    try {
+      const deadline = Date.now() + 60_000
+      while (Date.now() < deadline && wizardOf(thirdOutput).step === 0) await delay(100)
+      check(wizardOf(thirdOutput).step === 1, `a resumed first run opens the wizard at step 1 (at ${wizardOf(thirdOutput).step})`)
+      // A Host-painted wizard frame proves the relay attached; the launcher's own
+      // boot splash cannot paint step 1.
+      if (wizardOf(thirdOutput).step !== 0) recordStage(resumedState.timeline, 'attach')
+      resumed.write('\r') // the highlighted provider
+      await waitForStep([4], 'the key step')
+      resumed.write('\x1b[200~sk-probe-saved-key\x1b[201~') // a key is pasted, not typed
+      await delay(400)
+      resumed.write('\r') // key → models
+      await waitForStep([5], 'the models step')
+      resumed.write('deepseek-v4-pro\r') // a typed list skips the picker
+      // Sized from the installed catalog, this lands on the confirmation; a model it
+      // cannot size gets the context step first. Both are the wizard's own path.
+      await waitForStep([8, 9], 'the context step or the confirmation')
+      if (wizardOf(thirdOutput).step === 8) {
+        resumed.write('\r') // keep the inferred window
+        await waitForStep([9], 'the confirmation')
+      }
+      // FI1's whole point is that the first real save is this one. Capture the patch
+      // state *before* `y`, and again after the outcome, before any configured boot
+      // could repair it. Only counts/existence leave this function; never the text.
+      const firstSave = process.env.PROBE_FI1_FIRST_SAVE === '1'
+      const configuredBootBeforeSave = !firstSave
+      const patchBefore = readPatchFacts(home)
+      const beforeSave = thirdOutput.length
+      recordStage(resumedState.timeline, 'save-request')
+      resumed.write('y') // save — and nothing is pressed after this
+      const back = Date.now() + 30_000
+      // The workspace is ready only when the *current visible grid* carries the
+      // composer (boundary + prompt) and the footer cwd chip. The old test read the
+      // accumulated stream, where a cleared dialog and its stale glyphs survive
+      // forever; this one replays the stream into the terminal grid the reader is
+      // actually looking at.
+      const currentFrame = frameReader(() => thirdOutput)
+      let patchAfter = patchBefore
+      const notePatchStages = () => {
+        patchAfter = readPatchFacts(home)
+        if (patchAfter.rowCount > patchBefore.rowCount) recordStage(resumedState.timeline, 'row-insert')
+        if (patchAfter.backupCount > patchBefore.backupCount) recordStage(resumedState.timeline, 'backup')
+      }
+      let sawConfirmation = false
+      while (Date.now() < back) {
+        const frame = await currentFrame()
         notePatchStages()
         if (!sawConfirmation && /配置完成/u.test(plain(thirdOutput))) {
           recordStage(resumedState.timeline, 'confirmation')
+          sawConfirmation = true
         }
-        // Freeze liveness at the observation, before `finally` stops the child.
-        const observed = resumedState.observed ?? (resumedState.observed = observeChild(resumedState))
-        const frame = await currentFrame()
-        const after = plain(thirdOutput.slice(beforeSave))
-        let host
-        try {
-          host = observeHost(home, sessionId)
-        } catch {
-          host = hostObservation({ expectedSessionId: sessionId })
+        if (workspaceFrameReady(frame)) {
+          recordStage(resumedState.timeline, 'current-frame')
+          break
         }
-        const verdict = resumedSaveVerdict({
-          frameReady: workspaceFrameReady(frame),
-          observed,
-          host,
-        })
-        const { outcome } = verdict
-        saveFacts = {
-          firstSave,
-          configuredBootBeforeSave,
-          before: patchBefore,
-          after: patchAfter,
-          delta: patchDelta(patchBefore, patchAfter),
-          host: { ...host, observedAfterLauncherExit: resumedState.exit !== undefined },
-          outcome,
-        }
-        check(verdict.frameReady,
-          `the workspace frame is ready after the save (current-frame 目录 + composer; ${JSON.stringify(safeRowsDetail(frame, 4, { home: knownHome }))})`)
-        // The FI1 success gate is the attached launcher, independently observed. A
-        // surviving Host process or a retained frame is not the user's connection.
-        const launcherWord = verdict.launcherAlive === true
-          ? 'alive'
-          : verdict.launcherAlive === false
-            ? `exited ${observed.exit?.exitCode ?? 'unknown'}`
-            : 'unknown'
-        check(verdict.launcherAlive === true,
-          `the resumed TUI's PTY launcher is alive after the save (${outcome}; launcher ${launcherWord}; host ${host.identity}/${host.alive})`)
-        check(verdict.hostNotDead,
-          `the Host was observed gone after the save (${outcome})`)
-        check(frame.some(row => /^\s*(?:❯|>)(?:\s|$)/u.test(row)),
-          `the workspace composer comes back on its own after the save (${JSON.stringify(safeRowsDetail(frame, 4, { home: knownHome }))})`)
-        check(!/安装向导\s*9\/9/u.test(after), 'and the wizard is not still on screen')
-        check(/配置完成/u.test(plain(thirdOutput)), 'the confirmation reaches the transcript, not just the Screen')
-        successLines.push('resumed first run: wizard saved on step 9, workspace back with no extra keypress')
-      } catch (error) {
-        problems.push(error instanceof Error ? error.message : String(error))
-      } finally {
-        // The saved key is this phase's own doing: put the home back unconfigured, or
-        // the next run of this probe skips phase 1 as "already configured". Same rule
-        // as the configured boot — the observation of the exit comes first.
-        await stopChild(resumedState, {
-          onConfirmed: () => {
-            if (previousCredential === undefined) rmSync(credentialFile, { force: true })
-            else writeFileSync(credentialFile, previousCredential, { mode: 0o600 })
-          },
-        })
+        if (resumedState.exit !== undefined) break
+        await delay(100)
       }
+      notePatchStages()
+      if (!sawConfirmation && /配置完成/u.test(plain(thirdOutput))) {
+        recordStage(resumedState.timeline, 'confirmation')
+      }
+      // Freeze liveness at the observation, before `finally` stops the child.
+      const observed = resumedState.observed ?? (resumedState.observed = observeChild(resumedState))
+      const frame = await currentFrame()
+      const after = plain(thirdOutput.slice(beforeSave))
+      let host
+      try {
+        host = observeHost(home, sessionId)
+      } catch {
+        host = hostObservation({ expectedSessionId: sessionId })
+      }
+      const verdict = resumedSaveVerdict({
+        frameReady: workspaceFrameReady(frame),
+        observed,
+        host,
+      })
+      const { outcome } = verdict
+      saveFacts = {
+        firstSave,
+        configuredBootBeforeSave,
+        before: patchBefore,
+        after: patchAfter,
+        delta: patchDelta(patchBefore, patchAfter),
+        host: { ...host, observedAfterLauncherExit: resumedState.exit !== undefined },
+        outcome,
+      }
+      check(verdict.frameReady,
+        `the workspace frame is ready after the save (current-frame 目录 + composer; ${JSON.stringify(safeRowsDetail(frame, 4, { home: knownHome }))})`)
+      // The FI1 success gate is the attached launcher, independently observed. A
+      // surviving Host process or a retained frame is not the user's connection.
+      const launcherWord = verdict.launcherAlive === true
+        ? 'alive'
+        : verdict.launcherAlive === false
+          ? `exited ${observed.exit?.exitCode ?? 'unknown'}`
+          : 'unknown'
+      check(verdict.launcherAlive === true,
+        `the resumed TUI's PTY launcher is alive after the save (${outcome}; launcher ${launcherWord}; host ${host.identity}/${host.alive})`)
+      check(verdict.hostNotDead,
+        `the Host was observed gone after the save (${outcome})`)
+      check(frame.some(row => /^\s*(?:❯|>)(?:\s|$)/u.test(row)),
+        `the workspace composer comes back on its own after the save (${JSON.stringify(safeRowsDetail(frame, 4, { home: knownHome }))})`)
+      check(!/安装向导\s*9\/9/u.test(after), 'and the wizard is not still on screen')
+      check(/配置完成/u.test(plain(thirdOutput)), 'the confirmation reaches the transcript, not just the Screen')
+      check(plain(thirdOutput).includes(history), 'the saved workspace contains the resumed session history')
+      successLines.push('resumed first run: wizard saved on step 9, workspace back with no extra keypress')
+    } catch (error) {
+      problems.push(error instanceof Error ? error.message : String(error))
+    } finally {
+      // The saved key is this phase's own doing: put the home back unconfigured, or
+      // the next run of this probe skips phase 1 as "already configured". Same rule
+      // as the configured boot — the observation of the exit comes first.
+      await stopChild(resumedState, {
+        onConfirmed: () => {
+          if (previousCredential === undefined) rmSync(credentialFile, { force: true })
+          else writeFileSync(credentialFile, previousCredential, { mode: 0o600 })
+        },
+      })
     }
   }
 
