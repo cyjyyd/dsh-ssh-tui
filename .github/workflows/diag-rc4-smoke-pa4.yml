@@ -62,6 +62,7 @@ jobs:
           name: pa4-shared-tarball
           path: .ci-diagnostics/*
           if-no-files-found: error
+          include-hidden-files: true
           retention-days: 7
 
   baseline:
