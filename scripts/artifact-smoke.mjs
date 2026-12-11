@@ -19,6 +19,7 @@
  *   node scripts/artifact-smoke.mjs                 # pack, install, probe, clean up
  *   node scripts/artifact-smoke.mjs --keep          # leave the home for inspection
  *   node scripts/artifact-smoke.mjs --check <tgz>   # manifest gate only, on any tarball
+ *   node scripts/artifact-smoke.mjs --tarball <tgz> # install and probe this exact tarball
  *   node scripts/artifact-smoke.mjs --json          # machine-readable summary
  *
  * Exit code 0 means every assertion passed. A failure prints its classification — see
@@ -29,7 +30,7 @@
  * @module dsh-ssh-tui/scripts/artifact-smoke
  */
 import { spawnSync } from 'node:child_process'
-import { lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -232,22 +233,41 @@ async function main(argv) {
   const problems = []
   const check = (condition, message) => { if (!condition) problems.push(message) }
 
-  // 1. Pack. `--cache` because a sandbox with a read-only shared cache fails `npm pack`
-  //    before it writes anything, and that reads like a packaging defect.
-  const packDir = mkdtempSync(join(tmpdir(), 'dsh-artifact-pack-'))
-  // `npm` is a `.cmd` shim on Windows and cannot be spawned without a shell — the same
-  // rule `scripts/install.mjs` documents. Without it the status is `null` and the failure
-  // reads like a packaging defect.
-  const status = spawnSync('npm', ['pack', '--pack-destination', packDir, '--cache', join(REPO, '.npm-cache-tmp')], {
-    cwd: REPO, encoding: 'utf8', windowsHide: true, shell: process.platform === 'win32',
-  })
-  if (status.status !== 0) {
-    const why = status.error === undefined ? '' : ` (${status.error.code ?? status.error.message})`
-    console.error(`FAIL: npm pack exited with ${status.status}${why}\n${status.stdout ?? ''}${status.stderr ?? ''}`)
-    return 1
+  // 1. Pack once, or consume a caller-supplied tarball. The latter lets a diagnostic
+  //    workflow fan the exact same bytes out to multiple independent runners.
+  let packDir
+  let tarball
+  const suppliedAt = argv.indexOf('--tarball')
+  if (suppliedAt !== -1) {
+    const supplied = argv[suppliedAt + 1]
+    if (supplied === undefined || supplied.startsWith('--')) {
+      console.error('usage: node scripts/artifact-smoke.mjs --tarball <tgz>')
+      return 2
+    }
+    tarball = resolve(supplied)
+    if (!existsSync(tarball) || !statSync(tarball).isFile()) {
+      console.error(`FAIL: the supplied tarball does not exist or is not a file: ${tarball}`)
+      return 2
+    }
+    say(`==> using supplied tarball ${tarball}`)
+  } else {
+    // `--cache` because a sandbox with a read-only shared cache fails `npm pack`
+    // before it writes anything, and that reads like a packaging defect.
+    packDir = mkdtempSync(join(tmpdir(), 'dsh-artifact-pack-'))
+    // `npm` is a `.cmd` shim on Windows and cannot be spawned without a shell — the same
+    // rule `scripts/install.mjs` documents. Without it the status is `null` and the failure
+    // reads like a packaging defect.
+    const status = spawnSync('npm', ['pack', '--pack-destination', packDir, '--cache', join(REPO, '.npm-cache-tmp')], {
+      cwd: REPO, encoding: 'utf8', windowsHide: true, shell: process.platform === 'win32',
+    })
+    if (status.status !== 0) {
+      const why = status.error === undefined ? '' : ` (${status.error.code ?? status.error.message})`
+      console.error(`FAIL: npm pack exited with ${status.status}${why}\n${status.stdout ?? ''}${status.stderr ?? ''}`)
+      return 1
+    }
+    tarball = join(packDir, String(status.stdout).trim().split('\n').at(-1).trim())
+    say(`==> packed ${tarball}`)
   }
-  const tarball = join(packDir, String(status.stdout).trim().split('\n').at(-1).trim())
-  say(`==> packed ${tarball}`)
 
   // 2. The manifest itself: what a published package must and must not carry.
   const report = inspectTarball(tarball)
@@ -433,7 +453,7 @@ async function main(argv) {
 
   if (!keep) {
     rmSync(home, { recursive: true, force: true, maxRetries: 3 })
-    rmSync(packDir, { recursive: true, force: true, maxRetries: 3 })
+    if (packDir !== undefined) rmSync(packDir, { recursive: true, force: true, maxRetries: 3 })
     // A Host the probes left behind can hold the home on Windows; a dirty temp dir is
     // not a gate failure, and the next run gets a fresh one anyway.
     await delay(0)
