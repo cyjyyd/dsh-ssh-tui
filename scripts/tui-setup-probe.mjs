@@ -858,7 +858,7 @@ async function probeBody(argv) {
       check(verdict.launcherAlive === true,
         `the resumed TUI's PTY launcher is alive after the save (${outcome}; launcher ${launcherWord}; host ${host.identity}/${host.alive})`)
       check(verdict.hostNotDead,
-        `the Host was observed gone after the save (${outcome})`)
+        `the Host was not verified dead after the save (${outcome})`)
       check(frame.some(row => /^\s*(?:❯|>)(?:\s|$)/u.test(row)),
         `the workspace composer comes back on its own after the save (${JSON.stringify(safeRowsDetail(frame, 4, { home: knownHome }))})`)
       check(!/安装向导\s*9\/9/u.test(after), 'and the wizard is not still on screen')
