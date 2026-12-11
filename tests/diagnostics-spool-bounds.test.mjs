@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { link, mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
+import { link, mkdir, readdir, readFile, stat, unlink, utimes, writeFile } from 'node:fs/promises'
 import { register } from 'node:module'
 import { join } from 'node:path'
 import { prepareBundle } from '../lib/diagnostics/bundle.js'
@@ -619,18 +619,20 @@ test('admission diagnostics distinguish capacity refusal from a held-lock deadli
   }
 })
 
-test('controlled slow I/O under-admission reports sanitized contender classes', async () => {
+test('controlled slow I/O refuses on capacity, never on the admission deadline', async () => {
   const fixture = await createDiagnosticsFixture()
   const slow = globalThis[SLOW_IO_KEY]
   try {
     const { spool } = await makeSpool(fixture)
     const bundles = []
     for (let index = 0; index < 10; index += 1) bundles.push(await makeBundle(fixture, index))
-    // Four atomic temp opens per admission, 250 ms each: one admission holds
-    // the canonical lock for about a second. With ten contenders and a 3-entry
-    // cap, later contenders reach the real 2 s admission bound and fail closed,
-    // exactly as the Windows rc.3 job does at 2200 ms. No production seam and
-    // no sleep in the assertion path: the delay is real write-path I/O.
+    // Four atomic temp opens per staged payload, 250 ms each. The staged writes
+    // happen before the advisory lock is taken, so slow I/O can no longer push a
+    // contender past the real 2 s admission bound: the cap is the only refusal, and
+    // it still admits exactly `maxSpoolEntries`. On the pre-fix code this same path
+    // held the canonical lock for about a second per admission and later
+    // contenders came back as deadline-class SPOOL_FAILED at 2200 ms — the Windows
+    // rc.3 signature this case exists to pin.
     slow.delayMs = 250
     const results = await Promise.all(
       bundles.map((bundle) => timedEnqueue(spool, bundle, { maxSpoolEntries: 3 })),
@@ -640,19 +642,19 @@ test('controlled slow I/O under-admission reports sanitized contender classes', 
     const report = describeAdmission(evidence)
     const rejected = evidence.contenders.filter(contender => contender.status === 'rejected')
 
-    assert.ok(evidence.accepted <= 3, `slow admission never exceeds the cap; ${report}`)
+    assert.equal(evidence.accepted, 3,
+      `slow I/O must still fill the cap exactly, not lose an admission to a lock wait; ${report}`)
     assert.equal(evidence.accepted + evidence.rejected, 10, `every contender has one fixed result; ${report}`)
     assert.equal(evidence.entries, evidence.accepted, `only accepted contenders leave entries; ${report}`)
     assert.equal(evidence.receipts.present, evidence.accepted, `every accepted entry keeps a receipt; ${report}`)
     assert.ok(rejected.length > 0, `the bound must have rejected at least one contender; ${report}`)
     assert.equal(
-      rejected.every(contender => contender.errorClass === 'SPOOL_FAILED' && contender.locations.length > 0),
+      rejected.every(contender =>
+        contender.errorClass === 'SPOOL_FAILED' &&
+        contender.phase === 'capacity-or-enqueue' &&
+        contender.locations.length > 0),
       true,
-      `every slow rejection is classified without raw text; ${report}`,
-    )
-    assert.ok(
-      rejected.some(contender => contender.elapsedMs >= 1_800),
-      `a real deadline-class contender is distinguished from fast capacity refusal; ${report}`,
+      `every slow rejection is a capacity refusal with a bounded location, never a lock deadline; ${report}`,
     )
     assert.equal(
       evidence.locks.canonical || evidence.locks.transition,
@@ -661,6 +663,72 @@ test('controlled slow I/O under-admission reports sanitized contender classes', 
     )
   } finally {
     slow.delayMs = 0
+    await fixture.cleanup()
+  }
+})
+
+test('a concurrent lister never sees a half-written entry', async () => {
+  const fixture = await createDiagnosticsFixture()
+  const slow = globalThis[SLOW_IO_KEY]
+  try {
+    const { spool, root } = await makeSpool(fixture)
+    const bundle = await makeBundle(fixture, 0)
+    // Slow every atomic temp open so the staged payload takes real time to
+    // produce. The entry must still appear in one step: a lister runs throughout
+    // and may only ever see the complete file set, because the publish is a rename
+    // of a directory nothing else can name.
+    slow.delayMs = 60
+    const enqueued = spool.enqueue(bundle, config(), 1)
+    const observations = []
+    const deadline = Date.now() + 1_500
+    while (Date.now() < deadline) {
+      for (const name of await readdir(root)) {
+        if (!/^[0-9]{8}-[0-9]{6}-[0-9]{3}-[0-9a-f]{16}$/u.test(name)) continue
+        observations.push((await readdir(join(root, name))).sort().join(','))
+      }
+      await new Promise(resolve => setTimeout(resolve, 5))
+    }
+    slow.delayMs = 0
+    const receipt = await enqueued
+    assert.equal(receipt.state, 'pending')
+    assert.ok(observations.length > 0,
+      'the lister has to observe the published entry for this to mean anything')
+    for (const seen of observations) {
+      assert.equal(seen, 'bundle.tar.gz,envelope.bin,manifest.json,receipt.json',
+        `an entry is published in one step, saw ${JSON.stringify(seen)}`)
+    }
+  } finally {
+    slow.delayMs = 0
+    await fixture.cleanup()
+  }
+})
+
+test('an abandoned staging payload is invisible to capacity and swept by age', async () => {
+  const fixture = await createDiagnosticsFixture()
+  try {
+    const { spool, root } = await makeSpool(fixture)
+    // A publisher that died between its staged writes and its publish leaves this
+    // behind. It is not evidence: it must not consume an entry or a byte, and once
+    // it is old enough it is swept.
+    const abandoned = join(root, '.staging-20261128-120000-000-0123456789abcdef-aabbccddeeff')
+    await mkdir(abandoned, { recursive: true })
+    await writeFile(join(abandoned, 'bundle.tar.gz'), Buffer.alloc(900 * 1024))
+
+    for (let index = 0; index < 3; index += 1) {
+      const receipt = await spool.enqueue(await makeBundle(fixture, index), config(), 1)
+      assert.equal(receipt.state, 'pending')
+    }
+    assert.equal((await spool.list()).length, 3,
+      'three entries fit beside the abandoned staging payload')
+    const refused = await timedEnqueue(spool, await makeBundle(fixture, 9))
+    assert.equal(refused.status, 'rejected', 'the fourth entry is still refused by the entry cap')
+
+    const old = new Date(NOW - 2 * 60 * 60_000)
+    await utimes(abandoned, old, old)
+    await spool.pruneRetention(config())
+    await assert.rejects(stat(abandoned), 'the stale staging payload is swept')
+    assert.equal((await spool.list()).length, 3, 'the sweep never touches admitted entries')
+  } finally {
     await fixture.cleanup()
   }
 })

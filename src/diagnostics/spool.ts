@@ -30,6 +30,15 @@ import { canonicalJson, sha256Hex } from './crypto.js'
 const FILE_MODE = 0o600
 const DIR_MODE = 0o700
 const MAX_RECEIPT_BYTES = 64 * 1024
+/**
+ * Entry payloads are written into a private staging directory and published
+ * with one rename, so the advisory admission lock never spans four fsyncs. The
+ * prefix cannot match `BUNDLE_ID`, so `list()` and `usage()` ignore it: a
+ * staging directory is not evidence and never counts against either cap.
+ */
+const STAGING_PREFIX = '.staging-'
+/** A staging directory older than this was abandoned by a crashed publisher. */
+const STAGING_MAX_AGE_MS = 30 * 60_000
 
 export interface Lease {
   owner: string
@@ -1050,6 +1059,7 @@ export class SpoolStore {
    */
   private async pruneExpired(config: DiagnosticsConfig | undefined, spoolLock: AdmissionLock): Promise<void> {
     const now = this.now()
+    await this.pruneStaging(now)
     await this.pruneRetired(now)
     if (config !== undefined) await this.retireAgedVerifiedLocked(config, now, spoolLock)
     for (const entry of await this.list()) {
@@ -1112,6 +1122,34 @@ export class SpoolStore {
     return true
   }
 
+  /** A private directory a publisher writes into before it is an entry. */
+  private stagingDir(bundleId: string): string {
+    return join(this.rootDir, `${STAGING_PREFIX}${bundleId}-${randomBytes(6).toString('hex')}`)
+  }
+
+  /** Best-effort removal of an unpublished payload; a leak is swept later. */
+  private async discardStaging(dir: string | undefined): Promise<void> {
+    if (dir === undefined) return
+    await rm(dir, { recursive: true, force: true }).catch(() => {})
+  }
+
+  /**
+   * Remove staging directories abandoned by a publisher that died before its
+   * rename. Only directories are swept, only past the age bound, and only under
+   * the admission lock, so a live publisher's own directory is never touched: it
+   * keeps refreshing the directory mtime while it writes.
+   */
+  private async pruneStaging(now: number): Promise<void> {
+    for (const name of await readdir(this.rootDir).catch(() => [] as string[])) {
+      if (!name.startsWith(STAGING_PREFIX)) continue
+      const path = join(this.rootDir, name)
+      const info = await lstat(path).catch(() => undefined)
+      if (info === undefined || !info.isDirectory() || info.isSymbolicLink()) continue
+      if (now - info.mtimeMs <= STAGING_MAX_AGE_MS) continue
+      await rm(path, { recursive: true, force: true }).catch(() => {})
+    }
+  }
+
   async enqueue(
     bundle: PreparedBundle,
     config: DiagnosticsConfig,
@@ -1127,55 +1165,78 @@ export class SpoolStore {
       bundleId: bundle.bundleId,
       archiveSha256: bundle.archiveSha256,
     }))
-    return await this.withAdmission(async (lock) => {
-      await this.pruneExpired(config, lock)
-      const existing = await this.findByFailureId(stableFailureId, config)
-      if (existing !== undefined && this.dedupable(existing)) return existing.receipt
+    const nowIso = new Date(now).toISOString()
+    const receipt: DiagnosticReceipt = {
+      schema: RECEIPT_SCHEMA,
+      bundleId: bundle.bundleId,
+      sourceSha: config.sourceSha ?? null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      state: 'pending',
+      attempts: 0,
+      nextRetryAt: now,
+      errorClass: null,
+      destinationFingerprint: config.destinationFingerprint,
+      originalExitCode,
+      redaction: bundle.manifest.redaction,
+      remote: null,
+      verifiedAt: null,
+      failureId: stableFailureId,
+    }
+    validateReceipt(receipt)
 
-      const incoming = bundle.archive.length + bundle.manifestBytes.length + bundle.envelope.length + 4 * 1024
-      const usage = await this.usage()
-      if (usage.entries + 1 > maxEntries || usage.bytes + incoming > maxBytes) {
-        throw new DiagnosticsError('SPOOL_FAILED')
-      }
+    const incoming = bundle.archive.length + bundle.manifestBytes.length + bundle.envelope.length + 4 * 1024
+    // The four durable writes (each fsync'd) happen first, outside the advisory
+    // lock. Nothing outside the staging directory can observe them: `list()`,
+    // `read()` and `usage()` all key off the entry name pattern, which a staging
+    // directory cannot match. Holding the lock across them was what broke under
+    // Windows contention — a competing producer waited out LOCK_WAIT_MS and came
+    // back as a spurious SPOOL_FAILED even though the cap had room.
+    //
+    // Admission stays a single acquisition, as it always was: the capacity
+    // decision cannot be split across two locks, because only `pruneExpired` under
+    // the lock may retire an aged verified original to make room. The price is that
+    // a capture the cap refuses has already been staged; it is deleted before the
+    // refusal is reported, so nothing partial and nothing unbounded is left behind.
+    let staging: string | undefined
+    try {
+      const staged = this.stagingDir(bundle.bundleId)
+      staging = staged
+      await mkdir(staged, { mode: DIR_MODE })
+      await chmod(staged, DIR_MODE).catch(() => {})
+      await writeAtomic(join(staged, 'bundle.tar.gz'), bundle.archive)
+      await writeAtomic(join(staged, 'manifest.json'), `${canonicalJson(bundle.manifest)}\n`)
+      await writeAtomic(join(staged, 'envelope.bin'), bundle.envelope)
+      await writeAtomic(join(staged, 'receipt.json'), `${canonicalJson(receipt)}\n`)
 
-      const dir = this.entryDir(bundle.bundleId)
-      try {
-        await mkdir(dir, { mode: DIR_MODE })
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new DiagnosticsError('SPOOL_FAILED')
-        throw new DiagnosticsError('SPOOL_FAILED', { cause: error })
-      }
-      await chmod(dir, DIR_MODE).catch(() => {})
-      const nowIso = new Date(now).toISOString()
-      const receipt: DiagnosticReceipt = {
-        schema: RECEIPT_SCHEMA,
-        bundleId: bundle.bundleId,
-        sourceSha: config.sourceSha ?? null,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-        state: 'pending',
-        attempts: 0,
-        nextRetryAt: now,
-        errorClass: null,
-        destinationFingerprint: config.destinationFingerprint,
-        originalExitCode,
-        redaction: bundle.manifest.redaction,
-        remote: null,
-        verifiedAt: null,
-        failureId: stableFailureId,
-      }
-      validateReceipt(receipt)
-      try {
-        await writeAtomic(join(dir, 'bundle.tar.gz'), bundle.archive)
-        await writeAtomic(join(dir, 'manifest.json'), `${canonicalJson(bundle.manifest)}\n`)
-        await writeAtomic(join(dir, 'envelope.bin'), bundle.envelope)
-        await writeAtomic(join(dir, 'receipt.json'), `${canonicalJson(receipt)}\n`)
-      } catch (error) {
-        await rm(dir, { recursive: true, force: true }).catch(() => {})
-        throw error instanceof DiagnosticsError ? error : new DiagnosticsError('SPOOL_FAILED', { cause: error })
-      }
-      return receipt
-    })
+      return await this.withAdmission(async (lock) => {
+        await this.pruneExpired(config, lock)
+        const existing = await this.findByFailureId(stableFailureId, config)
+        if (existing !== undefined && this.dedupable(existing)) return existing.receipt
+
+        const usage = await this.usage()
+        if (usage.entries + 1 > maxEntries || usage.bytes + incoming > maxBytes) {
+          throw new DiagnosticsError('SPOOL_FAILED')
+        }
+
+        // Capacity is decided under the lock, and the entry appears in one step, so
+        // no reader can ever list a half-written bundle. The rename is the only
+        // mutating call inside the lock.
+        const dir = this.entryDir(bundle.bundleId)
+        if ((await lstat(dir).catch(() => undefined)) !== undefined) throw new DiagnosticsError('SPOOL_FAILED')
+        try {
+          await rename(staged, dir)
+        } catch (error) {
+          throw new DiagnosticsError('SPOOL_FAILED', { cause: error })
+        }
+        staging = undefined
+        return receipt
+      })
+    } catch (error) {
+      throw error instanceof DiagnosticsError ? error : new DiagnosticsError('SPOOL_FAILED', { cause: error })
+    } finally {
+      await this.discardStaging(staging)
+    }
   }
 
   async list(): Promise<SpoolEntry[]> {
