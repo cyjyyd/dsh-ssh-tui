@@ -769,6 +769,62 @@ async function waitForFile(path, timeout = 8_000) {
   }
 }
 
+/**
+ * RC2.SPOOL-LOCK-DIAG.R1 — wait for a lock-holder's ready marker while watching
+ * the child itself.
+ *
+ * `waitForFile(holder.ready)` reported every failure as "timed out waiting for
+ * <path>" after the full window, whether the child had crashed on spawn, exited
+ * early, or been refused by the admission lock. The five outcomes are now
+ * distinguishable, and the child's stderr plus any `.lock-error-*` record it
+ * left behind travel with the failure.
+ * @param holder - the object `spawnEnqueueHolder` returned.
+ * @param options - spool directory to scan and the bounded wait window.
+ * @returns nothing once the marker exists.
+ */
+async function waitForHolderReady(holder, { spoolDir, timeout = 8_000 } = {}) {
+  const name = holder.name
+  let spawnError
+  const onError = error => { spawnError = error }
+  holder.child.once('error', onError)
+  const lockErrors = async () => {
+    const names = (await readdir(spoolDir).catch(() => [])).filter(file => file.startsWith('.lock-error-'))
+    const described = []
+    for (const file of names) {
+      const body = await readFile(join(spoolDir, file), 'utf8').catch(() => 'unreadable')
+      described.push(`${file}=${body.trim().slice(0, 60)}`)
+    }
+    return described
+  }
+  const detail = async (cause) => {
+    const errors = await lockErrors()
+    const stderr = holder.stderr().trim().slice(0, 600)
+    return `lock-holder ${name}: ${cause}; exit=${holder.child.exitCode} signal=${holder.child.signalCode}; ` +
+      `lock-errors=[${errors.join(',') || 'none'}]; stderr=${stderr === '' ? '(empty)' : stderr}`
+  }
+  const deadline = Date.now() + timeout
+  try {
+    for (;;) {
+      if (await pathExists(holder.ready)) return
+      if (spawnError !== undefined) {
+        throw new Error(await detail(`spawn failed (${spawnError.code ?? spawnError.message})`))
+      }
+      if (holder.child.exitCode !== null || holder.child.signalCode !== null) {
+        throw new Error(await detail('child exited before the ready marker'))
+      }
+      if (Date.now() > deadline) {
+        const errors = await lockErrors()
+        throw new Error(await detail(errors.length === 0
+          ? `ready marker not produced within ${timeout} ms (no lock refusal recorded)`
+          : `ready marker not produced; the admission lock refused the child (${errors.join(',')})`))
+      }
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+  } finally {
+    holder.child.removeListener('error', onError)
+  }
+}
+
 async function waitForExit(child, timeout = 10_000) {
   if (child.exitCode !== null) return { code: child.exitCode, signal: child.signalCode }
   let timer
@@ -1400,7 +1456,7 @@ test('a v2 owner with a malformed start time cannot reclaim a live child', { ski
   const holder = await spawnEnqueueHolder(fixture, cfg, { name: 'v2-malformed', bundleId: lockBundleId(23) })
   let ownerPath
   try {
-    await waitForFile(holder.ready)
+    await waitForHolderReady(holder, { spoolDir: cfg.spoolDir })
     const current = JSON.parse(await readFile(join(cfg.spoolDir, '.admission.lock'), 'utf8'))
     const malformed = { ...current, token: 'de'.repeat(16), startTime: 'not-a-proc-starttime' }
     ;({ ownerPath } = await writeCanonicalOwner(cfg.spoolDir, '.admission.lock', malformed))
@@ -1474,7 +1530,35 @@ test('a held transition blocks supported admission until it is released', async 
     assert.equal(await spool.read(bundle.bundleId), undefined)
     await rm(canonical, { force: true })
     await rm(ownerPath, { force: true })
-    assert.equal((await spool.enqueue(bundle, cfg, 1)).state, 'pending', 'admission resumes after release')
+    // The release is the test's own precondition: assert it happened instead of
+    // assuming a successful `rm()` left nothing behind, then attribute a still
+    // blocked admission to the facts on disk rather than to a guessed holder.
+    assert.equal(await pathExists(canonical), false, 'the canonical transition link is gone after the release')
+    assert.equal(await pathExists(ownerPath), false, 'the transition owner record is gone after the release')
+    let resumed
+    try {
+      resumed = await spool.enqueue(bundle, cfg, 1)
+    } catch (error) {
+      const entries = await readdir(cfg.spoolDir).catch(() => [])
+      const lockEntries = entries.filter(name => name.startsWith('.admission.lock'))
+      const canonicalNow = await pathExists(join(cfg.spoolDir, '.admission.lock'))
+      const ownerNow = await pathExists(ownerPath)
+      let observation = 'no readable owner record'
+      try {
+        const raw = JSON.parse(await readFile(join(cfg.spoolDir, '.admission.lock'), 'utf8'))
+        observation = `token=${String(raw.token).slice(0, 4)}… pid=${raw.pid} ` +
+          `startTime=${raw.startTime === null ? 'null' : 'set'} bootId=${raw.bootId === null ? 'null' : 'set'} ` +
+          `pidNs=${raw.pidNs === null ? 'null' : 'set'}`
+      } catch {
+        // The canonical link is absent or unreadable; say so rather than guess.
+      }
+      throw new Error(
+        `admission did not resume after the transition was released: stage=enqueue code=${error?.code ?? 'UNKNOWN'}; ` +
+        `spoolEntries=[${entries.join(',')}]; lockEntries=[${lockEntries.join(',') || 'none'}]; ` +
+        `canonical=${canonicalNow}; transitionOwner=${ownerNow}; reservation=${observation}`,
+      )
+    }
+    assert.equal(resumed.state, 'pending', 'admission resumes after release')
   } finally {
     await rm(canonical, { force: true })
     await rm(ownerPath, { force: true })
