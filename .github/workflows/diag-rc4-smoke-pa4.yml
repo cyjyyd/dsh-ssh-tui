@@ -42,7 +42,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path .ci-diagnostics | Out-Null
-          npm pack --pack-destination .ci-diagnostics | Out-Null
+          npm pack --pack-destination .ci-diagnostics --cache .npm-cache-tmp | Out-Null
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $tgz = Get-ChildItem .ci-diagnostics -Filter *.tgz | Select-Object -First 1
           if ($null -eq $tgz) { throw "npm pack did not produce a tarball" }
@@ -55,11 +55,12 @@ jobs:
           "tarball=$($tgz.Name) bytes=$($tgz.Length)" | Out-File .ci-diagnostics/tarball.txt -Encoding utf8
           "sha256=$sha" | Out-File .ci-diagnostics/tarball.txt -Append -Encoding utf8
           "matches_p_a3_record_sha256=$matchesP3" | Out-File .ci-diagnostics/tarball.txt -Append -Encoding utf8
+          Copy-Item package-lock.json .ci-diagnostics/package-lock.json -Force
       - name: Upload the one shared tarball
         uses: actions/upload-artifact@v4
         with:
           name: pa4-shared-tarball
-          path: .ci-diagnostics/*.tgz
+          path: .ci-diagnostics/*
           if-no-files-found: error
           retention-days: 7
 
@@ -78,14 +79,8 @@ jobs:
         run: |
           node scripts/ci-pin-line.mjs 0.2.2-rc.4
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Remove-Item package-lock.json -Force
-      - name: Install
-        run: npm install --no-audit --no-fund
-      - name: Typecheck
-        run: npx tsc -p tsconfig.json --noEmit
-      - name: Install pnpm (as the rc.4 leg does before its probes)
-        run: npm install -g pnpm@10 --no-audit --no-fund
-      - name: Download the shared tarball
+          Remove-Item package-lock.json -Force -ErrorAction SilentlyContinue
+      - name: Download the shared tarball and lockfile
         uses: actions/download-artifact@v4
         with:
           name: pa4-shared-tarball
@@ -98,10 +93,29 @@ jobs:
           $actual = (Get-FileHash $tgz -Algorithm SHA256).Hash.ToLower()
           $expected = "${{ needs.prepare.outputs.sha256 }}"
           if ($actual -ne $expected) { throw "tarball SHA mismatch: expected=$expected actual=$actual" }
-          New-Item -ItemType Directory -Force -Path .ci-diagnosticsdiag | Out-Null
+          $lock = Join-Path ".ci-diagnostics/input" "package-lock.json"
+          if (!(Test-Path -LiteralPath $lock -PathType Leaf)) { throw "shared package-lock missing" }
+          Copy-Item -LiteralPath $lock -Destination package-lock.json -Force
+          New-Item -ItemType Directory -Force -Path .ci-diagnostics\diag | Out-Null
           "tarball=$tgz" | Out-File .ci-diagnostics/tarball-verified.txt -Encoding utf8
           "sha256=$actual" | Out-File .ci-diagnostics/tarball-verified.txt -Append -Encoding utf8
           "matches_p_a3_record_sha256=${{ needs.prepare.outputs.p_a3_record_sha_match }}" | Out-File .ci-diagnostics/tarball-verified.txt -Append -Encoding utf8
+      - name: Install the exact shared dependency graph
+        run: npm ci --no-audit --no-fund
+      - name: Typecheck
+        run: npx tsc -p tsconfig.json --noEmit
+      - name: Install pnpm (as the rc.4 leg does before its probes)
+        run: npm install -g pnpm@10 --no-audit --no-fund
+      - name: Record runner facts
+        shell: pwsh
+        run: |
+          "computer=$env:COMPUTERNAME" | Out-File .ci-diagnostics/runner-facts.txt -Encoding utf8
+          "runner_name=$env:RUNNER_NAME" | Out-File .ci-diagnostics/runner-facts.txt -Append -Encoding utf8
+          "node=$(node --version)" | Out-File .ci-diagnostics/runner-facts.txt -Append -Encoding utf8
+          "npm=$(npm --version)" | Out-File .ci-diagnostics/runner-facts.txt -Append -Encoding utf8
+          "pnpm=$(pnpm --version)" | Out-File .ci-diagnostics/runner-facts.txt -Append -Encoding utf8
+          $os = Get-CimInstance Win32_OperatingSystem
+          "os=$($os.Caption) build=$($os.BuildNumber)" | Out-File .ci-diagnostics/runner-facts.txt -Append -Encoding utf8
       - name: Process snapshot (before)
         if: always()
         shell: pwsh
@@ -178,14 +192,8 @@ jobs:
         run: |
           node scripts/ci-pin-line.mjs 0.2.2-rc.4
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Remove-Item package-lock.json -Force
-      - name: Install
-        run: npm install --no-audit --no-fund
-      - name: Typecheck
-        run: npx tsc -p tsconfig.json --noEmit
-      - name: Install pnpm (as the rc.4 leg does before its probes)
-        run: npm install -g pnpm@10 --no-audit --no-fund
-      - name: Download the shared tarball
+          Remove-Item package-lock.json -Force -ErrorAction SilentlyContinue
+      - name: Download the shared tarball and lockfile
         uses: actions/download-artifact@v4
         with:
           name: pa4-shared-tarball
@@ -198,10 +206,29 @@ jobs:
           $actual = (Get-FileHash $tgz -Algorithm SHA256).Hash.ToLower()
           $expected = "${{ needs.prepare.outputs.sha256 }}"
           if ($actual -ne $expected) { throw "tarball SHA mismatch: expected=$expected actual=$actual" }
+          $lock = Join-Path ".ci-diagnostics/input" "package-lock.json"
+          if (!(Test-Path -LiteralPath $lock -PathType Leaf)) { throw "shared package-lock missing" }
+          Copy-Item -LiteralPath $lock -Destination package-lock.json -Force
           New-Item -ItemType Directory -Force -Path .ci-diagnostics\diag | Out-Null
           "tarball=$tgz" | Out-File .ci-diagnostics/tarball-verified.txt -Encoding utf8
           "sha256=$actual" | Out-File .ci-diagnostics/tarball-verified.txt -Append -Encoding utf8
           "matches_p_a3_record_sha256=${{ needs.prepare.outputs.p_a3_record_sha_match }}" | Out-File .ci-diagnostics/tarball-verified.txt -Append -Encoding utf8
+      - name: Install the exact shared dependency graph
+        run: npm ci --no-audit --no-fund
+      - name: Typecheck
+        run: npx tsc -p tsconfig.json --noEmit
+      - name: Install pnpm (as the rc.4 leg does before its probes)
+        run: npm install -g pnpm@10 --no-audit --no-fund
+      - name: Record runner facts
+        shell: pwsh
+        run: |
+          "computer=$env:COMPUTERNAME" | Out-File .ci-diagnostics/runner-facts.txt -Encoding utf8
+          "runner_name=$env:RUNNER_NAME" | Out-File .ci-diagnostics/runner-facts.txt -Append -Encoding utf8
+          "node=$(node --version)" | Out-File .ci-diagnostics/runner-facts.txt -Append -Encoding utf8
+          "npm=$(npm --version)" | Out-File .ci-diagnostics/runner-facts.txt -Append -Encoding utf8
+          "pnpm=$(pnpm --version)" | Out-File .ci-diagnostics/runner-facts.txt -Append -Encoding utf8
+          $os = Get-CimInstance Win32_OperatingSystem
+          "os=$($os.Caption) build=$($os.BuildNumber)" | Out-File .ci-diagnostics/runner-facts.txt -Append -Encoding utf8
       - name: Process snapshot (before)
         if: always()
         shell: pwsh
