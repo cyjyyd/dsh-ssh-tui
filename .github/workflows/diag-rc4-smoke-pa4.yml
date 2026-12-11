@@ -34,6 +34,8 @@ jobs:
           $npm = npm --version
           if ($node -ne "v24.22.3") { throw "unexpected Node version: $node" }
           if ($npm -ne "11.19.1") { throw "unexpected npm version: $npm" }
+          $os = Get-CimInstance Win32_OperatingSystem
+          if ($os.BuildNumber -ne "26100") { throw "unexpected Windows build: $($os.BuildNumber)" }
       - name: Pin the tree to the dsh 0.2.2-rc.4 line
         shell: pwsh
         run: |
@@ -89,6 +91,8 @@ jobs:
           $npm = npm --version
           if ($node -ne "v24.22.3") { throw "unexpected Node version: $node" }
           if ($npm -ne "11.19.1") { throw "unexpected npm version: $npm" }
+          $os = Get-CimInstance Win32_OperatingSystem
+          if ($os.BuildNumber -ne "26100") { throw "unexpected Windows build: $($os.BuildNumber)" }
       - name: Pin the tree to the dsh 0.2.2-rc.4 line
         shell: pwsh
         run: |
@@ -217,6 +221,8 @@ jobs:
           $npm = npm --version
           if ($node -ne "v24.22.3") { throw "unexpected Node version: $node" }
           if ($npm -ne "11.19.1") { throw "unexpected npm version: $npm" }
+          $os = Get-CimInstance Win32_OperatingSystem
+          if ($os.BuildNumber -ne "26100") { throw "unexpected Windows build: $($os.BuildNumber)" }
       - name: Pin the tree to the dsh 0.2.2-rc.4 line
         shell: pwsh
         run: |
