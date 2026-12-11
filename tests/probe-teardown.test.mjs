@@ -27,6 +27,28 @@ import {
 import { finalizeProbeHome } from '../scripts/probe-home.mjs'
 import * as probeDiagnostics from '../scripts/probe-diagnostics.mjs'
 
+/**
+ * RC2.CI-ARTIFACT-HYGIENE.R1 — a verdict or cleanup packet belongs to the test
+ * that produced it, never to the repository's own `.ci-diagnostics`.
+ *
+ * `finalizeProbeHome()` writes a packet whenever it refuses to delete a home
+ * (unsafe / unreadable verdict, a contract probe with no proof, or a failed
+ * removal). Without a sink those packets land in `join(process.cwd(),
+ * '.ci-diagnostics')` and outlive the run. This wrapper hands every such call a
+ * per-test directory and removes it again, while the real packed probes keep
+ * the production default untouched.
+ * @param options - the same options `finalizeProbeHome` accepts.
+ * @returns whatever `finalizeProbeHome` returned.
+ */
+function finalizeWithScratch(options) {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-probe-diag-'))
+  try {
+    return finalizeProbeHome({ ...options, diagnosticDir: dir })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
 /** A stand-in for a pty window: only kill/pid/onExit, which is all the helper may use. */
 function fakeChild({ exitAfterMs = undefined, killThrows = false, pid = 4242 } = {}) {
   const child = {
@@ -247,7 +269,7 @@ test('B1 home: a verdict that does not prove safety keeps the directory and fail
   try {
     putVerdict(home, verdictDoc({ safeToDiscard: false, unconfirmed: ['resumed'] }))
     const lines = []
-    const code = finalizeProbeHome({ home, code: 0, log: () => {}, error: line => lines.push(line) })
+    const code = finalizeWithScratch({ home, code: 0, log: () => {}, error: line => lines.push(line) })
 
     assert.equal(code, 1, 'an unproven teardown is not a green gate')
     assert.equal(existsSync(home), true, 'the directory is kept as evidence')
@@ -261,7 +283,7 @@ test('B1 home: a declared-but-unfinished verdict keeps the directory', () => {
   const home = mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
   try {
     putVerdict(home, verdictDoc({ state: 'declared', safeToDiscard: false, owned: [], unconfirmed: [], unrecordable: ['declaration'] }))
-    const code = finalizeProbeHome({ home, code: 0, log: () => {}, error: () => {} })
+    const code = finalizeWithScratch({ home, code: 0, log: () => {}, error: () => {} })
 
     assert.equal(code, 1, 'a run that never finished proving safety is not green')
     assert.equal(existsSync(home), true, 'the declaration alone is not permission to delete')
@@ -275,7 +297,7 @@ test('B1 home: a verdict that cannot be read is not permission to delete', () =>
   try {
     writeFileSync(join(home, VERDICT_FILE), '{"schema": "dsh-ssh-tui/probe-home-verdict/v1", "state": ')
     const lines = []
-    const code = finalizeProbeHome({ home, code: 0, log: () => {}, error: line => lines.push(line) })
+    const code = finalizeWithScratch({ home, code: 0, log: () => {}, error: line => lines.push(line) })
 
     assert.equal(code, 1, 'unreadable state is not evidence of safety')
     assert.equal(existsSync(home), true, 'the directory is kept')
@@ -289,7 +311,7 @@ test('B1 home: only a verdict that proves safety removes the directory', () => {
   const home = mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
   try {
     putVerdict(home, verdictDoc())
-    const code = finalizeProbeHome({ home, code: 0, log: () => {}, error: () => {} })
+    const code = finalizeWithScratch({ home, code: 0, log: () => {}, error: () => {} })
 
     assert.equal(code, 0)
     assert.equal(existsSync(home), false, 'a proven teardown still cleans up')
@@ -300,7 +322,7 @@ test('B1 home: only a verdict that proves safety removes the directory', () => {
 
 test('B1 home: the other probes, which record no verdict, keep the legacy removal', () => {
   const home = mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
-  const code = finalizeProbeHome({ home, code: 0, log: () => {}, error: () => {} })
+  const code = finalizeWithScratch({ home, code: 0, log: () => {}, error: () => {} })
 
   assert.equal(code, 0)
   assert.equal(existsSync(home), false, 'a probe with no teardown contract still cleans up')
@@ -313,7 +335,7 @@ test('B1 home: a contract probe with no verdict on disk keeps the home', () => {
     // There is no verdict at all; a probe that owns a teardown contract must not
     // read that absence as permission to delete the directory.
     const lines = []
-    const code = finalizeProbeHome({
+    const code = finalizeWithScratch({
       home,
       code: 0,
       requireVerdict: true,
@@ -374,7 +396,7 @@ test('B1 home: a cleanup failure keeps a non-zero original code', () => {
   try {
     const failRemove = () => { throw new Error('EPERM: a Host still holds the directory') }
     putVerdict(home, verdictDoc())
-    const red = finalizeProbeHome({ home, code: 3, log: () => {}, error: () => {}, remove: failRemove })
+    const red = finalizeWithScratch({ home, code: 3, log: () => {}, error: () => {}, remove: failRemove })
     assert.equal(red, 3, 'an original failure keeps its own code')
   } finally {
     rmSync(home, { recursive: true, force: true })
@@ -409,7 +431,7 @@ test('B1 contract: a run that dies after declaring leaves "declared", never "saf
     const verdict = readHomeVerdict(home)
     assert.equal(verdict.state, 'unsafe')
     assert.equal(verdict.reason, 'declared-only')
-    assert.equal(finalizeProbeHome({ home, code: 0, log: () => {}, error: () => {} }), 1)
+    assert.equal(finalizeWithScratch({ home, code: 0, log: () => {}, error: () => {} }), 1)
     assert.equal(existsSync(home), true, 'a declared-only home is evidence, not garbage')
   } finally {
     rmSync(home, { recursive: true, force: true })
@@ -444,7 +466,7 @@ test('B1 contract: a failed declaration cannot be upgraded to safe by a later fi
     assert.deepEqual(written.verdict.unrecordable, ['declaration'])
     assert.equal(readHomeVerdict(home).state, 'unsafe')
     assert.equal(
-      finalizeProbeHome({ home, code: 1, requireVerdict: true, log: () => {}, error: () => {} }),
+      finalizeWithScratch({ home, code: 1, requireVerdict: true, log: () => {}, error: () => {} }),
       1,
       'the original failure is preserved',
     )
@@ -487,7 +509,7 @@ test('B1 contract: a final verdict that cannot be written keeps the pessimistic 
     assert.equal(written.errorClass, 'ENOSPC')
     // What is on disk still says "not safe", which is why the write failure is not a hole.
     assert.equal(readHomeVerdict(home).state, 'unsafe')
-    assert.equal(finalizeProbeHome({ home, code: 0, log: () => {}, error: () => {} }), 1)
+    assert.equal(finalizeWithScratch({ home, code: 0, log: () => {}, error: () => {} }), 1)
     assert.equal(existsSync(home), true)
   } finally {
     rmSync(home, { recursive: true, force: true })
@@ -505,7 +527,7 @@ test('B1 contract: a proof of safety round-trips from producer to harness', () =
     assert.equal(written.verdict.safeToDiscard, true)
     assert.equal(readHomeVerdict(home).state, 'safe')
 
-    assert.equal(finalizeProbeHome({ home, code: 0, log: () => {}, error: () => {} }), 0)
+    assert.equal(finalizeWithScratch({ home, code: 0, log: () => {}, error: () => {} }), 0)
     assert.equal(existsSync(home), false, 'a proven home is still removed')
   } finally {
     rmSync(home, { recursive: true, force: true })
@@ -587,7 +609,7 @@ test('R3 spawn: a data-binding failure after spawn keeps the home and fails the 
     assert.equal(finishHomeContract(contract).verdict.safeToDiscard, false)
     assert.equal(probeDiagnostics.readHomeVerdict(home).state, 'unsafe')
     assert.equal(
-      finalizeProbeHome({ home, code: 1, requireVerdict: true, log: () => {}, error: () => {} }),
+      finalizeWithScratch({ home, code: 1, requireVerdict: true, log: () => {}, error: () => {} }),
       1,
     )
     assert.equal(existsSync(home), true, 'nothing may be deleted from an empty ledger')
@@ -611,7 +633,7 @@ test('R3 spawn: a spawn failure poisons the contract instead of leaving it empty
     assert.deepEqual(contract.unrecordable, ['spawn'])
     assert.equal(finishHomeContract(contract).verdict.safeToDiscard, false)
     assert.equal(
-      finalizeProbeHome({ home, code: 1, requireVerdict: true, log: () => {}, error: () => {} }),
+      finalizeWithScratch({ home, code: 1, requireVerdict: true, log: () => {}, error: () => {} }),
       1,
     )
     assert.equal(existsSync(home), true)
@@ -658,7 +680,7 @@ test('R3 home: a verdict missing a lifecycle field is not permission to delete',
   try {
     const { unrecordable: _dropped, ...partial } = verdictDoc()
     putVerdict(home, partial)
-    const code = finalizeProbeHome({
+    const code = finalizeWithScratch({
       home, code: 0, requireVerdict: true, log: () => {}, error: () => {},
     })
     assert.equal(code, 1, 'a missing lifecycle field cannot prove safety')
@@ -672,7 +694,7 @@ test('R3 home: an unrecordable entry contradicts safeToDiscard', () => {
   const home = mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
   try {
     putVerdict(home, verdictDoc({ unrecordable: ['declaration'], safeToDiscard: true }))
-    const code = finalizeProbeHome({
+    const code = finalizeWithScratch({
       home, code: 0, requireVerdict: true, log: () => {}, error: () => {},
     })
     assert.equal(code, 1, 'a contradictory credential is not proof')
@@ -686,7 +708,7 @@ test('R3 home: an unconfirmed field of the wrong type is not proof', () => {
   const home = mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
   try {
     putVerdict(home, verdictDoc({ unconfirmed: 'resumed' }))
-    const code = finalizeProbeHome({
+    const code = finalizeWithScratch({
       home, code: 0, requireVerdict: true, log: () => {}, error: () => {},
     })
     assert.equal(code, 1, 'a malformed field cannot be defaulted to empty')
@@ -700,7 +722,7 @@ test('R3 home/contract: a complete, consistent credential still removes the home
   const home = mkdtempSync(join(tmpdir(), 'dsh-probe-home-'))
   try {
     putVerdict(home, verdictDoc())
-    const code = finalizeProbeHome({
+    const code = finalizeWithScratch({
       home, code: 0, requireVerdict: true, log: () => {}, error: () => {},
     })
     assert.equal(code, 0)
