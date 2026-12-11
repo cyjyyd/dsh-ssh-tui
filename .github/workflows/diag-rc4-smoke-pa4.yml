@@ -1,0 +1,259 @@
+name: diag-rc4-smoke-pa4
+
+# P-A4 is diagnostics-only. It creates one packed artifact, then:
+#   L0: one isolated Windows job consumes it;
+#   L1: four independent Windows jobs consume the exact same bytes concurrently.
+# GitHub-hosted jobs each receive a fresh VM, so L1 measures runner-pool /
+# cross-job concurrency, not process contention inside one Windows VM.
+# This workflow never runs on PRs and never touches main or PR #126.
+on:
+  push:
+    branches: [diag/rc4-smoke-pa4]
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: PA4 prepare one canonical tarball
+    runs-on: windows-latest
+    timeout-minutes: 25
+    outputs:
+      tarball_name: ${{ steps.pack.outputs.tarball_name }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+      p_a3_record_sha_match: ${{ steps.pack.outputs.p_a3_record_sha_match }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Pin the tree to the dsh 0.2.2-rc.4 line
+        shell: pwsh
+        run: |
+          node scripts/ci-pin-line.mjs 0.2.2-rc.4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item package-lock.json -Force
+      - name: Install
+        run: npm install --no-audit --no-fund
+      - name: Typecheck
+        run: npx tsc -p tsconfig.json --noEmit
+      - name: Pack once (normal prepack path)
+        id: pack
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path .ci-diagnostics | Out-Null
+          npm pack --pack-destination .ci-diagnostics | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tgz = Get-ChildItem .ci-diagnostics -Filter *.tgz | Select-Object -First 1
+          if ($null -eq $tgz) { throw "npm pack did not produce a tarball" }
+          $sha = (Get-FileHash $tgz.FullName -Algorithm SHA256).Hash.ToLower()
+          $pA3 = "5110d37841419cc976769329fa50713b667802446be4fd50be285c95b39fccc6"
+          $matchesP3 = if ($sha -eq $pA3) { "true" } else { "false" }
+          "tarball_name=$($tgz.Name)" >> $env:GITHUB_OUTPUT
+          "sha256=$sha" >> $env:GITHUB_OUTPUT
+          "p_a3_record_sha_match=$matchesP3" >> $env:GITHUB_OUTPUT
+          "tarball=$($tgz.Name) bytes=$($tgz.Length)" | Out-File .ci-diagnostics/tarball.txt -Encoding utf8
+          "sha256=$sha" | Out-File .ci-diagnostics/tarball.txt -Append -Encoding utf8
+          "matches_p_a3_record_sha256=$matchesP3" | Out-File .ci-diagnostics/tarball.txt -Append -Encoding utf8
+      - name: Upload the one shared tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: pa4-shared-tarball
+          path: .ci-diagnostics/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  baseline:
+    name: PA4-L0 single-runner baseline
+    needs: [prepare]
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Pin the tree to the dsh 0.2.2-rc.4 line
+        shell: pwsh
+        run: |
+          node scripts/ci-pin-line.mjs 0.2.2-rc.4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item package-lock.json -Force
+      - name: Install
+        run: npm install --no-audit --no-fund
+      - name: Typecheck
+        run: npx tsc -p tsconfig.json --noEmit
+      - name: Install pnpm (as the rc.4 leg does before its probes)
+        run: npm install -g pnpm@10 --no-audit --no-fund
+      - name: Download the shared tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: pa4-shared-tarball
+          path: .ci-diagnostics/input
+      - name: Verify the exact shared tarball
+        shell: pwsh
+        run: |
+          $tgz = Join-Path ".ci-diagnostics/input" "${{ needs.prepare.outputs.tarball_name }}"
+          if (!(Test-Path -LiteralPath $tgz -PathType Leaf)) { throw "shared tarball missing" }
+          $actual = (Get-FileHash $tgz -Algorithm SHA256).Hash.ToLower()
+          $expected = "${{ needs.prepare.outputs.sha256 }}"
+          if ($actual -ne $expected) { throw "tarball SHA mismatch: expected=$expected actual=$actual" }
+          New-Item -ItemType Directory -Force -Path .ci-diagnosticsdiag | Out-Null
+          "tarball=$tgz" | Out-File .ci-diagnostics/tarball-verified.txt -Encoding utf8
+          "sha256=$actual" | Out-File .ci-diagnostics/tarball-verified.txt -Append -Encoding utf8
+          "matches_p_a3_record_sha256=${{ needs.prepare.outputs.p_a3_record_sha_match }}" | Out-File .ci-diagnostics/tarball-verified.txt -Append -Encoding utf8
+      - name: Process snapshot (before)
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process | Select-Object Id, ProcessName, StartTime | Sort-Object Id |
+            Out-File .ci-diagnostics/processes-before.txt -Encoding utf8
+      - name: Packed-artifact smoke (L0, shared tarball)
+        id: smoke
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $tgz = Join-Path ".ci-diagnostics/input" "${{ needs.prepare.outputs.tarball_name }}"
+          $env:DSH_TUI_DEBUG = '1'
+          $env:DSH_TUI_DIAG_FILE = "${{ github.workspace }}\.ci-diagnostics\diag\pa4-l0"
+          $env:DSH_TUI_DIAG_CORRELATION = "pa4-l0-${{ github.run_id }}-${{ github.run_attempt }}"
+          node scripts/artifact-smoke.mjs --tarball $tgz 2>&1 | Tee-Object -FilePath .ci-diagnostics\smoke.log
+          $code = $LASTEXITCODE
+          "smoke_exit=$code" | Out-File .ci-diagnostics\verdict.txt -Encoding utf8
+      - name: Classify wizard result separately from the known paste probe
+        if: always()
+        shell: pwsh
+        run: |
+          $logPath = ".ci-diagnostics\smoke.log"
+          if (!(Test-Path -LiteralPath $logPath)) { throw "smoke log missing" }
+          $log = Get-Content -LiteralPath $logPath -Raw
+          $wizardPass = $log -match 'resumed first run: wizard saved on step 9, workspace back with no extra keypress'
+          $wizardFail = $log -match 'the first-run wizard probe exited'
+          $pasteFail = ($log -match 'the paste probe exited 1') -or ($log -match 'the late half of a slow close marker is not typed')
+          $problemLines = @($log -split "`r?`n" | Where-Object { $_ -match '^\s*-\s+' } | ForEach-Object { $_.Trim() })
+          $unexpected = @($problemLines | Where-Object { $_ -ne '- the paste probe exited 1' })
+          if ($wizardFail -or !$wizardPass -or $unexpected.Count -gt 0) {
+            "wizard=FAIL wizard_marker=$wizardPass wizard_failure=$wizardFail unexpected=$($unexpected -join '; ')" |
+              Out-File .ci-diagnostics\stage-verdict.txt -Encoding utf8
+            exit 1
+          }
+          $paste = if ($pasteFail) { "KNOWN_BASELINE_FAIL" } else { "PASS" }
+          "wizard=PASS paste=$paste unexpected=none" | Out-File .ci-diagnostics\stage-verdict.txt -Encoding utf8
+      - name: Process snapshot (after)
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process | Select-Object Id, ProcessName, StartTime | Sort-Object Id |
+            Out-File .ci-diagnostics/processes-after.txt -Encoding utf8
+          Get-ChildItem .ci-diagnostics -Recurse -File |
+            Select-Object FullName, Length |
+            Out-File .ci-diagnostics/files.txt -Encoding utf8
+      - name: Upload L0 diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pa4-l0-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .ci-diagnostics/
+          if-no-files-found: warn
+          include-hidden-files: true
+          retention-days: 7
+
+  parallel:
+    name: PA4-L1 runner-pool replica ${{ matrix.replica }}
+    needs: [prepare, baseline]
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        replica: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Pin the tree to the dsh 0.2.2-rc.4 line
+        shell: pwsh
+        run: |
+          node scripts/ci-pin-line.mjs 0.2.2-rc.4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item package-lock.json -Force
+      - name: Install
+        run: npm install --no-audit --no-fund
+      - name: Typecheck
+        run: npx tsc -p tsconfig.json --noEmit
+      - name: Install pnpm (as the rc.4 leg does before its probes)
+        run: npm install -g pnpm@10 --no-audit --no-fund
+      - name: Download the shared tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: pa4-shared-tarball
+          path: .ci-diagnostics/input
+      - name: Verify the exact shared tarball
+        shell: pwsh
+        run: |
+          $tgz = Join-Path ".ci-diagnostics/input" "${{ needs.prepare.outputs.tarball_name }}"
+          if (!(Test-Path -LiteralPath $tgz -PathType Leaf)) { throw "shared tarball missing" }
+          $actual = (Get-FileHash $tgz -Algorithm SHA256).Hash.ToLower()
+          $expected = "${{ needs.prepare.outputs.sha256 }}"
+          if ($actual -ne $expected) { throw "tarball SHA mismatch: expected=$expected actual=$actual" }
+          New-Item -ItemType Directory -Force -Path .ci-diagnostics\diag | Out-Null
+          "tarball=$tgz" | Out-File .ci-diagnostics/tarball-verified.txt -Encoding utf8
+          "sha256=$actual" | Out-File .ci-diagnostics/tarball-verified.txt -Append -Encoding utf8
+          "matches_p_a3_record_sha256=${{ needs.prepare.outputs.p_a3_record_sha_match }}" | Out-File .ci-diagnostics/tarball-verified.txt -Append -Encoding utf8
+      - name: Process snapshot (before)
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process | Select-Object Id, ProcessName, StartTime | Sort-Object Id |
+            Out-File .ci-diagnostics/processes-before.txt -Encoding utf8
+      - name: Packed-artifact smoke (L1, shared tarball)
+        id: smoke
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $tgz = Join-Path ".ci-diagnostics/input" "${{ needs.prepare.outputs.tarball_name }}"
+          $env:DSH_TUI_DEBUG = '1'
+          $env:DSH_TUI_DIAG_FILE = "${{ github.workspace }}\.ci-diagnostics\diag\pa4-l1-${{ matrix.replica }}"
+          $env:DSH_TUI_DIAG_CORRELATION = "pa4-l1-${{ matrix.replica }}-${{ github.run_id }}-${{ github.run_attempt }}"
+          node scripts/artifact-smoke.mjs --tarball $tgz 2>&1 | Tee-Object -FilePath .ci-diagnostics\smoke.log
+          $code = $LASTEXITCODE
+          "smoke_exit=$code" | Out-File .ci-diagnostics\verdict.txt -Encoding utf8
+      - name: Classify wizard result separately from the known paste probe
+        if: always()
+        shell: pwsh
+        run: |
+          $logPath = ".ci-diagnostics\smoke.log"
+          if (!(Test-Path -LiteralPath $logPath)) { throw "smoke log missing" }
+          $log = Get-Content -LiteralPath $logPath -Raw
+          $wizardPass = $log -match 'resumed first run: wizard saved on step 9, workspace back with no extra keypress'
+          $wizardFail = $log -match 'the first-run wizard probe exited'
+          $pasteFail = ($log -match 'the paste probe exited 1') -or ($log -match 'the late half of a slow close marker is not typed')
+          $problemLines = @($log -split "`r?`n" | Where-Object { $_ -match '^\s*-\s+' } | ForEach-Object { $_.Trim() })
+          $unexpected = @($problemLines | Where-Object { $_ -ne '- the paste probe exited 1' })
+          if ($wizardFail -or !$wizardPass -or $unexpected.Count -gt 0) {
+            "wizard=FAIL wizard_marker=$wizardPass wizard_failure=$wizardFail unexpected=$($unexpected -join '; ')" |
+              Out-File .ci-diagnostics\stage-verdict.txt -Encoding utf8
+            exit 1
+          }
+          $paste = if ($pasteFail) { "KNOWN_BASELINE_FAIL" } else { "PASS" }
+          "wizard=PASS paste=$paste unexpected=none" | Out-File .ci-diagnostics\stage-verdict.txt -Encoding utf8
+      - name: Process snapshot (after)
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process | Select-Object Id, ProcessName, StartTime | Sort-Object Id |
+            Out-File .ci-diagnostics/processes-after.txt -Encoding utf8
+          Get-ChildItem .ci-diagnostics -Recurse -File |
+            Select-Object FullName, Length |
+            Out-File .ci-diagnostics/files.txt -Encoding utf8
+      - name: Upload L1 diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pa4-l1-${{ matrix.replica }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .ci-diagnostics/
+          if-no-files-found: warn
+          include-hidden-files: true
+          retention-days: 7
