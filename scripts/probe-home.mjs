@@ -283,7 +283,15 @@ export function packCheckout({ repo = REPO, log = console.log } = {}) {
  *  @returns `{ removed: true }`, or `{ removed: false, error }` when something still holds it. */
 function discardHome(home, log = console.log, remove = rmSync) {
   try {
-    remove(home, { recursive: true, force: true, maxRetries: 3 })
+    // Patient, bounded retries. Windows can hold the directory for a moment after
+    // the last owner exits — a Defender scan of the files just written, or a
+    // handle released late — and three retries (~0.6 s) were measured short:
+    // run 48812546426 job test-windows (0.2.2-rc.1) reported
+    // `teardown: safe/none safeToDiscard=true`, all three owned children verified
+    // dead, and still got EPERM on the home itself with an UNKNOWN holder.
+    // Liveness is the verdict's job, not the removal's: this only absorbs the tail
+    // of a teardown, and a home something really holds still fails the gate.
+    remove(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
     log(`==> removed ${home}`)
     return { removed: true }
   } catch (error) {
