@@ -1,10 +1,47 @@
-# 0.9.1-rc.2 — 发布候选（冻结于 2026-12-10）
+# 0.9.1-rc.2 — 发布候选（冻结于 2026-12-10，后续更新见 §后冻结更新）
 
 > **RELEASE CANDIDATE — NOT_RELEASE.** 本文档写于 2026-12-10 候选冻结，是发布准备材料，
 > 不是发布回执；冻结时尚未发布。本准备单不创建 tag、不创建 GitHub Release、不执行
 > `npm publish`、不修改 dist-tags、不合并 PR。发布事务（tag `v0.9.1-rc.2`、
 > GitHub Pre-release、npm `next`）由单独授权的发布单执行；`latest` 保持 `0.9.0`。
 > 发布后的实际通道与读回以 registry 与 Release 页为准，发布产物不因发布结果回写。
+
+## 后冻结更新（2026-12-11）
+
+> 本节是**追加**记录。以上 2026-12-10 冻结文本原样保留，包括当时的未合并状态、
+> 当时的根因开放状态与当时的未发布状态；下文不追溯改写那些事实。
+
+- **B2 首保存修复已合并**：PR #127 合并提交 `3643d6d6a11427fad3fdc0ffae23da460ab834cd`
+  （tree `63b79f5fd3f00429c354eced0fa1d4322ab1a530`，父 `d27337c7` + 修复源 `cd28dc1a`）。
+  PR #126 仍为 Draft，未合并。
+- **修复内容**：`src/tui.ts` 三处（共 17 行）——
+  `detachDisplay()` 在 headless 下不再触碰本地 `stdin/stdout`（并提前返回），
+  `write()` 在 headless 下只写入已连接的 DisplayHost、不再回退本地 stdout，
+  `releaseHangupSignals` 提前并以 `hangingUp` 守卫。配套 `scripts/tui-probe.mjs`、
+  `scripts/tui-setup-probe.mjs`、`tests/setup-screen.test.mjs`。
+- **裁决**：B2 产品修复 **CLOSED / HIGH_CONFIDENCE**。受控对照为注入式 EPIPE 测试
+  （`tests/setup-screen.test.mjs` 断言保存帧经 relay 送达、本地写次数为 0、未进入 hangup），
+  加上修复后 Windows packed-artifact smoke 通过。
+- **历史披露不变**：原始 CI 的 stdout 错误事件**没有被直接捕获**，本轮不再要求还原现场，
+  也不把该事件写成已被观测确认的因果链。
+- **Post-merge CI**：run
+  [`48740874060`](https://github.com/cyjyyd/dsh-ssh-tui/actions/runs/48740874060)
+  attempt 1，head `3643d6d`，**16/16 PASS**（Linux 九条 Host + Windows 六条 ConPTY +
+  rc5-characterization；包内 `Packed-artifact smoke (ConPTY)` 与
+  `Fresh-home setup wizard (ConPTY)` 均通过）。
+
+### 用户行为与兼容性（Headless 输出所有权）
+
+- 已连接 Relay 时，画面帧由 Relay 接收并写入终端；Relay 负责终端模式的保存与恢复。
+- Headless Host **不再**把同一帧再写回自己的本地 stdout。此前那条回退路径正是
+  “本地 stdout 已关闭 → EPIPE → hangup → 首保存后工作区消失”的来源。
+- **未改变**：显式 `/exit`、`goodbye` 帧、Host 退出码、Session Lock 语义、
+  `FRAME_REPLACED` 接管语义。
+- `DSH_TUI_DISPLAY=stdio` 管道宿主模式由 relay 侧输出，`Stdio pipe probe`
+  在 16/16 中通过（画帧、按键、`CSI 8 t` 重画、干净退出）。
+- **待验证边界**：若一个 Headless Host **完全没有** 任何 relay/launcher 接收端，
+  其帧将不再落到本地 stdout。当前没有面向用户的证据表明存在这种受支持用法，
+  故只登记为待验证边界，不写成已确认的用户影响。
 
 ## 来源与身份
 

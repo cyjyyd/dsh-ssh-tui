@@ -34,6 +34,12 @@ Admission / launcher 根因仍为 `ROOT_CAUSE_OPEN`。
 - **探针自持子进程的 teardown**：`stopOwnedChild` 观察后 kill 并等待退出事件（5 s 上界），
   超时如实上报而不是静默通过；三处 teardown 调用点改为 `await`，凭据恢复与临时 Home
   清理因此在子进程真正退出之后才发生。
+- **Headless Host 首保存的输出归属（后冻结补入，PR #127）**：已连接 Relay 时保存帧只经
+  DisplayHost 送达 Relay；Headless Host 不再回退写本地 stdout，因此本地 stdout 已关闭时
+  不再触发 EPIPE/hangup，首保存后工作区与历史会话留在原处。显式 `/exit`、`goodbye`、
+  Host 退出码与 Session Lock 语义未改。修复源 `cd28dc1a`，合并提交 `3643d6d6`；
+  Post-merge CI `48740874060` 16/16 PASS。原始 CI 的 stdout 错误事件仍未被直接捕获，
+  此处不把它写成已观测确认的因果链。
 
 ### Internal
 
