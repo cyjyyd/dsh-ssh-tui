@@ -10,7 +10,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { access, link, mkdir, open, readFile, readdir, readlink, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { access, link, lstat, mkdir, open, readFile, readdir, readlink, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -1539,23 +1539,49 @@ test('a held transition blocks supported admission until it is released', async 
     try {
       resumed = await spool.enqueue(bundle, cfg, 1)
     } catch (error) {
+      // RC2.FINAL-SUPPLEMENT.R1 — the owner token is secret-shaped, so a file
+      // name carrying it is never printed as-is, and the four inodes below are
+      // observed separately. A path that cannot be read is `unreadable(code)`,
+      // never `absent`: absence is only ENOENT. The transition owner and the
+      // admission owner are distinct objects and are never conflated.
+      const redacted = name => String(name).replace(/owner-[0-9a-f]{6,}(?=\.json$)/u, 'owner-<REDACTED>')
+      const observe = async path => {
+        try {
+          const info = await lstat(path)
+          const type = info.isFile() ? 'file'
+            : info.isDirectory() ? 'dir'
+              : info.isSymbolicLink() ? 'link' : 'other'
+          return `present(${type} dev=${info.dev} ino=${info.ino} nlink=${info.nlink})`
+        } catch (failure) {
+          const code = failure?.code ?? 'UNKNOWN'
+          return code === 'ENOENT' ? 'absent' : `unreadable(${code})`
+        }
+      }
       const entries = await readdir(cfg.spoolDir).catch(() => [])
       const lockEntries = entries.filter(name => name.startsWith('.admission.lock'))
-      const canonicalNow = await pathExists(join(cfg.spoolDir, '.admission.lock'))
-      const ownerNow = await pathExists(ownerPath)
-      let observation = 'no readable owner record'
+      const admissionLock = join(cfg.spoolDir, '.admission.lock')
+      let admissionToken
+      let reservation = 'no readable owner record'
       try {
-        const raw = JSON.parse(await readFile(join(cfg.spoolDir, '.admission.lock'), 'utf8'))
-        observation = `token=${String(raw.token).slice(0, 4)}… pid=${raw.pid} ` +
+        const raw = JSON.parse(await readFile(admissionLock, 'utf8'))
+        admissionToken = typeof raw.token === 'string' ? raw.token : undefined
+        reservation = `token=${String(raw.token).slice(0, 4)}… pid=${raw.pid} ` +
           `startTime=${raw.startTime === null ? 'null' : 'set'} bootId=${raw.bootId === null ? 'null' : 'set'} ` +
           `pidNs=${raw.pidNs === null ? 'null' : 'set'}`
-      } catch {
-        // The canonical link is absent or unreadable; say so rather than guess.
+      } catch (failure) {
+        reservation = `unreadable(${failure?.code ?? 'UNKNOWN'})`
       }
+      const admissionOwner = admissionToken === undefined
+        ? 'unknown (no readable admission token)'
+        : await observe(join(cfg.spoolDir, `.admission.lock.owner-${admissionToken}.json`))
       throw new Error(
         `admission did not resume after the transition was released: stage=enqueue code=${error?.code ?? 'UNKNOWN'}; ` +
-        `spoolEntries=[${entries.join(',')}]; lockEntries=[${lockEntries.join(',') || 'none'}]; ` +
-        `canonical=${canonicalNow}; transitionOwner=${ownerNow}; reservation=${observation}`,
+        `spoolEntries=[${entries.map(redacted).join(',')}]; ` +
+        `lockEntries=[${lockEntries.map(redacted).join(',') || 'none'}]; ` +
+        `transitionCanonical=${await observe(join(cfg.spoolDir, TRANSITION))}; ` +
+        `transitionOwner=${await observe(ownerPath)}; ` +
+        `admissionCanonical=${await observe(admissionLock)}; ` +
+        `admissionOwner=${admissionOwner}; reservation=${reservation}`,
       )
     }
     assert.equal(resumed.state, 'pending', 'admission resumes after release')

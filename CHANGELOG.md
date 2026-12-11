@@ -21,6 +21,15 @@ package identity 为 `0.9.1-rc.2`。预期通道为 GitHub prerelease 与 npm di
 凭证、EPERM 清理硬门禁与脱敏诊断，并保留 RC1 来源归属记录；Windows 打包冒烟与
 Admission / launcher 根因仍为 `ROOT_CAUSE_OPEN`。
 
+> **冻结时状态（2026-12-10）**：B2 首保存修复尚未合并；Windows packed-artifact smoke 根因
+> 开放；rc.2 未发布。以下段落在冻结后补入，均标注日期，不改写上述冻结事实。
+
+> **2026-12-11 后冻结更新**：PR #127 合并为 `3643d6d`（修复源 `cd28dc1`），B2 首保存修复
+> 关闭（`HIGH_CONFIDENCE`，受控 EPIPE 复现 + 真实历史会话验证 + 远端完整 CI）；
+> packed-artifact smoke 修复后通过；post-merge CI `48740874060` 16/16 PASS。
+> 远程诊断 admission 路径的残余风险（`SPOOL_FAILED` → 单次上传标记 blocked）仍为
+> `INCONCLUSIVE`，Owner 裁定为本次 RC 非发布阻断项，详见发版说明。
+
 ### Changed
 
 - **版本身份**：`package.json` 与 lockfile 根版本 `0.9.1-rc.1` → `0.9.1-rc.2`；

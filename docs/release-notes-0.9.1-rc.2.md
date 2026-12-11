@@ -19,9 +19,10 @@
   `write()` 在 headless 下只写入已连接的 DisplayHost、不再回退本地 stdout，
   `releaseHangupSignals` 提前并以 `hangingUp` 守卫。配套 `scripts/tui-probe.mjs`、
   `scripts/tui-setup-probe.mjs`、`tests/setup-screen.test.mjs`。
-- **裁决**：B2 产品修复 **CLOSED / HIGH_CONFIDENCE**。受控对照为注入式 EPIPE 测试
-  （`tests/setup-screen.test.mjs` 断言保存帧经 relay 送达、本地写次数为 0、未进入 hangup），
-  加上修复后 Windows packed-artifact smoke 通过。
+- **裁决**：B2 产品修复 **CLOSED / HIGH_CONFIDENCE**。受控 EPIPE 注入实验中，旧版 Headless
+  Host 的本地 stdout 回退路径会触发 Hangup，并复现首保存后的工作区丢失现象。修复版在相同
+  注入条件下正常恢复工作区，且通过真实历史会话验证及远端完整 CI。**历史 CI 未直接捕获原始
+  stdout 错误事件，因此不将受控复现等同于历史现场的直接取证。**
 - **历史披露不变**：原始 CI 的 stdout 错误事件**没有被直接捕获**，本轮不再要求还原现场，
   也不把该事件写成已被观测确认的因果链。
 - **Post-merge CI**：run
@@ -42,6 +43,19 @@
 - **待验证边界**：若一个 Headless Host **完全没有** 任何 relay/launcher 接收端，
   其帧将不再落到本地 stdout。当前没有面向用户的证据表明存在这种受支持用法，
   故只登记为待验证边界，不写成已确认的用户影响。
+
+### 远程诊断上传的残余风险（admission / spool）
+
+远程诊断上传的 admission 路径在并发压力下可能以 `SPOOL_FAILED` 失败，导致某次诊断上传被
+标记为 blocked。现有证据未显示该路径阻断用户会话、删除本地 spool 证据或暴露凭据。根因尚未
+定位，**不声称已修复**。
+
+本候选保持原有 admission 预算、fail-closed 策略及锁回收规则。若后续 CI 再现相关失败签名，
+或出现会话启动受阻、锁永久残留、凭据可读等证据，**立即重新评估发布阻断**。
+
+> Owner 已裁定：该项为**本次 RC 的非发布阻断项**。原始症状仍为 `INCONCLUSIVE`
+> （历史 CI 中 `SPOOL_FAILED` 同时覆盖 2 s 等待超时与锁内文件系统错误，运行记录无法区分），
+> 阶段标记与错误原因保留列入后续 minor 单独处理。
 
 ## 来源与身份
 
