@@ -312,7 +312,7 @@ async function runProbe({ sessionId, keep, home, lineMode }) {
   const waitFor = async (predicate, timeoutMs, label) => {
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
-      if (predicate(output)) return true
+      if (await predicate(output)) return true
       await new Promise(resolve => setTimeout(resolve, 50))
     }
     throw new Error(`timed out waiting for ${label}\n--- captured ---\n${plain(output).slice(-1500)}`)
@@ -958,8 +958,10 @@ async function runProbe({ sessionId, keep, home, lineMode }) {
         listLines.some(line => /\b1\.\s*\[/u.test(line) && line.includes(SEARCH_TOKEN)),
         `the Search list must show the deterministic result: ${JSON.stringify(listLines)}`,
       )
+      // terminalGridLines trims right padding, so an empty composer is a bare prompt.
+      const composerPrompt = /^\s*[❯>](?:\s|$)/u
       check(
-        !listLines.some(line => /^\s*[❯>]\s/u.test(line)),
+        !listLines.some(line => composerPrompt.test(line)),
         'the Workspace composer must not be visible behind Search',
       )
 
@@ -1003,13 +1005,17 @@ async function runProbe({ sessionId, keep, home, lineMode }) {
 
       const beforeWorkspaceEscape = output.length
       term.write('\x1b')
+      let workspaceLines
       await waitFor(
-        text => /❯|>/u.test(plain(text.slice(beforeWorkspaceEscape))),
+        async text => {
+          if (text.length === beforeWorkspaceEscape) return false
+          workspaceLines = await terminalGridLines(text)
+          return workspaceLines.some(line => composerPrompt.test(line))
+        },
         20_000,
         'the Workspace composer after the second Esc',
       )
-      const workspaceLines = await terminalGridLines(output)
-      const composerLine = workspaceLines.find(line => /^\s*[❯>]\s/u.test(line))
+      const composerLine = workspaceLines.find(line => composerPrompt.test(line))
       check(composerLine !== undefined, 'the second Esc must restore the Workspace composer')
       check(
         composerLine !== undefined && !composerLine.includes(SEARCH_TOKEN),

@@ -757,3 +757,29 @@ test('a saved wizard paints the workspace before the profile-reload transaction 
   assert.ok(tui.rows.some(row => String(row.text ?? '').includes('配置完成')),
     'the confirmation is a transcript row, not a frame the release can wipe')
 })
+
+test('a headless Host hands the saved workspace to its relay even when local stdout is closed', async () => {
+  const { tui } = makeTui({ headlessDisplay: true }, { appExit() {} })
+  const frames = []
+  tui.displayHost.sendStdout = chunk => { frames.push(chunk) }
+  tui.ensureProfileAgentPlane = async () => 'present'
+  tui.attachRelayDisplay()
+  delete tui.write // exercise the real output path after attaching the relay
+  frames.length = 0
+  const write = process.stdout.write
+  let localWrites = 0
+  try {
+    process.stdout.write = () => {
+      localWrites++
+      throw Object.assign(new Error('closed local stdout'), { code: 'EPIPE' })
+    }
+    await tui.onboardDone('saved through the relay')
+    assert.match(frames.join(''), /saved through the relay/)
+    assert.equal(tui.hangingUp, false)
+    tui.detachDisplay()
+    assert.equal(localWrites, 0)
+  } finally {
+    process.stdout.write = write
+    tui.detachDisplay()
+  }
+})

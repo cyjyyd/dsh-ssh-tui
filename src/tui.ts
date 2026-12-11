@@ -3483,6 +3483,12 @@ export class SshTui {
     this.heldInput = undefined
     this.pasteOwner = undefined
     this.clearSearchRefresh()
+    if (!this.hangingUp) releaseHangupSignals(this.handleHangupSignal)
+    if (this.headlessDisplay) {
+      // The relay owns the terminal modes and restores them on disconnect.
+      this.displayDetached = true
+      return
+    }
     process.stdin.removeListener('data', this.handleData)
     process.stdout.removeListener('resize', this.onDirectResize)
     process.stdout.removeListener('error', this.handleIoError)
@@ -3490,7 +3496,6 @@ export class SshTui {
     process.stdin.removeListener('end', this.handleHangupStream)
     process.stdin.removeListener('close', this.handleHangupStream)
     process.removeListener('SIGWINCH', this.onDirectResize)
-    if (!this.hangingUp) releaseHangupSignals(this.handleHangupSignal)
     try {
       process.stdin.setRawMode(false)
     } catch {
@@ -4049,12 +4054,10 @@ export class SshTui {
 
   private write(chunk: string): void {
     const host = this.displayHost
-    if (host?.attached === true) {
-      host.sendStdout(chunk)
-      if (this.displayDetached) return
-    } else if (this.displayDetached) {
-      return
-    }
+    if (host?.attached === true) host.sendStdout(chunk)
+    // A relay HELLO clears displayDetached. The headless Host still has no
+    // local display, and a closed bootstrap stdout must never hang up the relay.
+    if (this.headlessDisplay || this.displayDetached) return
     try {
       process.stdout.write(chunk)
     } catch (error) {
