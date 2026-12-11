@@ -1111,7 +1111,11 @@ test('a second failure behind the upload lease settles as a durable pending capt
     resetDiagnosticsStateForTests({ instanceId: 'f1o-overlap-second' })
     tui.handleError({ agent, error: new Error('second while the first uploads'), turn: 32 })
     const secondRecord = observer.records[1]
-    await withTimeout(secondRecord.promise, 5_000, 'the queued second publish')
+    // Generous on purpose: this producer still runs its own capture — four
+    // fsync-backed spool writes — before it can reach the queue. Five seconds was
+    // measured short on a fully loaded Windows runner; the claim is the queued
+    // state, not the latency.
+    await withTimeout(secondRecord.promise, 60_000, 'the queued second publish')
     assert.equal(secondRecord.value?.state, 'queued', 'an active lease queues the second producer instead of waiting')
     const second = await inspectSpool(env)
     assert.equal(second.entries.length, 2, 'the queued capture is already durable')
@@ -1184,7 +1188,7 @@ test('a rejection with an undefined reason is a rejection, not a settled success
     const record = gate.record
     assert.equal(record?.settled, false, 'the rejection is recorded before release')
     gate.release()
-    await withTimeout(record.promise.catch(() => {}), 5_000, 'the controlled rejection')
+    await withTimeout(record.promise.catch(() => {}), 60_000, 'the controlled rejection')
     assert.equal(record.settled, true)
     assert.equal(record.rejected, true, 'rejection is explicit even with an undefined reason')
     assert.equal(record.error, undefined)
@@ -1369,7 +1373,15 @@ test('a stored rejection is reported only after a gated real producer settles', 
       // the pending producer was awaited. The repaired helper must stay
       // pending until the gate is released: result validity never outranks
       // settlement safety.
-      const drain = drainDiagnostics(env, 1, 5_000)
+      //
+      // The budget is generous on purpose. Once the gate opens, the real producer
+      // has to run its whole capture: four fsync-backed spool writes and then the
+      // session/head/put/finalize path against the mock server. A shared Windows
+      // runner under full parallel load has been measured above 5 s for exactly
+      // that, which surfaced as F1O_PUBLISH_SETTLEMENT_TIMEOUT instead of the
+      // rejection this case is about. The claim here is the order, not the latency;
+      // a producer that never settles still fails, only later.
+      const drain = drainDiagnostics(env, 1, 60_000)
       const early = await Promise.race([
         drain.then(() => 'drain-finished', () => 'drain-rejected'),
         new Promise(resolve => setTimeout(() => resolve('still-waiting'), 100)),
@@ -1415,10 +1427,13 @@ test('teardown does not report a mixed rejection before the live real producer s
       tui.handleError({ agent, error: new Error('real teardown failure'), turn: 71 })
       realRecord = observer.records[0]
       rejectedRecord = injectRejectedRecord(new Error('controlled teardown rejection'))
-      await withTimeout(server.received.promise, 5_000, 'the held real upload')
+      // Same reason as the gated drain below: this waits for a real producer's
+      // capture to reach the mock server at all, and five seconds was measured short
+      // under full runner load.
+      await withTimeout(server.received.promise, 60_000, 'the held real upload')
       assert.equal(rejectedRecord.rejected, true)
       assert.equal(realRecord.settled, false, 'the real producer is inside the held receiver')
-    }, { captures: 1, server: SlowFirstRequestServer, timeoutMs: 5_000 })
+    }, { captures: 1, server: SlowFirstRequestServer, timeoutMs: 60_000 })
   } catch (caught) {
     error = caught
     settledAtError = realRecord?.settled
