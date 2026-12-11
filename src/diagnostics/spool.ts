@@ -587,24 +587,38 @@ async function acquireAdmissionLockUntil(
   let acquired = false
   try {
     while (Date.now() < deadline) {
-      const transition = await acquireOwnerLockRaw(transitionPath(path), deadline).catch(() => undefined)
-      if (transition === undefined) throw new DiagnosticsError('SPOOL_FAILED')
-      try {
-        const state = await inspectAdmissionLock(path)
-        if (state.kind === 'absent') {
-          try {
-            await link(owner.ownerPath, path)
-            acquired = true
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-              throw new DiagnosticsError('SPOOL_FAILED', { cause: error })
+      // A waiting contender has nothing to mutate. Reading the canonical state
+      // without the transition keeps the 10 ms poll from queueing a transition
+      // acquisition behind every other waiter: with ten contenders that convoy
+      // is thousands of create-write-fsync-link-rename-unlink cycles inside the
+      // 2 s budget, and on a slow Windows filesystem it starved both the
+      // waiters and the holder's own release. Only a state that needs a
+      // mutation (claim an absent path, reclaim an abandoned one) takes it.
+      const observed = await inspectAdmissionLock(path)
+      const actionable = observed.kind === 'absent'
+        || (allowReclaim && observed.kind === 'abandoned')
+      if (actionable) {
+        const transition = await acquireOwnerLockRaw(transitionPath(path), deadline).catch(() => undefined)
+        if (transition === undefined) throw new DiagnosticsError('SPOOL_FAILED')
+        try {
+          // Re-inspect under the transition: the lock-free read above is only a
+          // hint, and the decision that mutates must still be made here.
+          const state = await inspectAdmissionLock(path)
+          if (state.kind === 'absent') {
+            try {
+              await link(owner.ownerPath, path)
+              acquired = true
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+                throw new DiagnosticsError('SPOOL_FAILED', { cause: error })
+              }
             }
+          } else if (allowReclaim && state.kind === 'abandoned') {
+            await reclaimAdmissionLock(path, state.owner)
           }
-        } else if (allowReclaim && state.kind === 'abandoned') {
-          await reclaimAdmissionLock(path, state.owner)
+        } finally {
+          await transition.release()
         }
-      } finally {
-        await transition.release()
       }
       if (acquired || Date.now() >= deadline) break
       await new Promise((resolve) =>
