@@ -53,6 +53,7 @@ import {
   safeExcerpt,
   safeRowsDetail,
   workspaceFrameReady,
+  workspaceFrameFacts,
   writeDiagnosticBundle,
 } from './probe-diagnostics.mjs'
 
@@ -831,6 +832,7 @@ async function probeBody(argv) {
       } catch {
         host = hostObservation({ expectedSessionId: sessionId })
       }
+      const frameFacts = workspaceFrameFacts(frame)
       const verdict = resumedSaveVerdict({
         frameReady: workspaceFrameReady(frame),
         observed,
@@ -847,7 +849,9 @@ async function probeBody(argv) {
         outcome,
       }
       check(verdict.frameReady,
-        `the workspace frame is ready after the save (current-frame 目录 + composer; ${JSON.stringify(safeRowsDetail(frame, 4, { home: knownHome }))})`)
+        `the workspace frame is ready after the save (composer=${frameFacts.composerVisible} ` +
+        `cwdChip=${frameFacts.cwdChipVisible} footer=${frameFacts.footerVisible} ` +
+        `wizardGone=${frameFacts.wizardGone}; ${JSON.stringify(safeRowsDetail(frame, 4, { home: knownHome }))})`)
       // The FI1 success gate is the attached launcher, independently observed. A
       // surviving Host process or a retained frame is not the user's connection.
       const launcherWord = verdict.launcherAlive === true

@@ -225,7 +225,28 @@ export function safeRowsDetail(rows, count, { home } = {}) {
  * of those rows even though its glyphs are still in the transcript.
  */
 export function workspaceFrameReady(rows) {
-  if (!Array.isArray(rows) || rows.length === 0) return false
+  return workspaceFrameFacts(rows).ready
+}
+
+/**
+ * The individual facts behind `workspaceFrameReady`.
+ *
+ * The runner's locale decides the cwd chip's label (`目录:` or `dir:`), so a
+ * probe that only accepted the Chinese form reported a missing frame on an
+ * English Host. The parts are reported separately so a failure names the one
+ * that is actually absent instead of collapsing everything into "not ready".
+ * @param rows - the current visible grid, bottom row last.
+ * @returns the ready verdict plus each component fact.
+ */
+export function workspaceFrameFacts(rows) {
+  const facts = {
+    ready: false,
+    composerVisible: false,
+    cwdChipVisible: false,
+    footerVisible: false,
+    wizardGone: true,
+  }
+  if (!Array.isArray(rows) || rows.length === 0) return facts
   const lines = rows.map(row => stripTerminalControls(row).replace(/\s+$/u, ''))
   let composer = -1
   for (let index = 0; index < lines.length - 1; index += 1) {
@@ -234,17 +255,23 @@ export function workspaceFrameReady(rows) {
       break
     }
   }
-  if (composer === -1) return false
+  facts.composerVisible = composer !== -1
+  if (composer === -1) return facts
+  // `目录:` in zh, `dir:` in en — the footer label follows the run's locale.
+  const cwdChip = /(?:目录|dir)\s*[:：]/u
   let footer = -1
   for (let index = lines.length - 1; index > composer; index -= 1) {
-    if (/目录\s*[:：]/u.test(lines[index])) {
+    if (cwdChip.test(lines[index])) {
       footer = index
       break
     }
   }
-  if (footer === -1) return false
+  facts.cwdChipVisible = footer !== -1
   // The footer is the last or second-to-last visible row (the stats row sits above it).
-  return footer >= lines.length - 2
+  facts.footerVisible = footer >= lines.length - 2
+  facts.wizardGone = !lines.some(line => /安装向导\s*\d+\/\d+/u.test(line))
+  facts.ready = facts.cwdChipVisible && facts.footerVisible
+  return facts
 }
 
 /**

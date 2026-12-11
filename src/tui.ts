@@ -7789,7 +7789,13 @@ export class SshTui {
   }
 
   private workspaceCwd(): string {
-    return this.agent.session.header?.cwd ?? process.cwd()
+    // A resumed header can carry an empty or whitespace-only cwd (the persisted
+    // projection does not always keep one). `??` alone would forward that empty
+    // string, `formatFooterCwd()` would then return '', and the footer loses its
+    // 目录 chip while the rest of the workspace paints normally — which is what
+    // the packed Linux smoke observed. An empty header is absence, not a cwd.
+    const header = this.agent.session.header?.cwd
+    return typeof header === 'string' && header.trim() !== '' ? header : process.cwd()
   }
 
   private announceWorkspaceCwd(): void {
