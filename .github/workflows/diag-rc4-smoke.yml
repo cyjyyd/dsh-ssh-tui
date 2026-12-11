@@ -34,6 +34,14 @@ jobs:
           New-Item -ItemType Directory -Force -Path .ci-diagnostics\diag | Out-Null
           Get-Process | Select-Object Id, ProcessName, StartTime | Sort-Object Id |
             Out-File .ci-diagnostics\processes-before.txt -Encoding utf8
+      - name: Record the candidate tarball under test
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path .ci-diagnostics | Out-Null
+          npm pack --ignore-scripts --pack-destination .ci-diagnostics | Out-Null
+          $tgz = Get-ChildItem .ci-diagnostics -Filter *.tgz | Select-Object -First 1
+          "tarball=$($tgz.Name) bytes=$($tgz.Length)" | Out-File .ci-diagnostics/tarball.txt -Encoding utf8
+          "sha256=$((Get-FileHash $tgz.FullName -Algorithm SHA256).Hash.ToLower())" | Out-File .ci-diagnostics/tarball.txt -Append -Encoding utf8
       - name: Packed-artifact smoke (ConPTY, lifecycle diagnostics)
         shell: pwsh
         run: |

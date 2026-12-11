@@ -882,6 +882,11 @@ export class DisplayHost {
     const payload = typeof bytes === 'string' ? Buffer.from(bytes, 'utf8') : bytes
     try {
       socket.write(encodeFrame(FRAME_STDOUT, payload))
+      diag('host', 'socket.write', {
+        bytes: payload.length,
+        writable: socket.writable === true,
+        buffered: typeof socket.writableLength === 'number' ? socket.writableLength : -1,
+      })
       return true
     } catch {
       return false
@@ -927,8 +932,7 @@ export class DisplayHost {
       reap.unref?.()
       try {
         diag('host', 'display.frame.write', { frame: 'goodbye' })
-        socket.end(encodeFrame(FRAME_GOODBYE), done)
-      } catch {
+        socket.end(encodeFrame(FRAME_GOODBYE), done)      } catch {
         done()
       }
     })
@@ -956,6 +960,7 @@ export class DisplayHost {
         // ignore
       }
     }
+    diag('host', 'display.close.done', { had_socket: socket !== undefined })
   }
 }
 
@@ -2141,6 +2146,7 @@ export async function runDisplayRelay(
           }
           try {
             stdout.write(frame.payload)
+            diag('launcher', 'relay.stdout', { bytes: frame.payload.length })
           } catch {
             finish('signal')
             return

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { diag } from './diag-lifecycle.js'
 
 /**
  * The one method the TUI needs from the host's HMR service.
@@ -111,5 +112,10 @@ export async function runInHmrTransaction<T>(
 ): Promise<T> {
   if (hmr === undefined || typeof hmr.runExclusive !== 'function') return run()
   patchRunExclusive(hmr)
-  return hmr.runExclusive(run)
+  diag('host', 'hmr.transaction.begin', {})
+  try {
+    return await hmr.runExclusive(run)
+  } finally {
+    diag('host', 'hmr.transaction.end', {})
+  }
 }

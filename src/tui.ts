@@ -22,6 +22,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
+import { diag } from './diag-lifecycle.js'
 import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
@@ -4051,6 +4052,7 @@ export class SshTui {
     const host = this.displayHost
     if (host?.attached === true) {
       host.sendStdout(chunk)
+      diag('host', 'paint.out', { bytes: chunk.length, via: 'socket' })
       if (this.displayDetached) return
     } else if (this.displayDetached) {
       return

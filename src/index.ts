@@ -827,18 +827,23 @@ export function apply(ctx: Context, config: Config): void {
     })
 
     return async (): Promise<void> => {
-      diag('host', 'host.dispose.begin', { orphaned: hostOrphaned, has_controller: controller !== undefined })
+      // Four distinct stages, so a loader entry teardown can never be read as a
+      // disposer invocation: (1) this line, (2) controller.dispose, (3) the
+      // DisplayHost close, (4) agent handle + lock release.
+      diag('host', 'effect.disposer.invoked', { orphaned: hostOrphaned, has_controller: controller !== undefined })
       if (hostOrphaned) {
         // Busy SSH drop: keep agent + display socket. Launcher fiber dispose
         // must not release the lock or cancel the leftover Host. Idle hangup
         // never sets this flag, so the lock is released below.
+        diag('host', 'effect.disposer.done', { skipped: 'orphaned' })
         return
       }
       disposed = true
       pickerAbort.abort()
-      diag('host', 'tui.dispose.begin', {})
+      diag('host', 'controller.dispose.invoke', { has_controller: controller !== undefined })
       await controller?.dispose()
-      diag('host', 'tui.dispose.done', {})
+      diag('host', 'controller.dispose.done', {})
+      diag('host', 'agent.handle.dispose.invoke', { has_handle: handle !== undefined })
       await handle?.dispose()
       diag('host', 'agent.handle.dispose.done', {})
       // A launch that never saw the reader's input leaves nothing worth keeping:
@@ -851,6 +856,7 @@ export function apply(ctx: Context, config: Config): void {
       }
       await dropSessionLock()
       diag('host', 'host.shutdown', { session_lock: 'released' })
+      diag('host', 'effect.disposer.done', { skipped: 'none' })
     }
   }, 'ssh-tui')
 }
