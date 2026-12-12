@@ -7,6 +7,50 @@ import { basename, dirname, join } from 'node:path'
 import { EventEmitter } from 'node:events'
 
 import { setLocale } from '../lib/i18n/index.js'
+
+/**
+ * The reader's acceptance rule, in one place so it can be tested on its own.
+ *
+ * A sample is evidence only when the sized read returned every byte the stat
+ * promised *and* the file had not changed by the time it was measured again. A
+ * short read is a slice of a file that moved under the reader — it is never a
+ * marker, and keeping one would let `waiting=9` from generation N sit next to a
+ * byte of generation N+1, which is the exact CI sample this rule exists to reject.
+ */
+export function wholeSnapshot(before, read, after) {
+  return read === before && after === before
+}
+
+/**
+ * The child reader, kept as source so the case can also assert *how* it samples:
+ * the settled-size check alone is not enough, because a truncated read of a stable
+ * size still passes it.
+ */
+export const READER_SOURCE = `
+    const fs = require('node:fs')
+    const [path, ms] = process.argv.slice(1)
+    const seen = new Map()
+    const deadline = Date.now() + Number(ms)
+    do {
+      let fd
+      try {
+        fd = fs.openSync(path, 'r')
+        const before = fs.fstatSync(fd).size
+        const buf = Buffer.alloc(before)
+        const read = fs.readSync(fd, buf, 0, before, 0)
+        const after = fs.fstatSync(fd).size
+        // Same rule as wholeSnapshot(): a short read, or a file that changed while
+        // this sample was being taken, is a slice of two instants, not evidence.
+        if (read !== before || after !== before) continue
+        seen.set(buf.subarray(0, read).toString('utf8'), before)
+      } catch { /* not there yet */ } finally {
+        if (fd !== undefined) fs.closeSync(fd)
+      }
+    } while (Date.now() < deadline)
+    process.stdout.write(JSON.stringify(
+      Array.from(seen, ([text, size]) => ({ text, size })),
+    ))
+  `
 import { sessionErrPath } from '../lib/display-sock.js'
 import {
   clearWaitingMarker,
@@ -85,7 +129,7 @@ test('a reader in another process never sees a partial marker', async () => {
   //
   // The reader therefore takes one *validated snapshot* per sample: size, one
   // read of exactly that many bytes, then size again, and the sample is kept only
-  // when both sizes agree. `readFileSync` cannot be used here: its UTF-8 fast path
+  // when all three agree. `readFileSync` cannot be used here: its UTF-8 fast path
   // keeps reading to EOF after it has measured the file, so when the marker grows
   // between those two steps it returns generation N spliced together with the tail
   // of generation N+1. Measured with a 48 MB file and an append landing inside the
@@ -94,31 +138,9 @@ test('a reader in another process never sees a partial marker', async () => {
   // the CI sample `…？\n\n`, i.e. `waiting=9` plus the last byte of `waiting=10`.
   const home = mkdtempSync(join(tmpdir(), 'dsh-question-wait-race-'))
   const path = waitingMarkerPath(question.sessionId, home)
-  const reader = spawn(process.execPath, ['-e', `
-    const fs = require('node:fs')
-    const [path, ms] = process.argv.slice(1)
-    const seen = new Map()
-    const deadline = Date.now() + Number(ms)
-    do {
-      let fd
-      try {
-        fd = fs.openSync(path, 'r')
-        const before = fs.fstatSync(fd).size
-        const buf = Buffer.alloc(before)
-        const read = fs.readSync(fd, buf, 0, before, 0)
-        const after = fs.fstatSync(fd).size
-        // The file changed while this sample was being taken: the sample would be
-        // a slice of two instants, so it is not evidence either way.
-        if (after !== before) continue
-        seen.set(buf.subarray(0, read).toString('utf8'), before)
-      } catch { /* not there yet */ } finally {
-        if (fd !== undefined) fs.closeSync(fd)
-      }
-    } while (Date.now() < deadline)
-    process.stdout.write(JSON.stringify(
-      Array.from(seen, ([text, size]) => ({ text, size })),
-    ))
-  `, path, '1200'], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const reader = spawn(process.execPath, ['-e', READER_SOURCE, path, '1200'], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
   const samples = new Promise((resolve, reject) => {
     let out = ''
     reader.stdout.on('data', chunk => { out += String(chunk) })
@@ -154,6 +176,37 @@ test('a reader in another process never sees a partial marker', async () => {
     await samples.catch(() => {})
     rmSync(home, { recursive: true, force: true })
   }
+})
+
+// Negative verification for the snapshot rule: the settled-size check alone passes a
+// truncated read of a file that did not change while it was being read, and that
+// sample would then be a prefix of a real marker — accepted as "whole" by every
+// format assertion below it. The rule has to reject it before the bytes are judged.
+test('a short read is not a marker snapshot, even when the size looks settled', () => {
+  assert.equal(wholeSnapshot(120, 120, 120), true, 'a full read of a stable file is a snapshot')
+  assert.equal(wholeSnapshot(0, 0, 0), true, 'an absent or empty marker is a valid empty sample')
+  assert.equal(wholeSnapshot(120, 40, 120), false,
+    'a read shorter than the size it was promised is a slice, not a marker')
+  assert.equal(wholeSnapshot(120, 0, 120), false, 'a read that returned nothing is not a snapshot')
+  assert.equal(wholeSnapshot(120, 120, 121), false,
+    'a file that grew after the read is not one instant')
+  assert.equal(wholeSnapshot(120, 118, 118), false,
+    'a file that shrank mid-read is not one instant')
+})
+
+test('the spawned reader guards the short read, not just the size', () => {
+  // The rule lives in a spawnable string, so pin the exact guard instead of trusting
+  // that the two copies stay in step.
+  assert.match(
+    READER_SOURCE,
+    /if \(read !== before \|\| after !== before\) continue/u,
+    'the reader must drop a sample when either the read or the settled size disagrees',
+  )
+  assert.doesNotMatch(
+    READER_SOURCE,
+    /if \(after !== before\) continue/u,
+    'the reader must not keep the size-only guard that accepts a truncated read',
+  )
 })
 
 // Windows cannot express 0o600 — `chmod` there only toggles the read-only bit

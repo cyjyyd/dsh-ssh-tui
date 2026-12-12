@@ -579,3 +579,109 @@ test('rc.2 notes document R1/R2/R3 closure, open risks, scope and channels witho
     `${path} must not write the rc.2 candidate as published`,
   );
 });
+
+// DEV091-RC2-RELEASE-RECORD-CLOSEOUT-R1 (2026-12-12).
+//
+// The technical facts moved twice after the 2026-12-10 freeze, and the record has to
+// say which state belongs to which date. The frozen text and the 2026-12-11 update are
+// history: they keep their open markers and their original RED links, verbatim. Only
+// the appended 2026-12-12 section may claim a current status, and it has to name the
+// commits and the exact CI that support it.
+const CLOSEOUT_HEADING = '## 最终收口（2026-12-12）';
+const CLOSEOUT = {
+  head: '85f2dc91fec4754963876e4ba306df3d695efe33',
+  run: '48820472348',
+  spoolConvoy: 'bfc20ca',
+  spoolCriticalSection: '8e5ef6b',
+  marker: 'd0dc75d',
+  others: ['f52b914', 'df78d7a', '4ea5fae', 'bad7f78', '85f2dc9'],
+  status: 'RC_SPOOL_ADMISSION = ROOT_CAUSE_IDENTIFIED / FIX_INTEGRATED / CI_VERIFIED',
+};
+
+/** The text from one `## ` heading up to the next one. */
+function sectionOf(text, heading) {
+  const start = text.indexOf(heading);
+  if (start === -1) return undefined;
+  const next = text.indexOf('\n## ', start + heading.length);
+  return next === -1 ? text.slice(start) : text.slice(start, next);
+}
+
+test('rc.2 notes append a 2026-12-12 closeout without rewriting the frozen history', () => {
+  const path = 'docs/release-notes-0.9.1-rc.2.md';
+  const notes = read(path);
+  const closeout = sectionOf(notes, CLOSEOUT_HEADING);
+  assert.notEqual(closeout, undefined, `${path} must append the 2026-12-12 closeout section`);
+
+  // ---- history keeps its own state, with its own time point ----
+  const history = notes.slice(0, notes.indexOf(CLOSEOUT_HEADING));
+  assert.match(history, /冻结于 2026-12-10/, `${path} must keep the 2026-12-10 freeze date`);
+  assert.match(history, /## 后冻结更新（2026-12-11）/, `${path} must keep the 2026-12-11 update`);
+  // The open markers are history now, not the current status. They must survive, and
+  // they must not be back-dated into a closure that happened later.
+  assert.match(history, /ROOT_CAUSE_OPEN/, `${path} must keep the historical ROOT_CAUSE_OPEN`);
+  assert.match(history, /INCONCLUSIVE/, `${path} must keep the historical admission classification`);
+  assert.doesNotMatch(history, /CI_VERIFIED/, `${path} must not put the later verification in history`);
+  // The closeout has to say that those markers belong to that earlier time point.
+  assert.match(closeout, /当时时间点/, `${path} must date the historical markers`);
+  assert.match(closeout, /不得读作当前结论/, `${path} must forbid reading history as current`);
+
+  // ---- A1: two distinct spool roots, each with its own commit ----
+  assert.ok(closeout.includes(CLOSEOUT.status), `${path} must record the current spool status`);
+  assert.ok(closeout.includes(CLOSEOUT.spoolConvoy), `${path} must record the convoy fix commit`);
+  assert.ok(closeout.includes(CLOSEOUT.spoolCriticalSection),
+    `${path} must record the critical-section fix commit`);
+  assert.match(closeout, /transition-lock convoy/, `${path} must name the first mechanism`);
+  assert.match(closeout, /临界区/, `${path} must name the second mechanism`);
+  assert.match(closeout, /不得合并为一个问题/, `${path} must forbid merging the two mechanisms`);
+  assert.match(closeout, /staging/, `${path} must record where the payload is written now`);
+  assert.match(closeout, /不\**[^\n]{0,20}宣称[^\n]{0,30}所有极端 I\/O 环境/,
+    `${path} must keep the slow-filesystem limitation instead of claiming every environment`);
+
+  // ---- A2: reader-side consistency, writer unchanged, scope not widened ----
+  assert.ok(closeout.includes(CLOSEOUT.marker), `${path} must record the marker fix commit`);
+  assert.match(closeout, /读取器一致性缺陷/, `${path} must classify the marker RED as reader-side`);
+  assert.match(closeout, /不是 marker writer 已经实现了原子替换/,
+    `${path} must not claim the writer became an atomic replace`);
+  assert.match(closeout, /8\/8/, `${path} must keep the 8/8 splice reproduction`);
+  assert.match(closeout, /EPERM/, `${path} must keep the rename EPERM evidence`);
+  assert.match(closeout, /仍不属于[^\n]{0,40}范围/,
+    `${path} must keep Windows Server out of scope in the closeout`);
+  assert.ok(
+    notes.includes('Windows Server 不在 `0.9.1-rc.2` 支持范围'),
+    `${path} must keep the exact Chinese OS banner`,
+  );
+  assert.match(
+    notes,
+    /Windows Server 系列（含 Server 2025）不在本候选支持范围/,
+    `${path} must keep the exact Chinese OS disclosure`,
+  );
+  assert.match(
+    notes,
+    /outside the supported scope of\s*\n?>?\s*`0\.9\.1-rc\.2`/,
+    `${path} must keep the exact English OS disclosure`,
+  );
+
+  // ---- A3: every other post-freeze fix is registered ----
+  for (const sha of CLOSEOUT.others) {
+    assert.ok(closeout.includes(sha), `${path} must register the post-freeze fix ${sha}`);
+  }
+
+  // ---- A4: B2 stays closed, and the historical caveat stays honest ----
+  assert.match(closeout, /CLOSED \/ HIGH_CONFIDENCE/, `${path} must keep B2 closed/high-confidence`);
+  assert.match(closeout, /没有直接捕获/, `${path} must keep the uncaptured stdout caveat`);
+  assert.match(closeout, /不是一回事/, `${path} must not equate the controlled repro with the incident`);
+  assert.match(closeout, /mitigation verified/, `${path} must record the EPERM mitigation`);
+  assert.match(closeout, /holder = UNKNOWN/, `${path} must keep the unknown holder`);
+
+  // ---- A5: the exact final CI, and no publication claim ----
+  assert.ok(closeout.includes(CLOSEOUT.run), `${path} must record the final CI run id`);
+  assert.ok(closeout.includes(CLOSEOUT.head), `${path} must record the exact final CI head`);
+  assert.match(closeout, /16\/16/, `${path} must record the 16/16 result`);
+  assert.match(closeout, /Draft/, `${path} must record that PR #126 is still Draft`);
+  assert.match(closeout, /仍未发布/, `${path} must keep the candidate unpublished`);
+  assert.match(closeout, /`latest`[^\n]{0,30}`0\.9\.0`/, `${path} must keep latest = 0.9.0`);
+  assert.match(closeout, /`next`[^\n]{0,40}`0\.9\.1-rc\.1`/, `${path} must keep next = 0.9.1-rc.1`);
+  assert.doesNotMatch(closeout, /本候选[^\n]{0,20}已发布/,
+    `${path} must not claim the candidate was published`);
+});
+

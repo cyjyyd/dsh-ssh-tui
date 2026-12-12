@@ -15,11 +15,17 @@ import { createDiagnosticsFixture } from './helpers/diagnostics-fixture.mjs'
  * prove nothing about that path, and a production knob would change the
  * contract under test. This loader redirects *only* `node:fs/promises` as seen
  * by `lib/diagnostics/spool.js`; every other module keeps the real builtin and
- * the wrapper delegates every operation. When `delayMs` is zero (the default
+ * the wrapper delegates every operation. When both delays are zero (the default
  * and every other test) `open` passes through unchanged.
+ *
+ * `delayMs` slows every atomic temp open, which also covers the admission lock's
+ * owner records — that is the harsh shape the early Windows runs had. `payloadDelayMs`
+ * slows only opens inside a `.staging-` directory, i.e. only the staged payload that
+ * admission writes outside the lock, so a case can prove that a slow payload does not
+ * cost a legitimate admission while the lock itself stays fast.
  */
 const SLOW_IO_KEY = Symbol.for('dsh-ssh-tui.test.spool-slow-io')
-globalThis[SLOW_IO_KEY] ??= { delayMs: 0 }
+globalThis[SLOW_IO_KEY] ??= { delayMs: 0, payloadDelayMs: 0 }
 
 const SLOW_FS_WRAPPER_URL = 'data:text/javascript;base64,' + Buffer.from(`
 import * as real from 'node:fs/promises'
@@ -27,7 +33,19 @@ const state = globalThis[Symbol.for('dsh-ssh-tui.test.spool-slow-io')]
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 export * from 'node:fs/promises'
 export async function open(path, flags, mode) {
-  if (state.delayMs > 0 && typeof path === 'string' && path.endsWith('.tmp')) await delay(state.delayMs)
+  if (state.delayMs > 0 && typeof path === 'string' && path.endsWith('.tmp')) {
+    state.delayHits = (state.delayHits ?? 0) + 1
+    await delay(state.delayMs)
+  }
+  // Payload-only knob: every staged write lives under a '.staging-' directory, which
+  // is written before the advisory lock is taken. Slowing only those opens separates
+  // "the payload is slow" from "the lock's own owner records are slow", which the
+  // broad knob above cannot do.
+  if (state.payloadDelayMs > 0 && typeof path === 'string' &&
+      path.includes('.staging-') && path.endsWith('.tmp')) {
+    state.payloadDelayHits = (state.payloadDelayHits ?? 0) + 1
+    await delay(state.payloadDelayMs)
+  }
   return await real.open(path, flags, mode)
 }
 `).toString('base64')
@@ -669,9 +687,10 @@ test('controlled slow I/O stays inside the cap and classifies every refusal', as
   }
 })
 
-test('a concurrent lister never sees a half-written entry', async () => {
+test('a concurrent lister never sees a half-written entry', async (t) => {
   const fixture = await createDiagnosticsFixture()
   const slow = globalThis[SLOW_IO_KEY]
+  let producerSettled = false
   try {
     const { spool, root } = await makeSpool(fixture)
     const bundle = await makeBundle(fixture, 0)
@@ -680,23 +699,44 @@ test('a concurrent lister never sees a half-written entry', async () => {
     // and may only ever see the complete file set, because the publish is a rename
     // of a directory nothing else can name.
     slow.delayMs = 60
-    let settled = false
-    const enqueued = spool.enqueue(bundle, config(), 1).finally(() => { settled = true })
+    const enqueued = spool.enqueue(bundle, config(), 1).finally(() => { producerSettled = true })
+    // One deadline for the whole case. The observation loop and the settlement wait
+    // share it, so the producer cannot outlive the assertions that already treated it
+    // as slow: a hung publish fails the case instead of hanging the suite.
+    const budgetMs = 20_000
+    const deadline = Date.now() + budgetMs
+    // A rejection handler is attached here, before anything can lose the promise, so a
+    // failed producer is reported by this case and never surfaces as unhandled.
+    const settlement = enqueued.then(
+      value => ({ kind: 'settled', value }),
+      error => ({ kind: 'rejected', error }),
+    )
     const observations = []
-    // Keep polling until the entry has been observed *and* the publish settled, so a
-    // loaded runner cannot turn slowness into "the lister never saw anything". The
-    // bound only exists so a hung publish cannot spin here forever.
-    const deadline = Date.now() + 20_000
     while (Date.now() < deadline) {
       for (const name of await readdir(root)) {
         if (!/^[0-9]{8}-[0-9]{6}-[0-9]{3}-[0-9a-f]{16}$/u.test(name)) continue
         observations.push((await readdir(join(root, name))).sort().join(','))
       }
-      if (settled && observations.length > 0) break
+      if (producerSettled && observations.length > 0) break
       await new Promise(resolve => setTimeout(resolve, 5))
     }
     slow.delayMs = 0
-    const receipt = await enqueued
+    const outcome = await Promise.race([
+      settlement,
+      new Promise(resolve => {
+        const remaining = Math.max(0, deadline - Date.now())
+        setTimeout(() => resolve({ kind: 'timeout' }), remaining)
+      }),
+    ])
+    if (outcome.kind === 'timeout') {
+      throw new Error(
+        `the producer did not settle inside ${budgetMs} ms ` +
+        `(observations=${observations.length}, settled=${producerSettled}); ` +
+        `the fixture is kept because a live producer may still be writing`,
+      )
+    }
+    if (outcome.kind === 'rejected') throw outcome.error
+    const receipt = outcome.value
     assert.equal(receipt.state, 'pending')
     assert.ok(observations.length > 0,
       'the lister has to observe the published entry for this to mean anything')
@@ -706,6 +746,106 @@ test('a concurrent lister never sees a half-written entry', async () => {
     }
   } finally {
     slow.delayMs = 0
+    if (producerSettled) {
+      await fixture.cleanup()
+    } else {
+      // Deleting the tree under a producer that may still be renaming into it would
+      // turn a test failure into a corrupt result. Keep it and say where it is.
+      t.diagnostic(`fixture kept at ${fixture.dir}: the producer had not settled`)
+    }
+  }
+})
+
+test('a slow staged payload still admits exactly the cap, with complete receipts', async () => {
+  const fixture = await createDiagnosticsFixture()
+  const slow = globalThis[SLOW_IO_KEY]
+  try {
+    const { spool, root } = await makeSpool(fixture)
+    const bundles = []
+    for (let index = 0; index < 10; index += 1) bundles.push(await makeBundle(fixture, index))
+    // Payload-only delay: `.staging-` temp opens are written before the advisory lock
+    // exists, so this is "slow payload, normal admission". If the staged write ever
+    // moved back inside the critical section, the queue of ten would reach the 2 s
+    // bound and some contender would be refused as a lock deadline instead of a
+    // capacity refusal — which is exactly what this case forbids.
+    slow.payloadDelayMs = 200
+    // Counted, not assumed: the seam has to prove it fired on staged payload writes and
+    // on nothing else. Ten contenders stage four files each before admission decides, so
+    // forty hits is the floor; a zero on the broad knob is what makes this the positive
+    // case rather than the harsh one.
+    slow.payloadDelayHits = 0
+    slow.delayHits = 0
+    const results = await Promise.all(
+      bundles.map((bundle) => timedEnqueue(spool, bundle, { maxSpoolEntries: 3 })),
+    )
+    slow.payloadDelayMs = 0
+    const payloadHits = slow.payloadDelayHits
+    const broadHits = slow.delayHits
+    const evidence = await collectAdmissionEvidence(spool, results)
+    const report = describeAdmission(evidence)
+    const admitted = results.filter(result => result.status === 'fulfilled')
+    const rejected = evidence.contenders.filter(contender => contender.status === 'rejected')
+
+    assert.equal(evidence.accepted, 3,
+      `a slow payload must still fill the cap exactly; ${report}`)
+    assert.ok(payloadHits >= 40,
+      `the payload seam has to slow ten staged payloads (${payloadHits} hit(s))`)
+    assert.equal(broadHits, 0,
+      `the broad seam stays off, so the lock metadata was never slowed here (${broadHits} hit(s))`)
+    assert.equal(evidence.rejected, 7, `the remaining contenders are refused; ${report}`)
+    assert.equal(evidence.accepted + evidence.rejected, 10, `every contender has one fixed result; ${report}`)
+    assert.equal(evidence.entries, 3, `only accepted contenders leave entries; ${report}`)
+    assert.equal(evidence.receipts.present, 3, `every accepted entry keeps a receipt; ${report}`)
+    assert.equal(
+      evidence.receipts.states.every(state => state === 'pending'),
+      true,
+      `every admitted receipt is the pending state enqueue writes; ${report}`,
+    )
+    assert.equal(
+      rejected.every(contender =>
+        contender.errorClass === 'SPOOL_FAILED' &&
+        (contender.phase === 'capacity-or-enqueue' || contender.phase === 'UNKNOWN') &&
+        contender.locations.length > 0),
+      true,
+      `every refusal is classified with a bounded location; ${report}`,
+    )
+    // Why the phase is not pinned to `capacity-or-enqueue` here: ten contenders still
+    // serialize their admissions, and while the whole suite is running on one machine a
+    // late arrival can legitimately reach the 2 s bound. The claim this case owns is the
+    // positive one — a slow payload never costs an admission — and `accepted === 3`
+    // states it directly: if the staged write had leaked back inside the critical
+    // section, admissions would be lost, not merely reclassified. The capacity-versus-
+    // deadline distinction stays pinned by the held-lock case above.
+    assert.equal(
+      evidence.locks.canonical || evidence.locks.transition,
+      false,
+      `no canonical/transition lock remains after all contenders settle; ${report}`,
+    )
+    assert.equal(evidence.locks.ownerRecords, 0,
+      `no owner record outlives a settled admission; ${report}`)
+
+    // Each admitted entry is one whole bundle: the four files exist with the sizes the
+    // capture carried, and the receipt still names its own bundle and failure. The
+    // receipts come from the raw results: `classifyContender` deliberately reduces a
+    // contender to bounded evidence and drops the receipt itself.
+    for (const result of admitted) {
+      const bundleId = result.receipt.bundleId
+      const entry = await spool.read(bundleId)
+      assert.notEqual(entry, undefined, `the admitted entry ${bundleId} is readable`)
+      assert.equal(entry.receipt.state, 'pending')
+      assert.equal(entry.receipt.bundleId, bundleId)
+      assert.equal(typeof entry.receipt.failureId, 'string', 'the receipt keeps its occurrence identity')
+      const bundle = bundles.find(candidate => candidate.bundleId === bundleId)
+      assert.notEqual(bundle, undefined, `the accepted id belongs to one of the contenders`)
+      assert.equal((await stat(join(root, bundleId, 'bundle.tar.gz'))).size, bundle.archive.length)
+      assert.equal((await stat(join(root, bundleId, 'envelope.bin'))).size, bundle.envelope.length)
+      // The spool writes the canonical manifest plus one trailing newline; the prepared
+      // bytes carry no newline of their own.
+      assert.equal((await stat(join(root, bundleId, 'manifest.json'))).size, bundle.manifestBytes.length + 1)
+      assert.ok((await stat(join(root, bundleId, 'receipt.json'))).size > 0)
+    }
+  } finally {
+    slow.payloadDelayMs = 0
     await fixture.cleanup()
   }
 })
