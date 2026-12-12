@@ -24,18 +24,25 @@
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import process from 'node:process'
+import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 
+import { writeSessionWithAssistant } from './session-fixture.mjs'
 import { provisionProbeCredential } from './probe-home.mjs'
 // The pty in front may rewrite the frame shape these row checks read (see the export).
 import { PTY_IS_CONPTY } from './pty-window.mjs'
 import {
+  createHomeContract,
+  declareHomeContract,
+  finishHomeContract,
   createTimeline,
+  startTrackedChild,
   hostObservation,
   markTeardown,
   observeChild,
+  stopOwnedPhase,
   patchDelta,
   patchFacts,
   recordStage,
@@ -46,6 +53,7 @@ import {
   safeExcerpt,
   safeRowsDetail,
   workspaceFrameReady,
+  workspaceFrameFacts,
   writeDiagnosticBundle,
 } from './probe-diagnostics.mjs'
 
@@ -154,22 +162,6 @@ function frameReader(feed, cols = 100, rows = 30) {
 /** The row the wizard draws its field on — the only one that opens with `›`. */
 function fieldRowOf(rows) {
   return rows.find(row => row.trimStart().startsWith('›')) ?? ''
-}
-
-/** The newest session a home holds: what `--resume=<id>` needs. */
-function newestSessionId(home) {
-  const dir = join(home, 'sessions')
-  const entries = readdirSync(dir).filter(name => {
-    try {
-      return statSync(join(dir, name)).isDirectory()
-    } catch {
-      return false
-    }
-  })
-  if (entries.length === 0) return undefined
-  return entries
-    .map(name => ({ name, at: statSync(join(dir, name)).mtimeMs }))
-    .sort((a, b) => b.at - a.at)[0].name
 }
 
 /**
@@ -353,9 +345,83 @@ function rowsOf(chunk) {
   return [...chunk.matchAll(/\x1b\[(\d+);1H/gu)].map(match => Number(match[1]))
 }
 
+/** The home contract for this run: the positive evidence `probe-home.mjs` needs
+ *  before it removes the synthetic home. One probe run per process. */
+const homeContract = createHomeContract()
+
+/** PTY options shared by the three boots this probe drives. */
+function launchOptions(home) {
+  return {
+    name: 'xterm-256color',
+    cols: 100,
+    rows: 30,
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      DSH_HOME: home,
+      TERM: 'xterm-256color',
+      DSH_TUI_NO_UPDATE_CHECK: '1',
+      // No provider, no key: the wizard is what these boots show.
+      DEEPSEEK_API_KEY: '',
+      SSH_CONNECTION: '10.0.0.2 55555 10.0.0.1 22',
+      SSH_TTY: '/dev/pts/9',
+    },
+  }
+}
+
+/**
+ * Spawn one PTY child and put it under the lifecycle contract before any event is
+ * bound (R3/P0). `startTrackedChild` claims it as unconfirmed the moment it exists;
+ * the observed exit event is the only thing that clears that, and a spawn/binding
+ * failure poisons the contract instead of leaving an empty ledger behind.
+ */
+function trackChild(name, spawnChild, onData) {
+  const state = {
+    name,
+    role: 'pty-launcher',
+    pid: undefined,
+    child: undefined,
+    startedAt: Date.now(),
+    exit: undefined,
+    observed: undefined,
+    teardown: false,
+    // Monotonic relative stages: spawn, a provable attach, then whatever this
+    // session's caller observes. The launcher is the PTY child, never the Host.
+    timeline: createTimeline(name),
+  }
+  const { child, claim } = startTrackedChild({
+    contract: homeContract,
+    label: name,
+    spawn: spawnChild,
+    onData,
+    onExit: ({ exitCode, signal } = {}) => {
+      if (state.exit !== undefined) return
+      state.exit = { exitCode: exitCode ?? null, signal: signal ?? null, at: Date.now() }
+      recordStage(state.timeline, 'launcher-exit')
+    },
+  })
+  state.child = child
+  state.pid = child.pid
+  state.claim = claim
+  recordStage(state.timeline, 'spawn')
+  return state
+}
+
 async function runProbe(argv) {
+  try {
+    return await probeBody(argv)
+  } finally {
+    // Written last, on every exit path. If this write itself fails the pessimistic
+    // declaration is still on disk and still says "not safe", which is exactly what
+    // the outer harness must act on — the directory is kept rather than deleted.
+    finishHomeContract(homeContract)
+  }
+}
+
+async function probeBody(argv) {
   const keep = argv.includes('--keep')
   const home = process.env.PROBE_HOME ?? process.env.DSH_HOME
+  homeContract.home = home
   if (home === undefined) {
     console.log('SKIP: set PROBE_HOME to a home whose tui profile is already installed')
     return 0
@@ -368,27 +434,23 @@ async function runProbe(argv) {
     console.log('SKIP: node-pty is unavailable, so the wizard cannot be driven on a PTY here')
     return 0
   }
-  // No `--resume`: a resume is not a first run, and the wizard is what this probe is
-  // about (the launcher mints a fresh session id for a plain launch).
-  const term = pty.spawn(process.execPath, [CLI, '--profile', 'tui'], {
-    name: 'xterm-256color',
-    cols: 100,
-    rows: 30,
-    cwd: process.cwd(),
-    env: {
-      ...process.env,
-      DSH_HOME: home,
-      TERM: 'xterm-256color',
-      DSH_TUI_NO_UPDATE_CHECK: '1',
-      // No provider, no key: the wizard is what this boot shows.
-      DEEPSEEK_API_KEY: '',
-      SSH_CONNECTION: '10.0.0.2 55555 10.0.0.1 22',
-      SSH_TTY: '/dev/pts/9',
-    },
-  })
-  let output = ''
-  term.onData(chunk => { output += chunk })
+  // Declare the contract before anything is spawned: from here on, a run that dies
+  // mid-teardown leaves "not proven safe" behind instead of an absent verdict that
+  // could be mistaken for permission to delete the directory.
   const problems = []
+  const declared = declareHomeContract(homeContract)
+  if (!declared.ok) {
+    console.error(`FAIL: the probe could not record its home contract (${declared.errorClass}); nothing was spawned, so no evidence is lost`)
+    return 1
+  }
+  // No `--resume`: a resume is not a first run, and the wizard is what this probe is
+  // about (the launcher mints a fresh session id for a plain launch). The child is
+  // claimed before any event is bound; a binding failure keeps it registered.
+  let output = ''
+  const termState = trackChild('setup',
+    () => pty.spawn(process.execPath, [CLI, '--profile', 'tui'], launchOptions(home)),
+    chunk => { output += chunk })
+  const term = termState.child
   const successLines = []
   const startedAt = Date.now()
   let phase = 'first-run'
@@ -399,37 +461,23 @@ async function runProbe(argv) {
   // a slow frame: the wait loop only read bytes. Keep the exit status so a failure
   // can say which one happened, and freeze the observation before cleanup so a
   // deliberate kill is never reported as the run's own exit.
-  const trackChild = (name, child) => {
-    const state = {
-      name,
-      role: 'pty-launcher',
-      pid: child.pid,
-      child,
-      startedAt: Date.now(),
-      exit: undefined,
-      observed: undefined,
-      teardown: false,
-      // Monotonic relative stages: spawn, a provable attach, then whatever this
-      // session's caller observes. The launcher is the PTY child, never the Host.
-      timeline: createTimeline(name),
-    }
-    recordStage(state.timeline, 'spawn')
-    child.onExit(({ exitCode, signal }) => {
-      if (state.exit !== undefined) return
-      state.exit = { exitCode: exitCode ?? null, signal: signal ?? null, at: Date.now() }
-      recordStage(state.timeline, 'launcher-exit')
-    })
-    return state
-  }
   // The observation belongs at the readiness/timeout boundary, not after `kill()`
   // has made every child look exited. `markTeardown` then records that the exit (if
-  // any) was ours, without changing what the observation saw.
-  const stopChild = state => {
-    if (state.observed === undefined) state.observed = observeChild(state)
-    markTeardown(state)
-    try { state.child.kill() } catch { /* already gone */ }
-  }
-  const termState = trackChild('setup', term)
+  // any) was ours, without changing what the observation saw. The wait is bounded
+  // and awaited: a probe that exits while its pty child still holds the synthetic
+  // home is how `could not remove … EPERM` reached CI.
+  //
+  // Only an observed exit lets the fixture be touched again. A child that never
+  // confirms its exit records one problem — every later phase guards on
+  // `problems.length === 0`, so that entry is also what keeps the next phase off a
+  // home a live child may still hold — and lands in the run's verdict, which is what
+  // stops the outer harness from deleting the directory.
+  const stopChild = (state, extra = {}) => stopOwnedPhase(state, {
+    problems,
+    facts: homeContract,
+    label: state.name,
+    ...extra,
+  })
   // The child/output the diagnostics should read when a phase fails. Updated as the
   // probe moves from the wizard to the configured boot to the resumed save.
   let active = { name: 'setup', output: () => output, child: termState, cols: 100, rows: 30 }
@@ -605,7 +653,7 @@ async function runProbe(argv) {
   } catch (error) {
     problems.push(error instanceof Error ? error.message : String(error))
   } finally {
-    stopChild(termState)
+    await stopChild(termState)
     if (keep) console.log(`probe home kept: ${PROBE_HOME_LOCATION}`)
   }
 
@@ -632,24 +680,11 @@ async function runProbe(argv) {
       previousCredential = undefined
     }
     provisionProbeCredential({ home, profile: 'tui', cli: CLI, log: () => {} })
-    const second = pty.spawn(process.execPath, [CLI, '--profile', 'tui'], {
-      name: 'xterm-256color',
-      cols: 100,
-      rows: 30,
-      cwd: process.cwd(),
-      env: {
-        ...process.env,
-        DSH_HOME: home,
-        TERM: 'xterm-256color',
-        DSH_TUI_NO_UPDATE_CHECK: '1',
-        DEEPSEEK_API_KEY: '',
-        SSH_CONNECTION: '10.0.0.2 55555 10.0.0.1 22',
-        SSH_TTY: '/dev/pts/9',
-      },
-    })
     let secondOutput = ''
-    second.onData(chunk => { secondOutput += chunk })
-    const secondState = trackChild('second-boot', second)
+    const secondState = trackChild('second-boot',
+      () => pty.spawn(process.execPath, [CLI, '--profile', 'tui'], launchOptions(home)),
+      chunk => { secondOutput += chunk })
+    const second = secondState.child
     active = { name: 'second-boot', output: () => secondOutput, child: secondState, cols: 100, rows: 30 }
     phase = 'configured-boot'
     try {
@@ -672,10 +707,15 @@ async function runProbe(argv) {
     } catch (error) {
       problems.push(error instanceof Error ? error.message : String(error))
     } finally {
-      stopChild(secondState)
-      // Put the home back the way this run found it.
-      if (previousCredential === undefined) rmSync(credentialFile, { force: true })
-      else writeFileSync(credentialFile, previousCredential, { mode: 0o600 })
+      // Put the home back the way this run found it — but only once the boot this
+      // phase spawned is observed gone. Restoring over a child that never reported
+      // its exit is how the old shape claimed a clean teardown it never had.
+      await stopChild(secondState, {
+        onConfirmed: () => {
+          if (previousCredential === undefined) rmSync(credentialFile, { force: true })
+          else writeFileSync(credentialFile, previousCredential, { mode: 0o600 })
+        },
+      })
     }
   }
 
@@ -695,157 +735,152 @@ async function runProbe(argv) {
     } catch {
       previousCredential = undefined
     }
-    const sessionId = newestSessionId(home)
-    if (sessionId === undefined) {
-      console.log('SKIP: the home holds no session to resume, so the saved-wizard phase did not run')
-    } else {
-      const resumed = pty.spawn(process.execPath, [CLI, '--profile', 'tui', `--resume=${sessionId}`], {
-        name: 'xterm-256color',
-        cols: 100,
-        rows: 30,
-        cwd: process.cwd(),
-        env: {
-          ...process.env,
-          DSH_HOME: home,
-          TERM: 'xterm-256color',
-          DSH_TUI_NO_UPDATE_CHECK: '1',
-          DEEPSEEK_API_KEY: '',
-          SSH_CONNECTION: '10.0.0.2 55555 10.0.0.1 22',
-          SSH_TTY: '/dev/pts/9',
-        },
-      })
-      let thirdOutput = ''
-      resumed.onData(chunk => { thirdOutput += chunk })
-      const resumedState = trackChild('resumed-save', resumed)
-      active = { name: 'resumed-save', output: () => thirdOutput, child: resumedState, cols: 100, rows: 30 }
-      phase = 'resumed-save'
-      const waitForStep = async (want, label) => {
-        const deadline = Date.now() + 60_000
-        while (Date.now() < deadline) {
-          if (resumedState.exit !== undefined) {
-            if (resumedState.observed === undefined) resumedState.observed = observeChild(resumedState)
-            throw new Error(`the PTY launcher exited while waiting for step ${want.join('/')} (${label}); launcher exit ${resumedState.exit.exitCode}, signal ${resumedState.exit.signal}; Host state is not inferred from it\n--- captured ---\n${safeDetail(wizardOf(thirdOutput).text, 1200, { home: knownHome })}`)
-          }
-          if (want.includes(wizardOf(thirdOutput).step)) return
-          await delay(100)
+    // The first launch can prune its empty session on exit. Resume a log with
+    // known history so the Host's create-on-missing fallback cannot pass FI1.
+    const sessionId = 'main-session-' + randomUUID()
+    const history = 'setup probe saved reply'
+    writeSessionWithAssistant(home, sessionId, { text: history })
+    let thirdOutput = ''
+    const resumedState = trackChild('resumed-save',
+      () => pty.spawn(process.execPath, [CLI, '--profile', 'tui', `--resume=${sessionId}`], launchOptions(home)),
+      chunk => { thirdOutput += chunk })
+    const resumed = resumedState.child
+    active = { name: 'resumed-save', output: () => thirdOutput, child: resumedState, cols: 100, rows: 30 }
+    phase = 'resumed-save'
+    const waitForStep = async (want, label) => {
+      const deadline = Date.now() + 60_000
+      while (Date.now() < deadline) {
+        if (resumedState.exit !== undefined) {
+          if (resumedState.observed === undefined) resumedState.observed = observeChild(resumedState)
+          throw new Error(`the PTY launcher exited while waiting for step ${want.join('/')} (${label}); launcher exit ${resumedState.exit.exitCode}, signal ${resumedState.exit.signal}; Host state is not inferred from it\n--- captured ---\n${safeDetail(wizardOf(thirdOutput).text, 1200, { home: knownHome })}`)
         }
-        if (resumedState.observed === undefined) resumedState.observed = observeChild(resumedState)
-        throw new Error(`timed out waiting for step ${want.join('/')} (${label}); at ${wizardOf(thirdOutput).step}\n--- captured ---\n${safeDetail(wizardOf(thirdOutput).text, 1200, { home: knownHome })}`)
+        if (want.includes(wizardOf(thirdOutput).step)) return
+        await delay(100)
       }
-      try {
-        const deadline = Date.now() + 60_000
-        while (Date.now() < deadline && wizardOf(thirdOutput).step === 0) await delay(100)
-        check(wizardOf(thirdOutput).step === 1, `a resumed first run opens the wizard at step 1 (at ${wizardOf(thirdOutput).step})`)
-        // A Host-painted wizard frame proves the relay attached; the launcher's own
-        // boot splash cannot paint step 1.
-        if (wizardOf(thirdOutput).step !== 0) recordStage(resumedState.timeline, 'attach')
-        resumed.write('\r') // the highlighted provider
-        await waitForStep([4], 'the key step')
-        resumed.write('\x1b[200~sk-probe-saved-key\x1b[201~') // a key is pasted, not typed
-        await delay(400)
-        resumed.write('\r') // key → models
-        await waitForStep([5], 'the models step')
-        resumed.write('deepseek-v4-pro\r') // a typed list skips the picker
-        // Sized from the installed catalog, this lands on the confirmation; a model it
-        // cannot size gets the context step first. Both are the wizard's own path.
-        await waitForStep([8, 9], 'the context step or the confirmation')
-        if (wizardOf(thirdOutput).step === 8) {
-          resumed.write('\r') // keep the inferred window
-          await waitForStep([9], 'the confirmation')
-        }
-        // FI1's whole point is that the first real save is this one. Capture the patch
-        // state *before* `y`, and again after the outcome, before any configured boot
-        // could repair it. Only counts/existence leave this function; never the text.
-        const firstSave = process.env.PROBE_FI1_FIRST_SAVE === '1'
-        const configuredBootBeforeSave = !firstSave
-        const patchBefore = readPatchFacts(home)
-        const beforeSave = thirdOutput.length
-        recordStage(resumedState.timeline, 'save-request')
-        resumed.write('y') // save — and nothing is pressed after this
-        const back = Date.now() + 30_000
-        // The workspace is ready only when the *current visible grid* carries the
-        // composer (boundary + prompt) and the footer cwd chip. The old test read the
-        // accumulated stream, where a cleared dialog and its stale glyphs survive
-        // forever; this one replays the stream into the terminal grid the reader is
-        // actually looking at.
-        const currentFrame = frameReader(() => thirdOutput)
-        let patchAfter = patchBefore
-        const notePatchStages = () => {
-          patchAfter = readPatchFacts(home)
-          if (patchAfter.rowCount > patchBefore.rowCount) recordStage(resumedState.timeline, 'row-insert')
-          if (patchAfter.backupCount > patchBefore.backupCount) recordStage(resumedState.timeline, 'backup')
-        }
-        let sawConfirmation = false
-        while (Date.now() < back) {
-          const frame = await currentFrame()
-          notePatchStages()
-          if (!sawConfirmation && /配置完成/u.test(plain(thirdOutput))) {
-            recordStage(resumedState.timeline, 'confirmation')
-            sawConfirmation = true
-          }
-          if (workspaceFrameReady(frame)) {
-            recordStage(resumedState.timeline, 'current-frame')
-            break
-          }
-          if (resumedState.exit !== undefined) break
-          await delay(100)
-        }
+      if (resumedState.observed === undefined) resumedState.observed = observeChild(resumedState)
+      throw new Error(`timed out waiting for step ${want.join('/')} (${label}); at ${wizardOf(thirdOutput).step}\n--- captured ---\n${safeDetail(wizardOf(thirdOutput).text, 1200, { home: knownHome })}`)
+    }
+    try {
+      const deadline = Date.now() + 60_000
+      while (Date.now() < deadline && wizardOf(thirdOutput).step === 0) await delay(100)
+      check(wizardOf(thirdOutput).step === 1, `a resumed first run opens the wizard at step 1 (at ${wizardOf(thirdOutput).step})`)
+      // A Host-painted wizard frame proves the relay attached; the launcher's own
+      // boot splash cannot paint step 1.
+      if (wizardOf(thirdOutput).step !== 0) recordStage(resumedState.timeline, 'attach')
+      resumed.write('\r') // the highlighted provider
+      await waitForStep([4], 'the key step')
+      resumed.write('\x1b[200~sk-probe-saved-key\x1b[201~') // a key is pasted, not typed
+      await delay(400)
+      resumed.write('\r') // key → models
+      await waitForStep([5], 'the models step')
+      resumed.write('deepseek-v4-pro\r') // a typed list skips the picker
+      // Sized from the installed catalog, this lands on the confirmation; a model it
+      // cannot size gets the context step first. Both are the wizard's own path.
+      await waitForStep([8, 9], 'the context step or the confirmation')
+      if (wizardOf(thirdOutput).step === 8) {
+        resumed.write('\r') // keep the inferred window
+        await waitForStep([9], 'the confirmation')
+      }
+      // FI1's whole point is that the first real save is this one. Capture the patch
+      // state *before* `y`, and again after the outcome, before any configured boot
+      // could repair it. Only counts/existence leave this function; never the text.
+      const firstSave = process.env.PROBE_FI1_FIRST_SAVE === '1'
+      const configuredBootBeforeSave = !firstSave
+      const patchBefore = readPatchFacts(home)
+      const beforeSave = thirdOutput.length
+      recordStage(resumedState.timeline, 'save-request')
+      resumed.write('y') // save — and nothing is pressed after this
+      const back = Date.now() + 30_000
+      // The workspace is ready only when the *current visible grid* carries the
+      // composer (boundary + prompt) and the footer cwd chip. The old test read the
+      // accumulated stream, where a cleared dialog and its stale glyphs survive
+      // forever; this one replays the stream into the terminal grid the reader is
+      // actually looking at.
+      const currentFrame = frameReader(() => thirdOutput)
+      let patchAfter = patchBefore
+      const notePatchStages = () => {
+        patchAfter = readPatchFacts(home)
+        if (patchAfter.rowCount > patchBefore.rowCount) recordStage(resumedState.timeline, 'row-insert')
+        if (patchAfter.backupCount > patchBefore.backupCount) recordStage(resumedState.timeline, 'backup')
+      }
+      let sawConfirmation = false
+      while (Date.now() < back) {
+        const frame = await currentFrame()
         notePatchStages()
         if (!sawConfirmation && /配置完成/u.test(plain(thirdOutput))) {
           recordStage(resumedState.timeline, 'confirmation')
+          sawConfirmation = true
         }
-        // Freeze liveness at the observation, before `finally` stops the child.
-        const observed = resumedState.observed ?? (resumedState.observed = observeChild(resumedState))
-        const frame = await currentFrame()
-        const after = plain(thirdOutput.slice(beforeSave))
-        let host
-        try {
-          host = observeHost(home, sessionId)
-        } catch {
-          host = hostObservation({ expectedSessionId: sessionId })
+        if (workspaceFrameReady(frame)) {
+          recordStage(resumedState.timeline, 'current-frame')
+          break
         }
-        const verdict = resumedSaveVerdict({
-          frameReady: workspaceFrameReady(frame),
-          observed,
-          host,
-        })
-        const { outcome } = verdict
-        saveFacts = {
-          firstSave,
-          configuredBootBeforeSave,
-          before: patchBefore,
-          after: patchAfter,
-          delta: patchDelta(patchBefore, patchAfter),
-          host: { ...host, observedAfterLauncherExit: resumedState.exit !== undefined },
-          outcome,
-        }
-        check(verdict.frameReady,
-          `the workspace frame is ready after the save (current-frame 目录 + composer; ${JSON.stringify(safeRowsDetail(frame, 4, { home: knownHome }))})`)
-        // The FI1 success gate is the attached launcher, independently observed. A
-        // surviving Host process or a retained frame is not the user's connection.
-        const launcherWord = verdict.launcherAlive === true
-          ? 'alive'
-          : verdict.launcherAlive === false
-            ? `exited ${observed.exit?.exitCode ?? 'unknown'}`
-            : 'unknown'
-        check(verdict.launcherAlive === true,
-          `the resumed TUI's PTY launcher is alive after the save (${outcome}; launcher ${launcherWord}; host ${host.identity}/${host.alive})`)
-        check(verdict.hostNotDead,
-          `the Host was observed gone after the save (${outcome})`)
-        check(frame.some(row => /^\s*(?:❯|>)(?:\s|$)/u.test(row)),
-          `the workspace composer comes back on its own after the save (${JSON.stringify(safeRowsDetail(frame, 4, { home: knownHome }))})`)
-        check(!/安装向导\s*9\/9/u.test(after), 'and the wizard is not still on screen')
-        check(/配置完成/u.test(plain(thirdOutput)), 'the confirmation reaches the transcript, not just the Screen')
-        successLines.push('resumed first run: wizard saved on step 9, workspace back with no extra keypress')
-      } catch (error) {
-        problems.push(error instanceof Error ? error.message : String(error))
-      } finally {
-        stopChild(resumedState)
-        // The saved key is this phase's own doing: put the home back unconfigured, or
-        // the next run of this probe skips phase 1 as "already configured".
-        if (previousCredential === undefined) rmSync(credentialFile, { force: true })
-        else writeFileSync(credentialFile, previousCredential, { mode: 0o600 })
+        if (resumedState.exit !== undefined) break
+        await delay(100)
       }
+      notePatchStages()
+      if (!sawConfirmation && /配置完成/u.test(plain(thirdOutput))) {
+        recordStage(resumedState.timeline, 'confirmation')
+      }
+      // Freeze liveness at the observation, before `finally` stops the child.
+      const observed = resumedState.observed ?? (resumedState.observed = observeChild(resumedState))
+      const frame = await currentFrame()
+      const after = plain(thirdOutput.slice(beforeSave))
+      let host
+      try {
+        host = observeHost(home, sessionId)
+      } catch {
+        host = hostObservation({ expectedSessionId: sessionId })
+      }
+      const frameFacts = workspaceFrameFacts(frame)
+      const verdict = resumedSaveVerdict({
+        frameReady: workspaceFrameReady(frame),
+        observed,
+        host,
+      })
+      const { outcome } = verdict
+      saveFacts = {
+        firstSave,
+        configuredBootBeforeSave,
+        before: patchBefore,
+        after: patchAfter,
+        delta: patchDelta(patchBefore, patchAfter),
+        host: { ...host, observedAfterLauncherExit: resumedState.exit !== undefined },
+        outcome,
+      }
+      check(verdict.frameReady,
+        `the workspace frame is ready after the save (composer=${frameFacts.composerVisible} ` +
+        `cwdChip=${frameFacts.cwdChipVisible} footer=${frameFacts.footerVisible} ` +
+        `wizardGone=${frameFacts.wizardGone}; ${JSON.stringify(safeRowsDetail(frame, 4, { home: knownHome }))})`)
+      // The FI1 success gate is the attached launcher, independently observed. A
+      // surviving Host process or a retained frame is not the user's connection.
+      const launcherWord = verdict.launcherAlive === true
+        ? 'alive'
+        : verdict.launcherAlive === false
+          ? `exited ${observed.exit?.exitCode ?? 'unknown'}`
+          : 'unknown'
+      check(verdict.launcherAlive === true,
+        `the resumed TUI's PTY launcher is alive after the save (${outcome}; launcher ${launcherWord}; host ${host.identity}/${host.alive})`)
+      check(verdict.hostNotDead,
+        `the Host was not verified dead after the save (${outcome})`)
+      check(frame.some(row => /^\s*(?:❯|>)(?:\s|$)/u.test(row)),
+        `the workspace composer comes back on its own after the save (${JSON.stringify(safeRowsDetail(frame, 4, { home: knownHome }))})`)
+      check(!/安装向导\s*9\/9/u.test(after), 'and the wizard is not still on screen')
+      check(/配置完成/u.test(plain(thirdOutput)), 'the confirmation reaches the transcript, not just the Screen')
+      check(plain(thirdOutput).includes(history), 'the saved workspace contains the resumed session history')
+      successLines.push('resumed first run: wizard saved on step 9, workspace back with no extra keypress')
+    } catch (error) {
+      problems.push(error instanceof Error ? error.message : String(error))
+    } finally {
+      // The saved key is this phase's own doing: put the home back unconfigured, or
+      // the next run of this probe skips phase 1 as "already configured". Same rule
+      // as the configured boot — the observation of the exit comes first.
+      await stopChild(resumedState, {
+        onConfirmed: () => {
+          if (previousCredential === undefined) rmSync(credentialFile, { force: true })
+          else writeFileSync(credentialFile, previousCredential, { mode: 0o600 })
+        },
+      })
     }
   }
 

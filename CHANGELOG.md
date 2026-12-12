@@ -10,13 +10,82 @@
 
 ---
 
-## 0.9.1-rc.1 — 发布候选（未发布）
+## 0.9.1-rc.2 — 发布候选（冻结于 2026-12-10）
+
+发版说明：[docs/release-notes-0.9.1-rc.2.md](docs/release-notes-0.9.1-rc.2.md)。
+
+`0.9.1-rc.2` 是 `0.9.1-rc.1` 的收口候选，**冻结于 2026-12-10，冻结时尚未发布**；
+package identity 为 `0.9.1-rc.2`。预期通道为 GitHub prerelease 与 npm dist-tag
+`next`，`latest` 保持 `0.9.0`；发布后的实际通道与读回以对应 Release 单为准，发布产物
+不因发布结果回写。相对 rc.1：不改运行时产品逻辑；收口 Esc 时序、探针生命周期登记、严格安全
+凭证、EPERM 清理硬门禁与脱敏诊断，并保留 RC1 来源归属记录；Windows 打包冒烟与
+Admission / launcher 根因仍为 `ROOT_CAUSE_OPEN`。
+
+> **冻结时状态（2026-12-10）**：B2 首保存修复尚未合并；Windows packed-artifact smoke 根因
+> 开放；rc.2 未发布。以下段落在冻结后补入，均标注日期，不改写上述冻结事实。
+
+> **2026-12-11 后冻结更新**：PR #127 合并为 `3643d6d`（修复源 `cd28dc1`），B2 首保存修复
+> 关闭（`HIGH_CONFIDENCE`，受控 EPIPE 复现 + 真实历史会话验证 + 远端完整 CI）；
+> packed-artifact smoke 修复后通过；post-merge CI `48740874060` 16/16 PASS。
+> 远程诊断 admission 路径的残余风险（`SPOOL_FAILED` → 单次上传标记 blocked）仍为
+> `INCONCLUSIVE`，Owner 裁定为本次 RC 非发布阻断项，详见发版说明。
+
+### Changed
+
+- **版本身份**：`package.json` 与 lockfile 根版本 `0.9.1-rc.1` → `0.9.1-rc.2`；
+  九 Host 并集、根 peer 窗口与 `dshReleases` 不变。
+
+### Fixed
+
+- **完成列表的 Esc 时序**：`P6` / `N6` 不再用固定 `tick(140)` 赌 Esc 释放，改为有界
+  状态等待；新增延迟调度器下的 RED/GREEN 与“事件永不到达”负控。产品侧 30 ms guard /
+  60 ms hold 契约未改。
+- **探针自持子进程的 teardown**：`stopOwnedChild` 观察后 kill 并等待退出事件（5 s 上界），
+  超时如实上报而不是静默通过；三处 teardown 调用点改为 `await`，凭据恢复与临时 Home
+  清理因此在子进程真正退出之后才发生。
+- **Headless Host 首保存的输出归属（后冻结补入，PR #127）**：已连接 Relay 时保存帧只经
+  DisplayHost 送达 Relay；Headless Host 不再回退写本地 stdout，因此本地 stdout 已关闭时
+  不再触发 EPIPE/hangup，首保存后工作区与历史会话留在原处。显式 `/exit`、`goodbye`、
+  Host 退出码与 Session Lock 语义未改。修复源 `cd28dc1a`，合并提交 `3643d6d6`；
+  Post-merge CI `48740874060` 16/16 PASS。原始 CI 的 stdout 错误事件仍未被直接捕获，
+  此处不把它写成已观测确认的因果链。
+
+### Internal
+
+- **探针生命周期正向登记（R3）**：子进程 spawn 成功即登记为“未确认退出”，只有退出
+  事件能解除；spawn / 事件绑定 / 初始化 / teardown 异常会把合同标为不可证明，空台账
+  不再生成安全凭证。覆盖 setup probe 三处子进程调用点。
+- **严格安全凭证解析（R3）**：schema、字段存在性、类型与状态一致性缺一不可；缺失
+  字段、`unrecordable` 非空却声明 safe、`unconfirmed` 类型错误均不授权清理；迟到退出
+  不能洗掉未确认 teardown。
+- **EPERM 清理硬门禁与脱敏诊断（R2）**：主 Probe 成功但外层清理失败时门禁非零、保留
+  原始退出码，并写 `.ci-diagnostics` 脱敏附件（目标固定为 `<probe-home>`、持有者
+  `UNKNOWN`、只记录 errno / 错误类）；安全清理只接受正向凭证。
+- **范围声明**：以上均为测试与探针（`scripts/**`、`tests/**`）收口，不新增用户功能、
+  不修改 `src/**` 产品运行时、不改矩阵 / 超时 / 锁身份 / 精确数量断言。
+
+### Docs
+
+- **RC1 来源归属更正记录**：`0.9.1-rc.1` 的 cut 提交作者曾误用映射到第三方账号的
+  noreply 地址，已改写为 `DSH <dsh@local>`（树与提交消息不变，`main` 由 `527cf89`
+  指向 `c14e01a`，tag 重建）；RC1 的历史证据、CI 结论与 npm 工件不被重写。
+- **npm `gitHead` 不一致保留披露**：`0.9.1-rc.1` 的 npm 工件 `gitHead`
+  `7d8bb62681ad0e798bef36cef9df23d98423aa2b` 与 RC1 源码不同，问题仍未解决，不在本候选
+  中伪装修复。
+
+---
+
+## 0.9.1-rc.1 — 已发布预发布 / 历史（2026-12-07）
 
 发版说明：[docs/release-notes-0.9.1-rc.1.md](docs/release-notes-0.9.1-rc.1.md)。
 
-`0.9.1-rc.1` 是 0.9.1 维护线的首个发布候选，**尚未发布**；package identity 为
-`0.9.1-rc.1`。预期通道为 GitHub prerelease 与 npm dist-tag `next`，`latest` 保持
-`0.9.0`。本候选不改运行时源码，只更新版本身份、发布材料与回归测试。
+`0.9.1-rc.1` 已于 2026-12-07 发布为 GitHub Pre-release（release id `471935812`），
+并作为 npm dist-tag `next`；`latest` 保持 `0.9.0`。以下保留发布准备阶段的记录，
+不重写已发布工件与历史证据。本候选不改运行时源码，只更新版本身份、发布材料与回归测试。
+
+发布回执（读回）：tag object `4a4def4f9dba5a562c7fe08625cefa529daecab9` 指向 commit
+`c14e01a79d2379a3b7d7163d81877243769012cc`；npm `0.9.1-rc.1` shasum
+`88bfe939a183a5dffb8889b9860526c50d3b2184`、306 files。
 
 ### Changed
 

@@ -26,9 +26,9 @@
  *
  * @module dsh-ssh-tui/scripts/probe-diagnostics
  */
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { arch, platform, release } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import process from 'node:process'
 import { spawnSync } from 'node:child_process'
 
@@ -225,7 +225,28 @@ export function safeRowsDetail(rows, count, { home } = {}) {
  * of those rows even though its glyphs are still in the transcript.
  */
 export function workspaceFrameReady(rows) {
-  if (!Array.isArray(rows) || rows.length === 0) return false
+  return workspaceFrameFacts(rows).ready
+}
+
+/**
+ * The individual facts behind `workspaceFrameReady`.
+ *
+ * The runner's locale decides the cwd chip's label (`目录:` or `dir:`), so a
+ * probe that only accepted the Chinese form reported a missing frame on an
+ * English Host. The parts are reported separately so a failure names the one
+ * that is actually absent instead of collapsing everything into "not ready".
+ * @param rows - the current visible grid, bottom row last.
+ * @returns the ready verdict plus each component fact.
+ */
+export function workspaceFrameFacts(rows) {
+  const facts = {
+    ready: false,
+    composerVisible: false,
+    cwdChipVisible: false,
+    footerVisible: false,
+    wizardGone: true,
+  }
+  if (!Array.isArray(rows) || rows.length === 0) return facts
   const lines = rows.map(row => stripTerminalControls(row).replace(/\s+$/u, ''))
   let composer = -1
   for (let index = 0; index < lines.length - 1; index += 1) {
@@ -234,17 +255,23 @@ export function workspaceFrameReady(rows) {
       break
     }
   }
-  if (composer === -1) return false
+  facts.composerVisible = composer !== -1
+  if (composer === -1) return facts
+  // `目录:` in zh, `dir:` in en — the footer label follows the run's locale.
+  const cwdChip = /(?:目录|dir)\s*[:：]/u
   let footer = -1
   for (let index = lines.length - 1; index > composer; index -= 1) {
-    if (/目录\s*[:：]/u.test(lines[index])) {
+    if (cwdChip.test(lines[index])) {
       footer = index
       break
     }
   }
-  if (footer === -1) return false
+  facts.cwdChipVisible = footer !== -1
   // The footer is the last or second-to-last visible row (the stats row sits above it).
-  return footer >= lines.length - 2
+  facts.footerVisible = footer >= lines.length - 2
+  facts.wizardGone = !lines.some(line => /安装向导\s*\d+\/\d+/u.test(line))
+  facts.ready = facts.cwdChipVisible && facts.footerVisible
+  return facts
 }
 
 /**
@@ -741,4 +768,412 @@ export function writeDiagnosticBundle({
   write('transcript.txt', transcriptText)
   write('versions.txt', versionsText)
   return { dir: runDir, files: ['diagnostics.json', 'screen.txt', 'transcript.txt', 'versions.txt'] }
+}
+
+/**
+ * Stop a child the probe owns, and wait until it is actually gone.
+ *
+ * The pre-fix shape observed the child, marked teardown and called `kill()`
+ * without waiting. On Windows that let the probe process exit while the pty child
+ * still held the synthetic home's handles (CI run 47971006753 attempt 1:
+ * `could not remove … EPERM`), and a teardown that never finished could not be
+ * told apart from one that did.
+ *
+ * The exit *event* is the authority, never `kill(pid, 0)`: a pid can be recycled,
+ * and a probe that trusts it can report a stranger's process as its own child.
+ * The wait is bounded; a bound that expires is reported (`timedOut`,
+ * `state.teardownTimedOut`) rather than thrown, so a caller's original assertion
+ * still speaks first.
+ *
+ * Scope: only the child the probe spawned. A persistent resume Host is not this
+ * function's to stop, and nothing here signals by pid.
+ */
+export async function stopOwnedChild(state, options = {}) {
+  const timeoutMs = options.timeoutMs ?? 5_000
+  const sleep = options.delay ?? (ms => new Promise(resolve => setTimeout(resolve, ms)))
+  const now = options.now ?? Date.now
+  if (state.observed === undefined) state.observed = observeChild(state)
+  markTeardown(state)
+  try { state.child.kill() } catch { /* already gone */ }
+  const deadline = now() + timeoutMs
+  while (state.exit === undefined && now() < deadline) await sleep(20)
+  const exited = state.exit !== undefined
+  state.teardownTimedOut = !exited
+  return { exited, timedOut: !exited, ...(state.exit === undefined ? {} : { exit: state.exit }) }
+}
+
+/**
+ * The verdict a probe records before the outer harness may remove its synthetic
+ * home.
+ *
+ * R2/P0. The previous rule was "remove unless a danger marker exists", which makes
+ * *absence of a negative* mean permission: a marker write that failed left no
+ * marker, and the harness deleted the directory anyway. The rule is now positive —
+ * the harness removes the home only when a verdict on disk proves the teardown
+ * safe. A declaration is written before anything is spawned and says `false`, so a
+ * probe that dies, hangs, or cannot write its final verdict can only ever leave
+ * "not proven safe" behind.
+ */
+export const HOME_VERDICT_FILE = '.probe-home-verdict.json'
+export const HOME_VERDICT_SCHEMA = 'dsh-ssh-tui/probe-home-verdict/v1'
+
+/** Probe labels come from internal phase names; anything else is not echoed. */
+const SAFE_LABEL = /^[a-z0-9][a-z0-9-]{0,31}$/u
+/** A key shape must never survive the label whitelist either: `sk-secret` matches
+ *  the character class but is not a phase name, so the shape is rejected too. */
+const KEY_SHAPE = /\bsk-[A-Za-z0-9][A-Za-z0-9_-]{5,}\b/u
+const SAFE_SCRIPT = /^[a-z0-9][a-z0-9-]{0,63}\.mjs$/u
+
+function safeLabel(value) {
+  if (typeof value !== 'string') return 'unknown'
+  if (KEY_SHAPE.test(value)) return 'unknown'
+  return SAFE_LABEL.test(value) ? value : 'unknown'
+}
+
+function safeScriptName(value) {
+  return typeof value === 'string' && SAFE_SCRIPT.test(basename(value)) ? basename(value) : 'unknown'
+}
+
+/** An `errno`-style code only; never a message, which can quote a path. */
+function errorClassOf(error) {
+  if (error === null || typeof error !== 'object') return 'UNKNOWN'
+  const code = error.code
+  return typeof code === 'string' && /^[A-Z0-9_]{1,32}$/u.test(code) ? code : 'UNKNOWN'
+}
+
+/** Fresh, empty facts for one probe run. */
+export function createHomeContract(home) {
+  return { home, owned: [], unconfirmed: [], unrecordable: [] }
+}
+
+/**
+ * Write the pessimistic declaration. Called before the probe spawns anything, so a
+ * failure here cannot lose evidence: the home is still untouched at this point.
+ */
+export function declareHomeContract(contract, options = {}) {
+  const writeFile = options.writeFile ?? writeFileSync
+  if (typeof contract?.home !== 'string') return { ok: false, errorClass: 'NO_HOME' }
+  try {
+    writeFile(join(contract.home, HOME_VERDICT_FILE), `${JSON.stringify({
+      schema: HOME_VERDICT_SCHEMA,
+      state: 'declared',
+      safeToDiscard: false,
+      owned: [],
+      unconfirmed: [],
+      unrecordable: ['declaration'],
+    }, null, 2)}\n`, { mode: 0o600 })
+    return { ok: true }
+  } catch (error) {
+    // The declaration is the pessimistic baseline: a run that never durably
+    // declared must not be able to upgrade itself to "safe" in its finally
+    // block. Poison the contract so the final write stays unsafe too.
+    if (Array.isArray(contract.unrecordable)) contract.unrecordable.push('declaration')
+    return { ok: false, errorClass: errorClassOf(error) }
+  }
+}
+
+/**
+ * Write the final verdict. A failure here is not a hole: the pessimistic
+ * declaration is still on disk and still says `false`, which is exactly the
+ * answer the harness must act on.
+ */
+export function finishHomeContract(contract, options = {}) {
+  const writeFile = options.writeFile ?? writeFileSync
+  if (typeof contract?.home !== 'string') return { written: false, reason: 'no-home' }
+  const owned = [...new Set(contract.owned.map(safeLabel))]
+  const unconfirmed = [...new Set(contract.unconfirmed.map(safeLabel))]
+  const unrecordable = [...new Set(contract.unrecordable.map(safeLabel))]
+  const verdict = {
+    schema: HOME_VERDICT_SCHEMA,
+    state: 'final',
+    safeToDiscard: unconfirmed.length === 0 && unrecordable.length === 0,
+    owned,
+    unconfirmed,
+    unrecordable,
+  }
+  try {
+    writeFile(join(contract.home, HOME_VERDICT_FILE), `${JSON.stringify(verdict, null, 2)}\n`, { mode: 0o600 })
+    return { written: true, verdict }
+  } catch (error) {
+    return { written: false, reason: 'unrecordable', errorClass: errorClassOf(error), verdict }
+  }
+}
+
+/**
+ * Register one child in the run's lifecycle ledger at the moment it exists.
+ *
+ * R3/P0. The ledger used to be written only by the teardown helper, so a phase
+ * that threw between `spawn()` and that call left it empty — and an empty ledger
+ * was indistinguishable from "nothing was ever owned" when the final verdict was
+ * written. A claim is unconfirmed by default; only the observed exit event
+ * confirms it. There is deliberately no way to clear it from anywhere else.
+ *
+ * @returns a handle whose `confirm()` must be wired to the child's exit event.
+ */
+export function claimOwnedChild(contract, label) {
+  const name = safeLabel(label)
+  if (contract === null || typeof contract !== 'object' ||
+    !Array.isArray(contract.owned) || !Array.isArray(contract.unconfirmed) ||
+    !Array.isArray(contract.unrecordable)) {
+    throw new Error('the home contract ledger is unavailable')
+  }
+  contract.owned.push(name)
+  contract.unconfirmed.push(name)
+  let confirmed = false
+  return {
+    label: name,
+    confirm() {
+      if (confirmed) return
+      confirmed = true
+      const at = contract.unconfirmed.indexOf(name)
+      if (at !== -1) contract.unconfirmed.splice(at, 1)
+    },
+  }
+}
+
+/**
+ * Spawn one probe child under the lifecycle contract, in the only safe order:
+ * spawn → claim → bind events.
+ *
+ * R3/P0. Binding used to happen before registration, so a throw from `onData`
+ * skipped registration entirely, no teardown ran, and the final verdict was
+ * still `safeToDiscard: true`. A failure in `spawn` (which may still have left an
+ * OS process behind) or in event binding now poisons the contract as well; the
+ * caller keeps its own state building on top of the returned child.
+ */
+export function startTrackedChild({ contract, label, spawn, onData, onExit } = {}) {
+  const name = safeLabel(label)
+  let child
+  try {
+    if (typeof spawn !== 'function') throw new Error('no spawn function')
+    child = spawn()
+  } catch (error) {
+    if (Array.isArray(contract?.unrecordable)) contract.unrecordable.push('spawn')
+    throw error
+  }
+  const claim = claimOwnedChild(contract, name)
+  try {
+    child.onExit?.((event = {}) => {
+      // The exit event is the only confirmation; it is recorded before the
+      // caller's own observer runs so a throwing observer cannot resurrect it.
+      claim.confirm()
+      onExit?.(event)
+    })
+    if (typeof onData === 'function') child.onData(onData)
+  } catch (error) {
+    if (Array.isArray(contract.unrecordable)) contract.unrecordable.push('bind')
+    throw error
+  }
+  return { child, claim }
+}
+
+/**
+ * Classify what is on disk. `absent` is the only case that is not a verdict at all
+ * — it belongs to the probes that have no teardown contract — and the harness keeps
+ * its legacy behaviour for it. Everything else must be proven safe, or the home is
+ * kept.
+ *
+ * R3/P1. The proof is strict now: every lifecycle field must be present and an
+ * array of internal phase labels, `safeToDiscard` must be a boolean, and a final
+ * `safeToDiscard: true` is only proof when both `unconfirmed` and `unrecordable`
+ * are empty. A missing field is not an empty one, and a contradiction is not a
+ * proof.
+ */
+export function readHomeVerdict(home, options = {}) {
+  const exists = options.exists ?? existsSync
+  const readFile = options.readFile ?? readFileSync
+  if (typeof home !== 'string') return { state: 'absent' }
+  const path = join(home, HOME_VERDICT_FILE)
+  try {
+    if (!exists(path)) return { state: 'absent' }
+  } catch {
+    return { state: 'unreadable', reason: 'existence-check-failed' }
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(readFile(path, 'utf8'))
+  } catch {
+    return { state: 'unreadable', reason: 'unparseable' }
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { state: 'unreadable', reason: 'schema' }
+  }
+  if (parsed.schema !== HOME_VERDICT_SCHEMA) {
+    return { state: 'unreadable', reason: 'schema' }
+  }
+  if (parsed.state !== 'declared' && parsed.state !== 'final') {
+    return { state: 'unreadable', reason: 'state' }
+  }
+  if (typeof parsed.safeToDiscard !== 'boolean') {
+    return { state: 'unreadable', reason: 'safe-to-discard' }
+  }
+  const fields = {}
+  for (const name of ['owned', 'unconfirmed', 'unrecordable']) {
+    const value = parsed[name]
+    if (!Array.isArray(value)) return { state: 'unreadable', reason: `field-${name}` }
+    if (value.some(entry =>
+      typeof entry !== 'string' || !SAFE_LABEL.test(entry) || KEY_SHAPE.test(entry))) {
+      return { state: 'unreadable', reason: `field-${name}` }
+    }
+    fields[name] = [...new Set(value.map(safeLabel))]
+  }
+  const verdict = { owned: fields.owned, unconfirmed: fields.unconfirmed }
+  if (parsed.state === 'final' && parsed.safeToDiscard === true) {
+    if (fields.unconfirmed.length > 0) {
+      return { state: 'unsafe', reason: 'not-proven-safe', verdict }
+    }
+    if (fields.unrecordable.length > 0) {
+      return { state: 'unsafe', reason: 'contradictory', verdict }
+    }
+    return { state: 'safe', verdict }
+  }
+  return {
+    state: 'unsafe',
+    reason: parsed.state === 'final' ? 'not-proven-safe' : 'declared-only',
+    verdict,
+  }
+}
+
+/**
+ * A cleanup-only failure: the probe proved its own work, and the outer harness
+ * could not remove the synthetic home.
+ *
+ * CI uploads `.ci-diagnostics/` only when the job fails, so without this a
+ * cleanup-only red carried no evidence at all. The packet records what is known and
+ * marks the rest UNKNOWN: the holder of the directory is **not** inferred from a pid
+ * or a process name, because no verified handle-ownership source is read.
+ */
+export function writeCleanupDiagnostic(options = {}) {
+  const {
+    home,
+    phase = 'cleanup-failed',
+    probeExitCode = 0,
+    probeScript,
+    verdict,
+    cleanup = {},
+    dir = process.env.PROBE_DIAG_DIR ?? join(process.cwd(), '.ci-diagnostics'),
+    now = () => new Date(),
+    pid = process.pid,
+    writeFile = writeFileSync,
+    mkdir = mkdirSync,
+  } = options
+  const at = now()
+  const stamp = at.toISOString().replace(/[:.]/gu, '')
+  const runDir = join(dir, `probe-home-cleanup-${stamp}-${pid}`)
+  const scrub = value => (typeof value === 'string' && typeof home === 'string' && home !== ''
+    ? value.replaceAll(home, '<probe-home>')
+    : (typeof value === 'string' ? value : ''))
+  const document = {
+    schema: 'dsh-ssh-tui/probe-home-cleanup/v1',
+    phase,
+    createdAt: at.toISOString(),
+    probe: {
+      script: safeScriptName(probeScript),
+      exitCode: typeof probeExitCode === 'number' ? probeExitCode : 'UNKNOWN',
+      pid: typeof pid === 'number' ? pid : 'UNKNOWN',
+    },
+    teardown: {
+      verdict: typeof verdict?.state === 'string' ? verdict.state : 'absent',
+      reason: typeof verdict?.reason === 'string' && SAFE_LABEL.test(verdict.reason) ? verdict.reason : 'none',
+      safeToDiscard: verdict?.state === 'safe',
+      owned: Array.isArray(verdict?.verdict?.owned) ? verdict.verdict.owned.map(safeLabel) : [],
+      unconfirmed: Array.isArray(verdict?.verdict?.unconfirmed) ? verdict.verdict.unconfirmed.map(safeLabel) : [],
+    },
+    cleanup: {
+      // What failed to be removed, stated as a fixed token: the real path never
+      // leaves the run, and the packet is public by construction.
+      target: typeof home === 'string' && home !== '' ? '<probe-home>' : 'UNKNOWN',
+      outcome: cleanup.outcome === 'still-present' ? 'still-present' : 'UNKNOWN',
+      errorClass: errorClassOf(cleanup.error),
+      errno: typeof cleanup.error?.errno === 'number' ? cleanup.error.errno : 'UNKNOWN',
+      syscall: typeof cleanup.error?.syscall === 'string' && SAFE_LABEL.test(cleanup.error.syscall)
+        ? cleanup.error.syscall
+        : 'UNKNOWN',
+      message: scrub(cleanup.error?.message),
+    },
+    holder: {
+      identity: 'UNKNOWN',
+      basis: 'no verified handle-ownership source was read; the holder is not inferred from a pid or a process name',
+    },
+    runtime: { platform: platform(), release: release(), arch: arch(), node: process.version },
+  }
+  // Fail closed: a payload that still quotes the synthetic home, a key shape or a
+  // raw escape is reduced to class-only facts rather than written.
+  const forbidden = [home, 'sk-', '\x1b'].filter(value => typeof value === 'string' && value !== '')
+  const unsafe = text => forbidden.some(value => text.includes(value))
+  let payload = document
+  let jsonText = `${JSON.stringify(payload, null, 2)}\n`
+  if (unsafe(JSON.stringify(payload))) {
+    payload = { ...payload, cleanup: { ...payload.cleanup, message: '<withheld: unsafe to publish>' } }
+    jsonText = `${JSON.stringify(payload, null, 2)}\n`
+  }
+  if (unsafe(JSON.stringify(payload))) {
+    payload = {
+      schema: document.schema,
+      phase: document.phase,
+      createdAt: document.createdAt,
+      holder: document.holder,
+      runtime: document.runtime,
+      withheld: 'derived fields could not be proven safe to publish',
+    }
+    jsonText = `${JSON.stringify(payload, null, 2)}\n`
+  }
+  const summaryText = [
+    `phase: ${payload.phase ?? document.phase}`,
+    `probe: ${document.probe.script} exitCode=${document.probe.exitCode} pid=${document.probe.pid}`,
+    `teardown: ${document.teardown.verdict}/${document.teardown.reason} safeToDiscard=${document.teardown.safeToDiscard}`,
+    `owned: ${document.teardown.owned.join(',') || 'none'}`,
+    `unconfirmed: ${document.teardown.unconfirmed.join(',') || 'none'}`,
+    `cleanup: ${document.cleanup.outcome} class=${document.cleanup.errorClass} errno=${document.cleanup.errno} syscall=${document.cleanup.syscall}`,
+    `holder: ${document.holder.identity} (${document.holder.basis})`,
+    `runtime: ${document.runtime.platform} ${document.runtime.release} ${document.runtime.arch} node ${document.runtime.node}`,
+    '',
+  ].join('\n')
+  try {
+    mkdir(runDir, { recursive: true })
+    writeFile(join(runDir, 'cleanup.json'), jsonText, { mode: 0o600 })
+    writeFile(join(runDir, 'cleanup.txt'), summaryText, { mode: 0o600 })
+    return { dir: runDir, files: ['cleanup.json', 'cleanup.txt'] }
+  } catch (error) {
+    return { error: errorClassOf(error) }
+  }
+}
+
+/**
+ * Caller-side half of an owned-child teardown.
+ *
+ * `stopOwnedChild` reports `{ exited: false, timedOut: true }` when the exit event
+ * never arrives. The callers used to discard that value: they restored the
+ * credential fixture and let a later phase run on the same home while the child
+ * they had spawned might still be alive. That is why "the credentials are restored
+ * only after the child is gone" and "a teardown that never finished is a failed
+ * gate" were claims about code nobody executed (independent review of 8846369).
+ *
+ * The branch is the contract. `onConfirmed` runs only after an observed exit and
+ * `onUnconfirmed` only when there was none, so a caller cannot touch the fixture
+ * over a child it never saw leave. An unconfirmed teardown records one sanitised
+ * problem in the caller's own list: every later phase guards on
+ * `problems.length === 0`, so that single entry also keeps the next phase off the
+ * same home and fails the gate without a second rule to forget.
+ */
+export async function stopOwnedPhase(state, options = {}) {
+  const { problems, facts, label = 'owned', onConfirmed, onUnconfirmed, timeoutMs = 5_000, ...rest } = options
+  const result = await stopOwnedChild(state, { ...rest, timeoutMs })
+  const confirmed = result.exited === true
+  facts?.owned.push(label)
+  if (confirmed) {
+    await onConfirmed?.(result)
+  } else {
+    facts?.unconfirmed.push(label)
+    // R3: a late exit event must not erase the fact that this teardown was never
+    // confirmed. The unconfirmed entry is cleared by a real exit (as designed),
+    // but this record is permanent for the run, so the home stays as evidence.
+    if (Array.isArray(facts?.unrecordable)) facts.unrecordable.push(label)
+    problems?.push(
+      `${label} probe child teardown was not confirmed: no exit event arrived within ` +
+      `${timeoutMs} ms after one kill, so the fixture was kept and no later phase ran on it`,
+    )
+    await onUnconfirmed?.(result)
+  }
+  return { ...result, confirmed, mayTouchHome: confirmed }
 }

@@ -28,7 +28,29 @@ import assert from 'node:assert/strict'
 
 import { setLocale } from '../lib/i18n/index.js'
 import { SshTui } from '../lib/tui.js'
-import { tick } from './wait.mjs'
+import { tick, waitFor } from './wait.mjs'
+
+/**
+ * Run `body` with every timer delayed by `ms`.
+ *
+ * The Escape path is a chain of two timers — the 30 ms input guard, then the
+ * 60 ms reader hold — so "wait 140 ms and assert" is a deadline, not an event.
+ * A loaded CI leg delays the chained callback past the deadline and the
+ * assertion reads the pre-Escape state (main run 47771057234 attempt 1, job
+ * 146467374294, failed exactly that way: D2b expected `dismissed`, actual
+ * `listed`; attempt 2 of the same SHA passed). Delaying every timer by a fixed
+ * amount reproduces that in one process, deterministically, instead of hoping
+ * for a slow runner.
+ */
+async function withDelayedTimers(ms, body) {
+  const realSetTimeout = globalThis.setTimeout
+  globalThis.setTimeout = (fn, delay = 0, ...args) => realSetTimeout(fn, delay + ms, ...args)
+  try {
+    return await body()
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+  }
+}
 
 setLocale('zh')
 
@@ -150,8 +172,13 @@ test('D2b FIXED: Esc dismisses the list, and it stays dismissed until the draft 
   typeDraft(tui, '/')
   assert.equal(tui.completion.visible, true)
   tui.handleData(Buffer.from('\x1b'))
-  // A lone Escape is held for 60 ms before the Reader frames it.
-  await tick(140)
+  // A lone Escape is held for 60 ms before the Reader frames it, behind the 30 ms
+  // input guard. Waiting for the state is the assertion: a fixed deadline here is
+  // a race on a loaded runner (see the timing case below).
+  await waitFor(() => tui.completion.phase === 'dismissed', {
+    describe: 'the Reader to release the held Escape',
+    timeoutMs: 2_000,
+  })
   assert.equal(tui.completion.phase, 'dismissed')
   assert.equal(tui.completion.dismissedFor, '/')
   assert.equal(tui.completion.items.length, 0)
@@ -162,6 +189,38 @@ test('D2b FIXED: Esc dismisses the list, and it stays dismissed until the draft 
   assert.equal(tui.input, '/m')
   assert.equal(tui.completion.visible, true, 'a real draft change re-lists the new query')
   assert.ok(listRows(paint(tui)).length > 0)
+})
+
+test('D2b TIMING: a delayed scheduler exposes the deadline race, and the bounded wait survives it', async () => {
+  // Two controls in one case, both deterministic:
+  //   - the old shape (`await tick(140)` then assert) reads `listed` because the
+  //     chained 30 ms + 60 ms timers land after the deadline;
+  //   - the fixed shape waits for the state it asserts, under the same delay.
+  await withDelayedTimers(90, async () => {
+    const stale = makeTui()
+    typeDraft(stale, '/')
+    stale.handleData(Buffer.from('\x1b'))
+    await tick(140)
+    assert.equal(stale.completion.phase, 'listed', 'the raw deadline still sees the pre-release state')
+
+    const tui = makeTui()
+    typeDraft(tui, '/')
+    tui.handleData(Buffer.from('\x1b'))
+    await waitFor(() => tui.completion.phase === 'dismissed', {
+      describe: 'the Reader to release the held Escape under a delayed scheduler',
+      timeoutMs: 4_000,
+    })
+    assert.equal(tui.completion.dismissedFor, '/')
+    assert.equal(tui.completion.items.length, 0)
+    assert.equal(listRows(paint(tui)).length, 0, 'the release dismissed the list')
+  })
+})
+
+test('D2b TIMING: the condition wait fails loudly instead of passing silently', async () => {
+  await assert.rejects(
+    waitFor(() => false, { describe: 'a state that never arrives', timeoutMs: 80 }),
+    /timed out waiting for a state that never arrives/u,
+  )
 })
 
 test('D1 FIXED: a paste materializes the list before the next unit, without a paint', () => {

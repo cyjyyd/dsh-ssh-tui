@@ -39,6 +39,7 @@ import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 
+import { readHomeVerdict, writeCleanupDiagnostic } from './probe-diagnostics.mjs'
 const require = createRequire(import.meta.url)
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..')
 const CLI = require.resolve('@deepseek-ai/dsh/lib/bin.js')
@@ -278,17 +279,117 @@ export function packCheckout({ repo = REPO, log = console.log } = {}) {
   return join(dir, tarball)
 }
 
-/** Kill whatever host the probe left behind, then drop the home. */
-function discardHome(home, log = console.log) {
+/** Kill whatever host the probe left behind, then drop the home.
+ *  @returns `{ removed: true }`, or `{ removed: false, error }` when something still holds it. */
+function discardHome(home, log = console.log, remove = rmSync) {
   try {
-    rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+    // Patient, bounded retries. Windows can hold the directory for a moment after
+    // the last owner exits — a Defender scan of the files just written, or a
+    // handle released late — and three retries (~0.6 s) were measured short:
+    // run 48812546426 job test-windows (0.2.2-rc.1) reported
+    // `teardown: safe/none safeToDiscard=true`, all three owned children verified
+    // dead, and still got EPERM on the home itself with an UNKNOWN holder.
+    // Liveness is the verdict's job, not the removal's: this only absorbs the tail
+    // of a teardown, and a home something really holds still fails the gate.
+    remove(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
     log(`==> removed ${home}`)
+    return { removed: true }
   } catch (error) {
-    // A leftover Host can hold files on Windows; a dirty temp dir is not a
-    // probe failure, so say so and move on.
+    // A leftover Host can hold files on Windows. That is not a reason to pretend
+    // the teardown was clean: the caller turns this into a failed gate.
     log(`==> could not remove ${home}: ${error instanceof Error ? error.message : String(error)}`)
+    return { removed: false, error }
   }
 }
+
+/** Decide what the outer harness may do with the synthetic home, and what it returns.
+ *
+ * R2/P0 — positive evidence only. The probe records a verdict before it exits; the
+ * directory is removed only when that verdict proves the teardown safe. Unsafe,
+ * declared-but-unfinished and unreadable verdicts all keep it, so a marker the
+ * probe could not write can no longer be read as permission to delete.
+ *
+ * `absent` is the one case that is not a verdict at all. For a probe that owns a
+ * teardown contract (`requireVerdict`) it means the declaration could not be
+ * written, or the probe died before writing one: there is no positive evidence,
+ * so the home is kept. The other probes never own a child through this helper and
+ * record no verdict, so they keep their legacy removal instead of leaking a home
+ * on every CI step.
+ *
+ * A cleanup that fails is a failed gate, and it writes a sanitised packet: CI
+ * uploads `.ci-diagnostics/` only on failure, so a cleanup-only red used to carry
+ * no evidence at all. An original nonzero code is preserved.
+ */
+export function finalizeProbeHome({
+  home,
+  keep = false,
+  code = 0,
+  requireVerdict = false,
+  log = console.log,
+  error = console.error,
+  remove = rmSync,
+  exists = existsSync,
+  readFile = readFileSync,
+  diagnosticDir = undefined,
+  probeScript = undefined,
+  now = () => new Date(),
+  pid = process.pid,
+} = {}) {
+  const failed = value => (typeof value === 'number' && value !== 0 ? value : 1)
+  if (typeof home !== 'string' || home === '') return code
+  if (keep) {
+    log(`==> kept ${home}`)
+    return code
+  }
+
+  const verdict = readHomeVerdict(home, { exists, readFile })
+  const attachEvidence = (phase, failure) => {
+    const written = writeCleanupDiagnostic({
+      home,
+      phase,
+      probeExitCode: code,
+      probeScript,
+      verdict,
+      cleanup: { outcome: 'still-present', error: failure },
+      ...(diagnosticDir === undefined ? {} : { dir: diagnosticDir }),
+      now,
+      pid,
+    })
+    if (typeof written?.dir === 'string') error(`==> cleanup evidence: ${written.dir}`)
+    else error(`==> cleanup evidence could not be written (${written?.error ?? 'UNKNOWN'})`)
+  }
+
+  if (verdict.state === 'absent' && requireVerdict) {
+    // No declaration and no final verdict: the probe never proved anything. That
+    // is not permission to delete the directory, and the gate is not green.
+    error(`==> no verdict: keeping ${home} (this probe owns a teardown contract but left no proof on disk)`)
+    attachEvidence('verdict-absent', undefined)
+    return failed(code)
+  }
+
+  if (verdict.state === 'unsafe' || verdict.state === 'unreadable') {
+    error(verdict.state === 'unreadable'
+      ? `==> teardown verdict unreadable: keeping ${home} (${verdict.reason})`
+      : `==> teardown not proven safe: keeping ${home} (no positive evidence that the synthetic home is safe to discard)`)
+    attachEvidence(verdict.state === 'unreadable' ? 'verdict-unreadable' : 'verdict-unsafe', undefined)
+    return failed(code)
+  }
+
+  const { removed, error: failure } = discardHome(home, log, remove)
+  if (!removed) {
+    error(`==> cleanup failed: ${home} is still present`)
+    attachEvidence('cleanup-failed', failure)
+    return failed(code)
+  }
+  return code
+}
+
+/**
+ * Probes that record a teardown contract in the home. Only these may be read as
+ * "no verdict means not proven safe"; the other probes own no child through this
+ * helper and have no contract to prove.
+ */
+const CONTRACT_PROBES = new Set(['tui-setup-probe.mjs'])
 
 async function main(argv) {
   const probeAt = argv.indexOf('--')
@@ -363,9 +464,7 @@ async function main(argv) {
     child.on('exit', value => resolve(value ?? 1))
   })
 
-  if (!keep) discardHome(home)
-  else console.log(`==> kept ${home}`)
-  return code
+  return finalizeProbeHome({ home, keep, code, probeScript: script, requireVerdict: CONTRACT_PROBES.has(script) })
 }
 
 if (process.argv[1] !== undefined && import.meta.url.startsWith('file:')) {

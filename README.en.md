@@ -35,11 +35,15 @@ dsh plugin --profile tui add dsh-ssh-tui@0.9.0
 dsh --profile tui
 ```
 
-`0.9.0` is the current Stable published on 2026-11-26 (npm `latest`); `0.9.1-rc.1` is this round's release candidate, not yet published, and is expected on npm `next`. `0.2.2-rc.5` + `0.9.0` is a known exact pair, and both require Node.js `>=24.9.0`. Do not omit the Host version and do not treat a newer, unadmitted Host as the default; see the nine exact pins and the `NOT_ADMITTED` boundary under [Which host lines this covers](#which-host-lines-this-covers). Reconnect with `dsh --profile tui --resume`.
+`0.9.0` is the current Stable published on 2026-11-26 (npm `latest`); `0.9.1-rc.1` was published on 2026-12-07 as a GitHub Pre-release. **As of this document's freeze (2026-12-10)**, npm `next` points at `0.9.1-rc.1`; `0.9.1-rc.2` is this round's release candidate, not yet published at freeze, and the actual channel after release is whatever the registry readback shows. `0.2.2-rc.5` + `0.9.0` is a known exact pair, and both require Node.js `>=24.9.0`. Do not omit the Host version and do not treat a newer, unadmitted Host as the default; see the nine exact pins and the `NOT_ADMITTED` boundary under [Which host lines this covers](#which-host-lines-this-covers). Reconnect with `dsh --profile tui --resume`.
 
-> **Current candidate `0.9.1-rc.1` (not yet published):** after publication install
-> it from the prerelease channel with `dsh plugin --profile tui add dsh-ssh-tui@next`;
-> `latest` stays `0.9.0`.
+> **Channel status (as of the 2026-12-10 freeze):** `@next` resolves to the published
+> `0.9.1-rc.1`
+> ([Release v0.9.1-rc.1](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1-rc.1));
+> this round's `0.9.1-rc.2` candidate was not yet published at freeze and only moves
+> `next` when released (actual pointer per registry readback). The prerelease install
+> command `dsh plugin --profile tui add dsh-ssh-tui@next` is unchanged; `latest`
+> always stays `0.9.0`.
 
 ![Reconnect demo: a turn streams, the window is closed, the host keeps running, the same command attaches back, and the session is where it was; the demo runs the continue policy, so that turn also finished in the background](docs/screenshots/reconnect.gif)
 
@@ -91,9 +95,9 @@ dsh --profile tui
 Current `dsh` requires `--profile` (`dsh plugin add …` errors without it).
 Swap `tui` for another profile name.
 
-**Which host line?** The current published stable release is `0.9.0` (2026-11-26, Node `>=24.9.0`), covering the nine exact Hosts `0.2.0-rc.1`, `0.2.0-rc.2`, `0.2.1-rc.2`, `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.2`, `0.2.2-rc.3`, `0.2.2-rc.4` and `0.2.2-rc.5`. `0.8.6` (seven frozen Hosts) and `0.9.0-rc.1` (2026-11-24) are historical. The nine Hosts keep **qualified technical admission** (`EVIDENCE_LIMITED`) within the published scope, which is not a claim that every terminal/platform combination was measured. At publication readback, npm `latest` / `next` both pointed at `0.9.0`; that is a 2026-11-26 readback, not a timeless pointer guarantee. The final independent registry/asset byte readback remains HOLD; do not treat the release receipt as independently verified bytes.
+**Which host line?** The current published stable release is `0.9.0` (2026-11-26, Node `>=24.9.0`), covering the nine exact Hosts `0.2.0-rc.1`, `0.2.0-rc.2`, `0.2.1-rc.2`, `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.2`, `0.2.2-rc.3`, `0.2.2-rc.4` and `0.2.2-rc.5`. `0.8.6` (seven frozen Hosts) and `0.9.0-rc.1` (2026-11-24) are historical. The nine Hosts keep **qualified technical admission** (`EVIDENCE_LIMITED`) within the published scope, which is not a claim that every terminal/platform combination was measured. At the 2026-11-26 publication readback, npm `latest` / `next` both pointed at `0.9.0`; after the 2026-12-07 `0.9.1-rc.1` release, `latest` stays `0.9.0` and `next` points at `0.9.1-rc.1` (read-only recheck in this receipt). These are readback snapshots, not a timeless pointer guarantee. The final independent registry/asset byte readback remains HOLD; do not treat the release receipt as independently verified bytes.
 
-**This round's release candidate is `0.9.1-rc.1` (package identity `0.9.1-rc.1`, not yet published); the `0.9.1` development line is not yet published, and `0.9.2` is the later future line, not yet published. The published `0.9.0` package identity stays `0.9.0`**; this preparation order does not create a `0.9.1` / `0.9.1-rc.1` tag, GitHub Release, or npm version — a separately authorized release order does that, and the candidate is not written as published. Anything outside the nine exact pins (for example a newer 0.2.3 alpha) is **NOT_ADMITTED**: do not swap the Host just because it is newer, and do not bypass peer resolution with `--force` / `--legacy-peer-deps`. On this branch `0.2.1-rc.2` remains the default development line and the `0.2.0-rc` lines remain supported until a separate retirement decision. The `0.1.7` line was dropped in 0.8.4-rc.1 and is refused by the launcher's version check, as is everything older. **0.1.5 and older hosts are no longer supported as of 0.8.0.**
+**The published prerelease is `0.9.1-rc.1` (2026-12-07, GitHub Pre-release + npm `next`); this round's release candidate is `0.9.1-rc.2` (package identity `0.9.1-rc.2`; not yet published at the 2026-12-10 freeze), which moves `next` only when released while `latest` stays `0.9.0`. The `0.9.1` development line and `0.9.2` are both unpublished future lines. The published `0.9.0` package identity stays `0.9.0`**; this preparation order does not create a `0.9.1-rc.2` tag, GitHub Release, or npm version — a separately authorized release order does that, and the candidate is not written as published. Anything outside the nine exact pins (for example a newer 0.2.3 alpha) is **NOT_ADMITTED**: do not swap the Host just because it is newer, and do not bypass peer resolution with `--force` / `--legacy-peer-deps`. On this branch `0.2.1-rc.2` remains the default development line and the `0.2.0-rc` lines remain supported until a separate retirement decision. The `0.1.7` line was dropped in 0.8.4-rc.1 and is refused by the launcher's version check, as is everything older. **0.1.5 and older hosts are no longer supported as of 0.8.0.**
 
 > **⚠️ Windows Server is outside the `0.9.0` supported scope**
 >

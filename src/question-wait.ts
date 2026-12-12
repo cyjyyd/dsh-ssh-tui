@@ -72,6 +72,13 @@ export function waitingMarkerPath(sessionId: string, dshHome?: string): string {
  * between the create and the first byte where a reader sees an empty file; the
  * marker is rewritten on every change, so that window is what a consumer has to
  * tolerate rather than something the writer can hide.
+ *
+ * That window is also the only one: at every instant the file holds either nothing
+ * or one whole marker. A reader that measures the length and then keeps reading to
+ * end-of-file (Node's `readFileSync` does) can splice two generations together when
+ * the marker grows between those two steps, so such a reader may report the tail of
+ * the next marker after the current one. That splice belongs to the reader, not to
+ * the file; a consumer that needs one instant takes one sized read.
  * @param question - the question that just started waiting.
  * @param dshHome - the harness home; defaults to the process one.
  * @returns whether the marker is on disk.

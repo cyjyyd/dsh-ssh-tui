@@ -1,16 +1,17 @@
 // DEV091-INSTALL.I1: the published-state and pinned-quickstart contract.
 //
-// 0.9.0 was published on 2026-11-26 (GitHub release + npm). The old contract in
-// this file pinned 0.8.6 as the current stable and described 0.9.0 as an
-// unpublished candidate; that state is now historical. The oracle below is
-// deterministic: it reads the repository files and compares them with a fixed
-// release fixture captured from the official readbacks. It never performs a
+// 0.9.0 was published on 2026-11-26 (GitHub release + npm); 0.9.1-rc.1 was
+// published on 2026-12-07 as a GitHub Pre-release and npm `next`. The old
+// contract in this file pinned 0.8.6 as the current stable and described 0.9.0
+// as an unpublished candidate; that state is historical. The oracle below is
+// deterministic: it reads the repository files and compares them with fixed
+// release fixtures captured from the official readbacks. It never performs a
 // network request, so a mutable npm dist-tag or GitHub response cannot change
 // the result of a test run.
 //
-// The negative fixtures prove the oracle is not merely permissive: the old
-// 0.8.6-current / 0.9.0-unpublished wording and an unpinned Host install must
-// both fail the same checks the real documents pass.
+// The release-claim matcher uses full version identities. A prefix match would
+// either reject the published `0.9.1-rc.1` or accept an unpublished `0.9.1`
+// stable claim; the positive/negative controls pin both directions.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -41,6 +42,10 @@ const RELEASE = Object.freeze({
     'sha512-cw6GfTMhK8Yy/Gw7E1/CsA0qbqJSfFqVKE0lFoMWySCbS1chGQbOolEYzGIePWj2To9YcPIc30Zj+x4qaMfeqQ==',
   latestAtReadback: '0.9.0',
   nextAtReadback: '0.9.0',
+  publishedPrerelease: '0.9.1-rc.1',
+  prereleaseDate: '2026-12-07',
+  latestAtPrereleaseReadback: '0.9.0',
+  nextAtPrereleaseReadback: '0.9.1-rc.1',
   exactHostExample: '0.2.2-rc.5',
   fallbackHostExample: '0.2.2-rc.3',
   nodeFloor: '24.9.0',
@@ -63,6 +68,93 @@ function firstFence(text) {
   const match = text.match(/```(?:bash|sh|powershell)\r?\n([\s\S]*?)```/);
   assert.ok(match, 'expected a quickstart fenced code block');
   return match[1];
+}
+
+// Full identities only. `(?![\w.-])` keeps `v0.9.1` from matching the published
+// `v0.9.1-rc.1`, while the rc.2 / stable / 0.9.2 rules still reject claims that
+// no authorized publication supports.
+const UNAUTHORIZED_RELEASE_CLAIMS = Object.freeze([
+  /releases\/tag\/v0\.9\.1-rc\.2(?![\w.-])/u,
+  /dsh-ssh-tui@0\.9\.1-rc\.2(?![\w.-])/u,
+  /(?<![\w.-])v0\.9\.1-rc\.2(?![\w.-])/u,
+  /releases\/tag\/v0\.9\.1(?![\w.-])/u,
+  /dsh-ssh-tui@0\.9\.1(?![\w.-])/u,
+  /(?<![\w.-])v0\.9\.1(?![\w.-])/u,
+  /releases\/tag\/v0\.9\.2(?![\w.-])/u,
+  /dsh-ssh-tui@0\.9\.2(?![\w.-])/u,
+  /(?<![\w.-])v0\.9\.2(?![\w.-])/u,
+]);
+
+function assertNoUnauthorizedReleaseClaims(name, text) {
+  for (const pattern of UNAUTHORIZED_RELEASE_CLAIMS) {
+    assert.doesNotMatch(
+      text,
+      pattern,
+      `${name} must not claim an unauthorized release (${pattern})`,
+    );
+  }
+}
+
+const VERSION_PATTERN = '\\d+\\.\\d+\\.\\d+(?:-rc\\.\\d+)?';
+const VERSION_RE = new RegExp(VERSION_PATTERN, 'gu');
+
+/** All readback sentences that mention `date`, longest-first is not needed. */
+function readbackSentences(text, date) {
+  const sentences = [];
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf(date, from);
+    if (at < 0) break;
+    const rest = text.slice(at);
+    const end = /[；;。]|\.(?=\s|$)/u.exec(rest);
+    sentences.push(end === null ? rest.slice(0, 260) : rest.slice(0, end.index));
+    from = at + date.length;
+  }
+  return sentences;
+}
+
+/** The version that follows a tag mention inside one sentence. */
+function versionAfterTag(sentence, tag) {
+  const match = new RegExp(`\`?${tag}\`?`, 'u').exec(sentence);
+  if (match === null) return undefined;
+  const after = sentence.slice(match.index + match[0].length);
+  const versions = [...after.matchAll(VERSION_RE)].map(entry => entry[0]);
+  return versions[0];
+}
+
+function parseDistTags(sentence) {
+  const tags = {};
+  for (const tag of ['latest', 'next']) {
+    const version = versionAfterTag(sentence, tag);
+    if (version !== undefined) tags[tag] = version;
+  }
+  return tags;
+}
+
+/**
+ * Date/status relation with per-tag binding. A window that merely contains the
+ * right strings passes neither a swapped pair, a longer `-rc.10` version, nor a
+ * wrong value rescued by a correct version in a nearby note.
+ */
+function assertReadbackStatus(name, text, expected) {
+  const sentences = readbackSentences(text, expected.date);
+  assert.ok(sentences.length > 0, `${name} must record the ${expected.date} readback`);
+  const sentence = sentences.find(candidate => {
+    const parsed = parseDistTags(candidate);
+    return parsed.latest !== undefined && parsed.next !== undefined;
+  });
+  assert.ok(sentence !== undefined, `${name} ${expected.date} readback must name latest and next`);
+  const tags = parseDistTags(sentence);
+  assert.equal(
+    tags.latest,
+    expected.latest,
+    `${name} ${expected.date} readback must bind latest to ${expected.latest}`,
+  );
+  assert.equal(
+    tags.next,
+    expected.next,
+    `${name} ${expected.date} readback must bind next to ${expected.next}`,
+  );
 }
 
 function assertPublishedStateZh(text) {
@@ -91,16 +183,16 @@ function assertPublishedStateZh(text) {
     /package identity[^\n]{0,40}`0\.9\.0`/,
     'README.md must say the package identity stays 0.9.0 during 0.9.1 development',
   );
-  assert.match(
-    text,
-    /npm `latest` \/ `next` 均为 `0\.9\.0`/,
-    'README.md must record the publication readback of both dist-tags',
-  );
-  assert.match(
-    text,
-    /2026-11-26 的读回/,
-    'README.md must scope the dist-tag state to the 2026-11-26 readback',
-  );
+  assertReadbackStatus('README.md', text, {
+    date: RELEASE.date,
+    latest: RELEASE.latestAtReadback,
+    next: RELEASE.nextAtReadback,
+  });
+  assertReadbackStatus('README.md', text, {
+    date: RELEASE.prereleaseDate,
+    latest: RELEASE.latestAtPrereleaseReadback,
+    next: RELEASE.nextAtPrereleaseReadback,
+  });
   assert.match(
     text,
     /HOLD/,
@@ -129,6 +221,11 @@ function assertPublishedStateZh(text) {
     /stable candidate in preparation/,
     'README.md still carries the pre-publication candidate status',
   );
+  assert.ok(
+    text.includes(RELEASE.publishedPrerelease),
+    'README.md must record the published 0.9.1-rc.1 prerelease',
+  );
+  assertNoUnauthorizedReleaseClaims('README.md', text);
 }
 
 function assertPublishedStateEn(text) {
@@ -157,16 +254,16 @@ function assertPublishedStateEn(text) {
     /package identity[^\n]{0,50}`0\.9\.0`/i,
     'README.en.md must say the package identity stays 0.9.0 during 0.9.1 development',
   );
-  assert.match(
-    text,
-    /npm `latest` \/ `next`[^\n]{0,40}`0\.9\.0`/i,
-    'README.en.md must record the publication readback of both dist-tags',
-  );
-  assert.match(
-    text,
-    /2026-11-26 readback/i,
-    'README.en.md must scope the dist-tag state to the 2026-11-26 readback',
-  );
+  assertReadbackStatus('README.en.md', text, {
+    date: RELEASE.date,
+    latest: RELEASE.latestAtReadback,
+    next: RELEASE.nextAtReadback,
+  });
+  assertReadbackStatus('README.en.md', text, {
+    date: RELEASE.prereleaseDate,
+    latest: RELEASE.latestAtPrereleaseReadback,
+    next: RELEASE.nextAtPrereleaseReadback,
+  });
   assert.match(
     text,
     /HOLD/,
@@ -194,6 +291,11 @@ function assertPublishedStateEn(text) {
     /stable candidate in preparation/i,
     'README.en.md still carries the pre-publication candidate status',
   );
+  assert.ok(
+    text.includes(RELEASE.publishedPrerelease),
+    'README.en.md must record the published 0.9.1-rc.1 prerelease',
+  );
+  assertNoUnauthorizedReleaseClaims('README.en.md', text);
 }
 
 function assertPinnedQuickstart(name, text) {
@@ -265,30 +367,116 @@ test('READMEs publish 0.9.0 as current stable and keep 0.8.6 / rc.1 historical',
   const zh = read('README.md');
   const en = read('README.en.md');
 
-  assertPublishedStateZh(zh);
-  assertPublishedStateEn(en);
+  // Run both languages and report both failures: a Chinese mismatch must not
+  // hide whether the English document still satisfies the contract.
+  const failures = [];
+  for (const [name, check, text] of [
+    ['README.md', assertPublishedStateZh, zh],
+    ['README.en.md', assertPublishedStateEn, en],
+  ]) {
+    try {
+      check(text);
+    } catch (error) {
+      failures.push(`${name}: ${error.message}`);
+    }
+  }
+  assert.deepEqual(failures, [], failures.join('\n'));
 
   // The fixture itself is the release identity, not whatever the package under
   // test happens to contain: a local version bump cannot make the docs "right".
   assert.equal(RELEASE.version, '0.9.0');
   assert.equal(RELEASE.previousStable, '0.8.6');
   assert.equal(RELEASE.historicalPrerelease, '0.9.0-rc.1');
+  assert.equal(RELEASE.publishedPrerelease, '0.9.1-rc.1');
 });
 
 test('READMEs distinguish the immutable 0.9.0 release from unreleased 0.9.1 development', () => {
+  const failures = [];
   for (const name of ['README.md', 'README.en.md']) {
     const text = read(name);
-    assert.ok(text.includes(RELEASE.futureVersion), `${name} must name the future 0.9.1 line`);
-    assert.ok(
-      text.includes(`\`${RELEASE.version}\``),
-      `${name} must keep the immutable 0.9.0 identity`,
-    );
-    assert.doesNotMatch(
-      text,
-      /v0\.9\.1|releases\/tag\/v0\.9\.1|dsh-ssh-tui@0\.9\.1/,
-      `${name} must not hardcode an unapproved 0.9.1 release`,
+    try {
+      assert.ok(text.includes(RELEASE.futureVersion), `${name} must name the future 0.9.1 line`);
+      assert.ok(
+        text.includes(`\`${RELEASE.version}\``),
+        `${name} must keep the immutable 0.9.0 identity`,
+      );
+      assert.ok(
+        text.includes(RELEASE.publishedPrerelease),
+        `${name} must record the published 0.9.1-rc.1 prerelease`,
+      );
+      assertNoUnauthorizedReleaseClaims(name, text);
+    } catch (error) {
+      failures.push(`${name}: ${error.message}`);
+    }
+  }
+  assert.deepEqual(failures, [], failures.join('\n'));
+});
+
+test('release-claim oracle accepts the published RC1 and rejects unpublished versions by full identity', () => {
+  const publishedRc1 = [
+    'Published RC1: [v0.9.1-rc.1](https://example.invalid/releases/tag/v0.9.1-rc.1).',
+    'Install dsh-ssh-tui@0.9.1-rc.1 from next; latest stays 0.9.0.',
+  ].join('\n');
+  assert.doesNotThrow(
+    () => assertNoUnauthorizedReleaseClaims('published-rc1-fixture', publishedRc1),
+    'the verified published RC1 must pass the release-claim matcher',
+  );
+
+  for (const [label, fixture] of [
+    ['rc2-tag', 'see releases/tag/v0.9.1-rc.2'],
+    ['rc2-install', 'install dsh-ssh-tui@0.9.1-rc.2'],
+    ['stable-tag', 'see releases/tag/v0.9.1'],
+    ['stable-install', 'install dsh-ssh-tui@0.9.1'],
+    ['next-line-tag', 'see v0.9.2'],
+  ]) {
+    assert.throws(
+      () => assertNoUnauthorizedReleaseClaims(`${label}-fixture`, fixture),
+      /must not claim an unauthorized release/,
+      `${label} must be rejected as an unauthorized release claim`,
     );
   }
+
+  assert.doesNotThrow(() => assertReadbackStatus(
+    'readback-ok',
+    '2026-11-26 readback: latest 0.9.0, next 0.9.0',
+    { date: '2026-11-26', latest: '0.9.0', next: '0.9.0' },
+  ));
+  assert.doesNotThrow(() => assertReadbackStatus(
+    'readback-shared',
+    '2026-11-26 readback: latest / next both 0.9.0',
+    { date: '2026-11-26', latest: '0.9.0', next: '0.9.0' },
+  ));
+
+  // Independent RED 1: latest and next are swapped.
+  assert.throws(
+    () => assertReadbackStatus(
+      'readback-swapped',
+      '2026-11-26 readback: latest 0.9.1-rc.2, next 0.9.0',
+      { date: '2026-11-26', latest: '0.9.0', next: '0.9.0' },
+    ),
+    /must bind latest to 0\.9\.0/,
+    'a swapped latest/next pair must be rejected',
+  );
+  // Independent RED 2: a longer prerelease must not satisfy rc.1.
+  assert.throws(
+    () => assertReadbackStatus(
+      'readback-rc10',
+      '2026-11-26 readback: latest 0.9.0, next 0.9.1-rc.10',
+      { date: '2026-11-26', latest: '0.9.0', next: '0.9.1-rc.1' },
+    ),
+    /must bind next to 0\.9\.1-rc\.1/,
+    'a longer -rc.10 must not satisfy -rc.1',
+  );
+  // Independent RED 3: the right value only appears in a note.
+  assert.throws(
+    () => assertReadbackStatus(
+      'readback-note',
+      '2026-11-26 readback: latest 0.9.0, next 0.9.1-rc.2 (note: 0.9.1-rc.1)',
+      { date: '2026-11-26', latest: '0.9.0', next: '0.9.1-rc.1' },
+    ),
+    /must bind next to 0\.9\.1-rc\.1/,
+    'a correct value in a note must not rescue a wrong next',
+  );
 });
 
 test('READMEs keep the exact nine-Host union, matrix counts and qualified limits', () => {
