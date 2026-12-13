@@ -133,7 +133,9 @@ test('the host matrices cover all six declared Hosts on both Linux and Windows',
 })
 
 test('the rc.5 characterization has its own isolated, synthetic-only job', () => {
-  // rc.5 is characterized, not admitted: the dedicated job installs the exact
+  // rc.5 is the default development line since 0.9.1-rc.3 (declared compatible and
+  // installed by the default leg); this dedicated job keeps its independent
+  // characterization evidence: the dedicated job installs the exact
   // single-family trees outside the repository graph, and the tests replace
   // `fetch` with a tripwire for the default endpoint. Losing the job would let
   // the two suites skip on every leg and call the result green.

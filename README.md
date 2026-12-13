@@ -23,7 +23,7 @@
 > `DSH Relay` 是产品展示名。见 [`docs/decisions/brand-dsh-relay.md`](docs/decisions/brand-dsh-relay.md)。
 
 ```bash
-node --version                    # 需要 >= 24.9.0；Host 0.2.2-rc.5 的 engines 也是 >=24.9.0
+node --version                    # 插件下限 >= 24.9.0；本行 Host 0.2.2-rc.5 也要求 >=24.9.0
 npm i -g @deepseek-ai/dsh@0.2.2-rc.5
 dsh --version                     # 应输出 0.2.2-rc.5（六个精确 Host pin 之一）
 dsh plugin --profile tui add dsh-ssh-tui@0.9.0
@@ -188,7 +188,7 @@ TTY 是一种能力，不是宿主存在的前提。
 |---|---|
 | `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` | ✅ 已发布 `0.9.0` 的精确目标；Node `>=24.9.0`，各自单一 DSH family strict graph；rc.2/rc.3 来源为 `EVIDENCE_LIMITED` |
 | `0.2.2-rc.4` / `0.2.2-rc.5` | ✅ 已发布 `0.9.0` 的第九 Host 目标；Node `>=24.9.0`，各自单一 DSH family strict graph；来源均为 `EVIDENCE_LIMITED`。按**已发布范围**保留有限技术准入（qualified technical admission），不等于所有组合都已实测；rc.5 的 Windows 尾换行 flake 仍记 `INCONCLUSIVE` |
-| `0.3.0-rc.1` | ✅ 新增：上游最新线（npm `next`）。Node `>=24.9.0`，Cordis 4.2 / 单一 family strict graph；上游移除了声明式 agent 列表，本插件改走自己的 `ctx.agents` 创建路径 |
+| `0.3.0-rc.1` | ✅ 新增：上游最新线（npm `next`）。**该 Host 自身要求 Node `^24.22.3 || >=26.13.1`**（插件下限仍是 `>=24.9.0`，但装这条 Host 必须满足 Host 的 engines）；Cordis 4.2 / 单一 family strict graph；上游移除了声明式 agent 列表，本插件改走自己的 `ctx.agents` 创建路径 |
 | `0.2.1-rc.5` / `0.2.1-rc.2` / `0.2.0-rc.1` / `0.2.0-rc.2` | ❌ 自 `dsh-ssh-tui 0.9.1-rc.3` 起摘除（`dshReleases` 明确表态 `incompatible`，仍给出确定性拒绝而不是沉默） |
 | `0.2.2-rc.5` | ✅ **默认开发线**：提交的 manifest 与锁安装它，默认 Linux leg 跑全量探针；Windows ConPTY leg 覆盖 `0.2.2-rc.1` … `rc.5` 与 `0.3.0-rc.1` |
 | `0.1.7` 整线（含 `0.1.7-rc.1` / `0.1.7-rc.2`） | ❌ 自 `dsh-ssh-tui 0.8.4-rc.1` 起摘除（`dshReleases` 明确表态 `incompatible`） |

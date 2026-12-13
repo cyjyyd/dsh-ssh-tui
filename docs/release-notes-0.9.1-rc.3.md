@@ -50,11 +50,18 @@
 
 ## 兼容性声明与边界
 
-- Node.js 最低版本 `>=24.9.0`（两条线都是）。
+- **Node.js 要求按 Host 区分，不要把两条线写成同一个下限**：
+  - 本插件自身 `engines.node` 仍是 `>=24.9.0`（它在旧 Host 上的运行下限）。
+  - Host `0.2.2-rc.5` 要求 Node `>=24.9.0`。
+  - Host `0.3.0-rc.1` 要求 Node **`^24.22.3 || >=26.13.1`** —— 装这条 Host 必须满足
+    Host 自己的 engines；Node 24.9.0 不满足它。
 - 六条精确 Host 之外（例如 `0.3.0` 的 alpha、或尚未声明的 rc）一律 **NOT_ADMITTED**：
   不要因为「更新」就替换 Host，也不要用 `--force` / `--legacy-peer-deps` 绕过 peer 解析。
 - 上游 provenance 的 `EVIDENCE_LIMITED` 状态不变：`0.2.2` 各 rc 与 `0.3.0-rc.1` 在声明
   范围内的准入是有限的，不等于所有终端/平台组合都已实测。
+- **退役账本完整**：`dshReleases` 现在对每个已发布的 `0.2.1` 版本（`rc.1`…`rc.5` 与
+  `alpha.1`…`alpha.5`）以及 `0.2.2` / `0.3.0` 的 alpha 都给出显式 `incompatible`，
+  `0.2.0` 的两个 rc 同样如此；不存在「已发布但没有裁决」的版本。
 
 > **⚠️ Windows Server 不在 `0.9.1-rc.3` 支持范围。**
 > Windows Server 系列（含 Server 2025）不在本候选支持范围；历史 Windows Server 2025
@@ -66,18 +73,27 @@
 
 ## 验证状态（本准备单）
 
-- 本地：`npm run build` / `npx tsc --noEmit` 通过（默认线 `0.2.2-rc.5`）；引脚、矩阵、
-  `dshReleases`、根依赖与发版身份相关的定向测试通过；title 两套在默认线 **5/5**。
-- `0.3.0-rc.1` 线：另建工作树按本轮引脚表安装（无 ERESOLVE），`tsc --noEmit` 通过；
-  `title-rename-service.test.mjs` 已移植到该线的 `sessionData → prepare → enter → announce`
-  建会话路径，**4/4 通过**（两条线共用一份夹具，按解析到的 store 包判断所在线）。
-- **一处显式 skip**：`title-rename-e2e.test.mjs` 在 0.3.0 上标记跳过，理由写在跳过消息里 ——
-  该用例建立在「先经 store 建会话、再 attach 一个持久化 writer handle」的 0.2.x 握手上，
-  而 0.3.0 由数据服务自行发布会话（再 `prepare` 会得到 `SessionAlreadyExistsError`）。
-  移植它需要按 0.3.0 的发布/写句柄模型重写该夹具；**这是本轮唯一未收口项**，且是显式可见
-  的 skip，不是静默通过（title 域本身的契约由 `title-rename-service` 在该线覆盖）。
-- **本轮完整 CI 尚未运行**：按准备单要求，先交审核，通过后才跑 CI 并进入发布流程。
-  本文件不写任何本轮 CI 结论，也不把「本地通过」当作远端通过。
+- **远端 CI**：run [`49086279548`](https://github.com/cyjyyd/dsh-ssh-tui/actions/runs/49086279548)
+  attempt 1，head `77bddf5`，`pull_request`，**13/13 jobs success**
+  （Linux 六条 Host 线 + Windows ConPTY 六条 + `rc5-characterization`）。
+  `0.3.0-rc.1` 的 Linux 与 Windows 两条 leg 均在首次运行即通过：安装（无 ERESOLVE）、
+  `tsc`、测试套件与打包冒烟全部真实执行。
+- **该轮 leg 覆盖范围**（按 job 实测）：默认线 `0.2.2-rc.5` 跑全量探针（含首启向导、粘贴、
+  打包冒烟）；`0.3.0-rc.1` 跑同一套探针与打包冒烟；Linux 0.3.0 上 `Paste`、`Cut-link`、
+  `Link-quality`、`Reply-copy` 四个单列探针按条件只在默认线执行，Windows 0.3.0 走自己的
+  ConPTY 探针（粘贴、断线重连、窗口关闭、打包冒烟均有执行记录）。
+- **title E2E 已移植并在两线真实通过**（不再有 skip）：
+  `title-rename-e2e.test.mjs` 在 0.3.0 上走
+  `sessionData.create → prepare → enter → announce`，由数据对象自身的 `flush`/`close`
+  负责持久化与收尾，重开断言走 `sessionData.open(id, { mode: 'read' })`；两次重命名都在
+  真实 Composer 上完成，并在关闭后从存储读回 `['Initial title', '端到端 🚀', '第二个标题']`
+  的完整顺序，picker 索引在两次之间被真实失效。0.2.2 线保持原 writer 语义。
+  该用例**不再需要「重开写句柄」这一步**：0.3.0 的写开会在重开数据里结算未完成的 turn，
+  append 屏障随即报 seq mismatch（实测），那一步属于 store 自己的 resume 路径，不属于重命名。
+- 本地：`npm run build` / `npx tsc --noEmit` 通过（默认线 `0.2.2-rc.5`）；title 两套在默认线
+  与 0.3.0 线都通过（各 5/5、5/5）。
+- **下一轮 HEAD 需要重跑完整 CI**：本轮 CI 结论对应 head `77bddf5`；退役账本、Node 说明与
+  E2E 移植都会改变 HEAD，合并前必须在新 HEAD 上重新跑那 13 个 job。
 
 ## 与前两个候选的关系
 

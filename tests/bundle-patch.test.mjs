@@ -76,10 +76,20 @@ test('manifest declares exact dshReleases for the store window', async () => {
   // instead of loading an unverified host.
   assert.equal(releases['0.2.0-rc.1'], 'incompatible')
   assert.equal(releases['0.2.0-rc.2'], 'incompatible')
-  assert.equal(releases['0.2.1-rc.2'], 'incompatible')
-  assert.equal(releases['0.2.1-rc.3'], 'incompatible')
-  assert.equal(releases['0.2.1-rc.4'], 'incompatible')
-  assert.equal(releases['0.2.1-rc.5'], 'incompatible')
+  // Every published 0.2.1 release is named, not just the rcs the window once
+  // carried: `0.2.1-rc.1` and the five alphas are on the registry, and a ledger
+  // that leaves a published version unstated is the one a store can disagree with.
+  for (const version of [
+    '0.2.1-alpha.1', '0.2.1-alpha.2', '0.2.1-alpha.3', '0.2.1-alpha.4', '0.2.1-alpha.5',
+    '0.2.1-rc.1', '0.2.1-rc.2', '0.2.1-rc.3', '0.2.1-rc.4', '0.2.1-rc.5',
+  ]) {
+    assert.equal(releases[version], 'incompatible', `${version} must state its retirement`)
+  }
+  // Alphas of declared lines are outside the exact window and say so explicitly,
+  // the same way the 0.1.x alphas already did.
+  for (const version of ['0.2.2-alpha.2', '0.2.2-alpha.3', '0.3.0-alpha.1']) {
+    assert.equal(releases[version], 'incompatible', `${version} must state its refusal`)
+  }
   for (const line of ['0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5']) {
     assert.equal(releases[line], 'compatible', line)
   }

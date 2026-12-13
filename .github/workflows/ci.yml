@@ -193,8 +193,9 @@ jobs:
           if-no-files-found: ignore
           include-hidden-files: true
           retention-days: 7
-  # rc.5 is the ninth declared Host line (#74 U2) but is still not admitted or
-  # released; the real Host legs above prove installation and lifecycle. This
+  # rc.5 is the default development line since 0.9.1-rc.3 — declared compatible and
+  # installed by the default leg — and the real Host legs above prove its
+  # installation and lifecycle. This
   # job keeps the independent characterization evidence: it installs the exact
   # rc.5 family (and rc.4 only as the differential baseline) into its own trees,
   # outside the repository dependency graph, and runs the synthetic

@@ -28,7 +28,7 @@ SSH-flavoured screen.
 > display name. See [`docs/decisions/brand-dsh-relay.md`](docs/decisions/brand-dsh-relay.md).
 
 ```bash
-node --version                    # >= 24.9.0; the Host 0.2.2-rc.5 engine is also >=24.9.0
+node --version                    # plugin floor is >= 24.9.0; this Host (0.2.2-rc.5) also requires >=24.9.0
 npm i -g @deepseek-ai/dsh@0.2.2-rc.5
 dsh --version                     # should print 0.2.2-rc.5 (one of the six exact pins)
 dsh plugin --profile tui add dsh-ssh-tui@0.9.0
@@ -241,7 +241,7 @@ The plugin declares and tests **every `@deepseek-ai/dsh` line in flight**:
 | --- | --- |
 | `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` | exact targets of the published `0.9.0` stable; Node `>=24.9.0`, one strict DSH family per target; rc.2/rc.3 provenance is `EVIDENCE_LIMITED` |
 | `0.2.2-rc.4` / `0.2.2-rc.5` | ninth-Host targets of the published `0.9.0` stable; Node `>=24.9.0`, one strict DSH family per target; provenance is `EVIDENCE_LIMITED`. Qualified technical admission within the published scope; not every combination was measured; the rc.5 Windows trailing-newline flake remains `INCONCLUSIVE` |
-| `0.3.0-rc.1` | new in `0.9.1-rc.3`: upstream's newest line (npm `next`); Node `>=24.9.0`, Cordis 4.2 / one strict family. Upstream removed its declarative agent list, so this plugin creates and resumes through its own `ctx.agents` path |
+| `0.3.0-rc.1` | new in `0.9.1-rc.3`: upstream's newest line (npm `next`). **That Host requires Node `^24.22.3 || >=26.13.1`** (this plugin's own floor stays `>=24.9.0`, but installing this Host must satisfy the Host's engines). Cordis 4.2 / one strict family. Upstream removed its declarative agent list, so this plugin creates and resumes through its own `ctx.agents` path |
 | `0.2.2-rc.5` | **default development line**: the committed manifest and lock install it and the default Linux leg runs the full probe set; the Windows ConPTY leg covers `0.2.2-rc.1` … `rc.5` and `0.3.0-rc.1` |
 | `0.2.1-rc.5` / `0.2.1-rc.2` / `0.2.0-rc.1` / `0.2.0-rc.2` | **dropped in `0.9.1-rc.3`**: `dshReleases` says `incompatible`, so a store still on one refuses instead of loading an unverified host |
 | `0.1.7-rc.1` / `0.1.7-rc.2` | **dropped in 0.8.4-rc.1**: `dshReleases` says `incompatible` and the launcher refuses it, so a user still on that line gets "upgrade" rather than a half-working plugin |
