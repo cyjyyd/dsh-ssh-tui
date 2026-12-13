@@ -114,26 +114,28 @@ test('the Windows leg drives the real TUI, not just the unit suite', () => {
   )
 })
 
-test('the host matrices cover all nine Hosts on Linux and six on Windows', () => {
+test('the host matrices cover all six declared Hosts on both Linux and Windows', () => {
   // The metadata in package.json is only meaningful if every declared line gets
-  // a real install. Nine declared Hosts means nine Linux legs; the ConPTY leg is
-  // deliberately narrower (the 0.2.1-rc.5 target plus every 0.2.2 rc), and both
-  // matrices must name rc.4 and rc.5 explicitly rather than inherit them.
+  // a real install. Six declared Hosts means six Linux legs and six ConPTY legs:
+  // 0.9.1-rc.3 dropped the 0.2.0/0.2.1 lines and added 0.3.0-rc.1, and the
+  // Windows matrix now covers the whole declared window rather than a narrower
+  // subset — the delegate carries teardown and frame facts there.
   const text = readWorkflow()
   const matrices = [...text.matchAll(/^ {8}dsh: \[([^\]]*)\]$/gmu)].map(match =>
     match[1].split(',').map(entry => entry.trim().replaceAll('"', '')).filter(Boolean))
   assert.equal(matrices.length, 2, 'the workflow must keep exactly the Linux and Windows matrices')
   assert.deepEqual(matrices[0], [
-    '0.2.1-rc.2', '0.2.0-rc.2', '0.2.0-rc.1', '0.2.1-rc.5',
-    '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5',
-  ], 'nine Linux legs, one per declared Host')
+    '0.2.2-rc.5', '0.2.2-rc.4', '0.2.2-rc.3', '0.2.2-rc.2', '0.2.2-rc.1', '0.3.0-rc.1',
+  ], 'six Linux legs, one per declared Host, newest last')
   assert.deepEqual(matrices[1], [
-    '0.2.1-rc.5', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5',
-  ], 'six Windows ConPTY legs, including rc.4 and rc.5')
+    '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1',
+  ], 'six Windows ConPTY legs, one per declared Host')
 })
 
 test('the rc.5 characterization has its own isolated, synthetic-only job', () => {
-  // rc.5 is characterized, not admitted: the dedicated job installs the exact
+  // rc.5 is the default development line since 0.9.1-rc.3 (declared compatible and
+  // installed by the default leg); this dedicated job keeps its independent
+  // characterization evidence: the dedicated job installs the exact
   // single-family trees outside the repository graph, and the tests replace
   // `fetch` with a tripwire for the default endpoint. Losing the job would let
   // the two suites skip on every leg and call the result green.
@@ -151,11 +153,12 @@ test('the rc.5 characterization has its own isolated, synthetic-only job', () =>
   assert.match(rc5, /rc5-rc4-differential\.test\.mjs/u)
   assert.doesNotMatch(rc5, /allow-version|legacy-peer-deps/u, 'strict peers stay on')
   // The packed-artifact smoke is the one step that runs the default
-  // `dsh plugin add`; rc.5 must be exercised there without a version exemption.
+  // `dsh plugin add`; the default line (now rc.5) and the newest line (0.3.0-rc.1)
+  // must both be exercised there without a version exemption.
   const smoke = jobStepBlocks(text, 'test').find(block => block.includes('artifact-smoke.mjs'))
   assert.ok(smoke !== undefined, 'the Linux job must keep the packed-artifact smoke')
-  assert.match(smoke, /matrix\.dsh == '0\.2\.1-rc\.2'/u)
   assert.match(smoke, /matrix\.dsh == '0\.2\.2-rc\.5'/u)
+  assert.match(smoke, /matrix\.dsh == '0\.3\.0-rc\.1'/u)
   assert.doesNotMatch(smoke, /allow-version/u)
 })
 

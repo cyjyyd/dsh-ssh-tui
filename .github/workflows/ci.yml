@@ -13,33 +13,33 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The committed manifest and lock develop against the default 0.2.1-rc.2
-        # line (package.json's devDependencies pin it; @deepseek-ai/dsh-invariants
-        # stays on 0.2.0-rc.2). That is the leg which installs the committed tree
-        # and runs the full probe set; every other Linux leg rewrites the manifest
+        # The committed manifest and lock develop against the default 0.2.2-rc.5
+        # line — upstream's `latest`, and the line whose full probe set the rc.2
+        # candidate proved. That is the leg which installs the committed tree and
+        # runs the full probe set; every other Linux leg rewrites the manifest
         # with scripts/ci-pin-line.mjs and installs from scratch.
         #
-        # The declared window is the exact nine-version union
-        # `0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.5 || 0.2.2-rc.1
-        # || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5`
-        # (peer dependencies and dshReleases state the same fact), not an
-        # unbounded semver range. Every declared Linux version keeps a leg: the
-        # default runs the full probe set, the other eight typecheck plus the
+        # The declared window is the exact six-version union
+        # `0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5
+        # || 0.3.0-rc.1` (peer dependencies and dshReleases state the same fact),
+        # not an unbounded semver range. Every declared Linux version keeps a leg:
+        # the default runs the full probe set, the other five typecheck plus the
         # suite and the host-independent probes.
         #
-        # The Windows ConPTY leg is narrower than the Linux matrix: it covers the
-        # 0.2.1-rc.5 target and every 0.2.2 rc, 0.2.2-rc.1 / rc.2 / rc.3 / rc.4 /
-        # rc.5. It does not install the default 0.2.1-rc.2 line.
+        # The Windows ConPTY leg runs the same six versions here: 0.2.2-rc.1 … rc.5
+        # and 0.3.0-rc.1. ConPTY is where the delegate carries the teardown and
+        # frame facts, so the newest line is covered there rather than only on
+        # Linux.
         #
-        # The 0.1.7 line is no longer declared — its `dshReleases` entries say
-        # `incompatible` and its legs are gone with it, so a user still on that
-        # line gets a refusal from the launcher instead of a half-working plugin.
+        # The 0.1.7, 0.2.0 and 0.2.1 lines are no longer declared — their
+        # `dshReleases` entries say `incompatible` and their legs are gone with
+        # them, so a user still on one gets a refusal from the launcher instead of
+        # a half-working plugin.
         #
         # Pinning a leg to an older rc *within* a line does not resolve when that
         # rc peer-ranges a sibling the family later re-pinned, so each line keeps
-        # the newest rc of that generation it can install cleanly, plus the stable
-        # 0.2.1-rc.5 / 0.2.2-rc.1 targets.
-        dsh: ["0.2.1-rc.2", "0.2.0-rc.2", "0.2.0-rc.1", "0.2.1-rc.5", "0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5"]
+        # every rc this candidate declares: 0.2.2-rc.1 … rc.5 plus 0.3.0-rc.1.
+        dsh: ["0.2.2-rc.5", "0.2.2-rc.4", "0.2.2-rc.3", "0.2.2-rc.2", "0.2.2-rc.1", "0.3.0-rc.1"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -50,9 +50,9 @@ jobs:
       # family's root pins and the override map were not, and a typo in one of them
       # only showed up as a red leg twenty minutes later. The script is a pure
       # function with a test, and it is runnable locally:
-      #   node scripts/ci-pin-line.mjs 0.2.0-rc.2
+      #   node scripts/ci-pin-line.mjs 0.2.2-rc.4
       - name: Pin the tree to the dsh ${{ matrix.dsh }} line
-        if: matrix.dsh != '0.2.1-rc.2'
+        if: matrix.dsh != '0.2.2-rc.5'
         run: |
           node scripts/ci-pin-line.mjs ${{ matrix.dsh }}
           rm -f package-lock.json
@@ -80,10 +80,10 @@ jobs:
       # Performance evidence is synthetic and side-effect free. Real cold-resume
       # timing on the owner's long session is a separate private Gate.
       - name: Synthetic long-session plan-recorder scale (5k / 20k / 55k)
-        if: matrix.dsh == '0.2.1-rc.2'
+        if: matrix.dsh == '0.2.2-rc.5'
         run: node scripts/bench-long-plan.mjs
       - name: Synthetic question-projection event replay (5k / 20k / 55k)
-        if: matrix.dsh == '0.2.1-rc.2'
+        if: matrix.dsh == '0.2.2-rc.5'
         run: node scripts/bench-long-question.mjs
       # End to end on a real PTY, against a profile this repo builds for itself:
       # a headless runner has no ~/.dsh, which is why this never ran here before.
@@ -98,7 +98,7 @@ jobs:
       # `--unconfigured` also tells the probe the wizard is *required* — a skip there
       # would be a green gate over the incident it exists for.
       - name: Fresh-home setup wizard (real PTY, pasted key)
-        if: matrix.dsh == '0.2.1-rc.2'
+        if: matrix.dsh == '0.2.2-rc.5'
         run: node scripts/probe-home.mjs --probe --unconfigured --script tui-setup-probe.mjs
       # …and the same path on the artifact a user actually installs. Every other probe
       # here runs `link:<repo>` — the checkout, with its `src/` and its tests. This one
@@ -109,7 +109,7 @@ jobs:
       # `dsh plugin add` end to end, so it is where the ninth peer window is
       # proven to install without `allow-version`.
       - name: Packed-artifact smoke (npm pack → install → probes)
-        if: matrix.dsh == '0.2.1-rc.2' || matrix.dsh == '0.2.2-rc.5'
+        if: matrix.dsh == '0.2.2-rc.5' || matrix.dsh == '0.3.0-rc.1'
         run: node scripts/artifact-smoke.mjs
       - name: Terminal-capability probe
         run: node scripts/probe-home.mjs --probe --script tui-term-probe.mjs
@@ -136,10 +136,10 @@ jobs:
       # contract — a pasted newline must not submit, a paste behind a Screen or a
       # picker must reach neither, and an ESC-looking tail inside a paste is text.
       - name: Paste probe (composer, Screen, picker)
-        if: matrix.dsh == '0.2.1-rc.2'
+        if: matrix.dsh == '0.2.2-rc.5'
         run: node scripts/probe-home.mjs --probe --script tui-paste-probe.mjs
       - name: Cut-link liveness probe
-        if: matrix.dsh == '0.2.1-rc.2'
+        if: matrix.dsh == '0.2.2-rc.5'
         run: node scripts/probe-home.mjs --probe --script tui-cut-probe.mjs
       # The link is measured at attach *and* re-measured afterwards, because one
       # measurement taken while the session was booting used to decide the footer
@@ -147,7 +147,7 @@ jobs:
       # that never recovered. This plays a terminal that is slow for the first
       # seconds and fast afterwards and reads the chip out of the real PTY.
       - name: Link-quality probe
-        if: matrix.dsh == '0.2.1-rc.2'
+        if: matrix.dsh == '0.2.2-rc.5'
         run: node scripts/probe-home.mjs --probe --script tui-rtt-probe.mjs
       # The link chip with nothing measured — the shape the field reported twice
       # (`SSH ○○○○ 160ms`, where 160ms was the paint cadence, not a latency). A
@@ -179,7 +179,7 @@ jobs:
       # where the marker's cell accounting is pinned. One leg: it needs the mock
       # model, and the frames it asserts are host-line independent.
       - name: Reply copy probe (scripted turn)
-        if: matrix.dsh == '0.2.1-rc.2'
+        if: matrix.dsh == '0.2.2-rc.5'
         run: node scripts/tui-mock-probe.mjs
       # A red probe now writes a sanitised packet: synthetic screen, transcript,
       # child exit status, elapsed ms and toolchain versions. Upload it only on
@@ -193,8 +193,9 @@ jobs:
           if-no-files-found: ignore
           include-hidden-files: true
           retention-days: 7
-  # rc.5 is the ninth declared Host line (#74 U2) but is still not admitted or
-  # released; the real Host legs above prove installation and lifecycle. This
+  # rc.5 is the default development line since 0.9.1-rc.3 — declared compatible and
+  # installed by the default leg — and the real Host legs above prove its
+  # installation and lifecycle. This
   # job keeps the independent characterization evidence: it installs the exact
   # rc.5 family (and rc.4 only as the differential baseline) into its own trees,
   # outside the repository dependency graph, and runs the synthetic
@@ -235,7 +236,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dsh: ["0.2.1-rc.5", "0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5"]
+        dsh: ["0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5", "0.3.0-rc.1"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

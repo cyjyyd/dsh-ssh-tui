@@ -4,7 +4,8 @@
 // published on 2026-12-07 as a GitHub Pre-release and npm `next`. The 0.9.1-rc.2
 // preparation moves the candidate identity without losing the historical facts
 // this test protects:
-//   - package/lock identity 0.9.1-rc.2 and the exact nine-Host union;
+//   - package/lock identity 0.9.1-rc.3 and the exact six-Host union (0.9.1-rc.3
+//     dropped the 0.2.0 and 0.2.1 lines and added 0.3.0-rc.1);
 //   - the immutable published 0.9.0 release, its exact GitHub/npm readback
 //     evidence, and the still-open independent byte readback HOLD;
 //   - 0.8.6 and 0.9.0-rc.1 as historical, never current;
@@ -25,19 +26,23 @@ import { existsSync, readFileSync } from 'node:fs';
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
 
+// 0.9.1-rc.3 dropped the 0.2.0 and 0.2.1 lines (their `dshReleases` verdicts stay
+// explicit) and added upstream's newest line, 0.3.0-rc.1.
 const HOSTS = [
-  '0.2.0-rc.1',
-  '0.2.0-rc.2',
-  '0.2.1-rc.2',
-  '0.2.1-rc.5',
   '0.2.2-rc.1',
   '0.2.2-rc.2',
   '0.2.2-rc.3',
   '0.2.2-rc.4',
   '0.2.2-rc.5',
+  '0.3.0-rc.1',
 ];
+const DROPPED_HOSTS = ['0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.5'];
 const UNION = HOSTS.join(' || ');
-const RELEASE = '0.9.1-rc.2';
+// The nine Hosts the earlier candidates declared. Their release notes are history:
+// they listed all nine at the time, so the historical-note checks read this set,
+// not the six-version window this candidate declares.
+const HISTORICAL_HOSTS = [...DROPPED_HOSTS, ...HOSTS.filter(host => host.startsWith('0.2.2'))];
+const RELEASE = '0.9.1-rc.3';
 const PREVIOUS_STABLE = '0.9.0';
 const RC1 = '0.9.0-rc.1';
 const FUTURE = '0.9.2';
@@ -100,7 +105,7 @@ const ZH_RC1_DISCLOSURE =
 const EN_RC1_DISCLOSURE =
   'Windows Server family (including Server 2025) is outside the supported scope of 0.9.0-rc.1. The historical Windows Server 2025 question-wait double-newline CI RED remains, with root cause unknown; Server compatibility is not guaranteed.';
 
-test('package identity is the 0.9.1-rc.2 release candidate with nine Hosts; 0.9.2 stays future', () => {
+test('package identity is the 0.9.1-rc.3 release candidate with six Hosts; 0.9.2 stays future', () => {
   const pkg = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
 
@@ -118,7 +123,7 @@ test('package identity is the 0.9.1-rc.2 release candidate with nine Hosts; 0.9.
   assert.equal(
     compat.dsh,
     UNION,
-    'dsh.compatibility.dsh must stay the exact nine-Host union, with no Host dropped',
+    'dsh.compatibility.dsh must stay the exact six-Host union, with no declared Host dropped',
   );
   assert.equal(
     pkg.peerDependencies['@deepseek-ai/dsh-agent'],
@@ -134,13 +139,28 @@ test('package identity is the 0.9.1-rc.2 release candidate with nine Hosts; 0.9.
     );
     assert.ok(
       UNION.split(' || ').includes(host),
-      `${host} must be in the declared nine-Host union`,
+      `${host} must be in the declared six-Host union`,
+    );
+  }
+  // The dropped lines keep an explicit refusal rather than disappearing: a store
+  // that still offers this candidate to a 0.2.0/0.2.1 host would load a plugin
+  // whose seams that line no longer gets.
+  for (const dropped of DROPPED_HOSTS) {
+    assert.equal(
+      compat.dshReleases[dropped],
+      'incompatible',
+      `dshReleases must refuse the dropped ${dropped} line explicitly`,
+    );
+    assert.equal(
+      UNION.split(' || ').includes(dropped),
+      false,
+      `${dropped} must not be in the declared six-Host union`,
     );
   }
   assert.equal(
     Object.values(compat.dshReleases).filter((state) => state === 'compatible').length,
-    9,
-    `exactly nine Host releases are compatible for the ${RELEASE} release candidate`,
+    6,
+    `exactly six Host releases are compatible for the ${RELEASE} release candidate`,
   );
 });
 
@@ -155,7 +175,7 @@ test('READMEs distinguish the 0.9.1-rc.2 candidate from published 0.9.0 / rc.1, 
     );
     assert.match(
       text,
-      /package identity[^\n]{0,50}`0\.9\.1-rc\.2`/i,
+      /package identity[^\n]{0,60}`0\.9\.1-rc\.3`/i,
       `${name} must name the ${RELEASE} candidate package identity`,
     );
     assert.ok(text.includes(RELEASE), `${name} must name the current ${RELEASE} release candidate`);
@@ -187,7 +207,8 @@ test('READMEs distinguish the 0.9.1-rc.2 candidate from published 0.9.0 / rc.1, 
   assert.match(zh, /0\.9\.0-rc\.1[^\n]{0,100}均为历史/, 'README.md must mark rc.1 historical');
   assert.match(en, /0\.9\.0-rc\.1[^\n]{0,100}historical/i, 'README.en.md must mark rc.1 historical');
 
-  // 0.9.1-rc.1 is published; 0.9.1-rc.2 is the unpublished candidate; 0.9.1/0.9.2 stay future.
+  // 0.9.1-rc.1 and 0.9.1-rc.2 are published; 0.9.1-rc.3 is the unpublished
+  // candidate; 0.9.1/0.9.2 stay future.
   assert.match(zh, /`0\.9\.2`[^\n]{0,100}(?:尚未发布|未发布)/, 'README.md must mark 0.9.2 unreleased');
   assert.match(
     en,
@@ -204,10 +225,15 @@ test('READMEs distinguish the 0.9.1-rc.2 candidate from published 0.9.0 / rc.1, 
       /releases\/tag\/v0\.9\.1-rc\.1/u,
       `${name} must link the published ${PUBLISHED_RC} release`,
     );
+    assert.match(
+      text,
+      /releases\/tag\/v0\.9\.1-rc\.2/u,
+      `${name} must link the published 0.9.1-rc.2 prerelease`,
+    );
     assert.doesNotMatch(
       text,
-      /v0\.9\.1-rc\.2|releases\/tag\/v0\.9\.1-rc\.2|dsh-ssh-tui@0\.9\.1-rc\.2/u,
-      `${name} must not present the unpublished 0.9.1-rc.2 candidate as a release`,
+      /releases\/tag\/v0\.9\.1-rc\.3|dsh-ssh-tui@0\.9\.1-rc\.3/u,
+      `${name} must not present the unpublished 0.9.1-rc.3 candidate as a release`,
     );
     assert.doesNotMatch(
       text,
@@ -342,7 +368,7 @@ test('release notes record the immutable published 0.9.0 release and exact evide
   assert.match(notes, /INCONCLUSIVE/, `${path} must classify the flake as INCONCLUSIVE`);
   assert.match(notes, /NOT_REPRODUCED/, `${path} must record the non-reproduction`);
 
-  for (const host of HOSTS) {
+  for (const host of HISTORICAL_HOSTS) {
     assert.ok(notes.includes(host), `${path} must list the exact ${host} Host pin`);
   }
   for (const token of [
@@ -558,7 +584,7 @@ test('rc.2 notes document R1/R2/R3 closure, open risks, scope and channels witho
   ]) {
     assert.ok(notes.includes(token), `${path} must document ${token}`);
   }
-  for (const host of HOSTS) {
+  for (const host of HISTORICAL_HOSTS) {
     assert.ok(notes.includes(host), `${path} must keep the exact ${host} Host pin`);
   }
   assert.match(
