@@ -73,11 +73,13 @@
 
 ## 验证状态（本准备单）
 
-- **远端 CI**：run [`49086279548`](https://github.com/cyjyyd/dsh-ssh-tui/actions/runs/49086279548)
-  attempt 1，head `77bddf5`，`pull_request`，**13/13 jobs success**
-  （Linux 六条 Host 线 + Windows ConPTY 六条 + `rc5-characterization`）。
-  `0.3.0-rc.1` 的 Linux 与 Windows 两条 leg 均在首次运行即通过：安装（无 ERESOLVE）、
-  `tsc`、测试套件与打包冒烟全部真实执行。
+- **远端 CI（已核验）**：两次完整运行都是 **13/13 jobs success**
+  （Linux 六条 Host 线 + Windows ConPTY 六条 + `rc5-characterization`）——
+  run [`49086279548`](https://github.com/cyjyyd/dsh-ssh-tui/actions/runs/49086279548)
+  attempt 1（head `77bddf5`），以及退役账本 / Node 说明 / E2E 移植之后的
+  run [`49098205030`](https://github.com/cyjyyd/dsh-ssh-tui/actions/runs/49098205030)
+  attempt 1（head `515cc9c`）。两次运行的 `0.3.0-rc.1` Linux 与 Windows leg 均通过。
+  合并后 `main` 上的 push CI 由发布单单独记录，不在本文件里预先断言。
 - **该轮 leg 覆盖范围**（按 job 实测）：默认线 `0.2.2-rc.5` 跑全量探针（含首启向导、粘贴、
   打包冒烟）；`0.3.0-rc.1` 跑同一套探针与打包冒烟；Linux 0.3.0 上 `Paste`、`Cut-link`、
   `Link-quality`、`Reply-copy` 四个单列探针按条件只在默认线执行，Windows 0.3.0 走自己的
