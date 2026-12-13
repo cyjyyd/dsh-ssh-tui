@@ -94,6 +94,14 @@
   append 屏障随即报 seq mismatch（实测），那一步属于 store 自己的 resume 路径，不属于重命名。
 - 本地：`npm run build` / `npx tsc --noEmit` 通过（默认线 `0.2.2-rc.5`）；title 两套在默认线
   与 0.3.0 线都通过（各 5/5、5/5）。
+- **合并后 `main` push CI**：run
+  [`49119525394`](https://github.com/cyjyyd/dsh-ssh-tui/actions/runs/49119525394)
+  的 13 个 job 全部完成，其中 `test-windows (0.2.2-rc.5)` 因 **admission 锁释放的瞬时失败**
+  红过一次（`retirement respects the bounded verified-lock timeout and preserves the
+  original`：释放要先拿 transition 锁，拿不到就静默留下仍指向本进程活 owner 记录的
+  canonical 链接，下一次获取于是等满 2 s 并 fail-closed）。该缺陷已定点修复——释放改为
+  **有界重试**，并在同一路径的下一次获取前**补做未完成的释放**（只由持有者补做自己的
+  释放，不改变任何存活判定），附带一条确定性回归用例；修复与本候选一并进入 `main`。
 - **下一轮 HEAD 需要重跑完整 CI**：本轮 CI 结论对应 head `77bddf5`；退役账本、Node 说明与
   E2E 移植都会改变 HEAD，合并前必须在新 HEAD 上重新跑那 13 个 job。
 

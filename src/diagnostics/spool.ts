@@ -545,12 +545,125 @@ async function reclaimAdmissionLock(path: string, observed: LockOwnerRecord): Pr
   }
 }
 
+/** How long one release attempt waits for the transition before retrying. */
+const RELEASE_ATTEMPT_MS = 250
+/** Attempts before an unfinished release is remembered for the next acquisition. */
+const RELEASE_ATTEMPTS = 3
+/** Spacing between release attempts. */
+const RELEASE_RETRY_MS = 25
+
+/**
+ * Releases this process could not finish, keyed by the lock pathname they failed
+ * to detach, each holding the retry to run before that path is acquired again.
+ *
+ * Releasing an admission lock has to take the transition mutex first, and on a
+ * loaded Windows runner either that acquisition or the rename inside the detach
+ * fails transiently (an antivirus holding the file that was just closed). Leaving
+ * the canonical link in place is fail-closed for other processes — the record
+ * still names a live pid, so nobody may reclaim it — but it traps *this* process:
+ * the next acquisition inspects its own live record, waits out the whole two
+ * second budget and then fails closed. That is the retirement regression's
+ * signature (`SPOOL_FAILED` from `acquireAdmissionLockUntil` immediately after a
+ * bounded refusal, run 49119525394 job test-windows (0.2.2-rc.5)).
+ *
+ * Retrying here is strictly narrower than reclaiming: only the owner retries its
+ * own relinquishment, nobody's liveness judgement changes, and a release that
+ * still cannot complete leaves the lock exactly as fail-closed as before.
+ */
+const pendingLockReleases = new Map<string, () => Promise<void>>()
+
+function releaseRetryDelay(): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, RELEASE_RETRY_MS))
+}
+
+/** Detach a link this process owns, without needing a transition (raw owner locks). */
+async function releaseRawOwnership(path: string, token: string, ownerPath: string): Promise<void> {
+  pendingLockReleases.delete(path)
+  for (let attempt = 0; attempt < RELEASE_ATTEMPTS; attempt += 1) {
+    try {
+      await detachOwnedLink(path, token, undefined)
+    } catch {
+      await releaseRetryDelay()
+      continue
+    }
+    await rm(ownerPath, { force: true }).catch(() => {})
+    return
+  }
+  pendingLockReleases.set(path, () => releaseRawOwnership(path, token, ownerPath))
+}
+
+/** Detach an admission link under a bounded transition, retrying a transient failure. */
+async function releaseAdmissionOwnership(path: string, token: string, ownerPath: string): Promise<void> {
+  pendingLockReleases.delete(path)
+  for (let attempt = 0; attempt < RELEASE_ATTEMPTS; attempt += 1) {
+    const transition = await acquireOwnerLockRaw(transitionPath(path), Date.now() + RELEASE_ATTEMPT_MS)
+      .catch(() => undefined)
+    if (transition === undefined) {
+      await releaseRetryDelay()
+      continue
+    }
+    try {
+      await detachOwnedLink(path, token, 'release:owner-checked')
+    } catch {
+      await releaseRetryDelay()
+      continue
+    } finally {
+      await transition.release()
+    }
+    await rm(ownerPath, { force: true }).catch(() => {})
+    return
+  }
+  pendingLockReleases.set(path, () => releaseAdmissionOwnership(path, token, ownerPath))
+}
+
+/**
+ * Finish a release this process deferred before taking the same path again. The
+ * entry is removed first so a retry that fails again cannot recurse.
+ */
+async function flushPendingLockRelease(path: string): Promise<void> {
+  const retry = pendingLockReleases.get(path)
+  if (retry === undefined) return
+  pendingLockReleases.delete(path)
+  await retry().catch(() => {})
+}
+
+/** The one place an admission lock is released, so the retry story has one home. */
+function ownedAdmissionLock(path: string, token: string, ownerPath: string): AdmissionLock {
+  let released = false
+  return {
+    async assertOwned(): Promise<void> {
+      await assertLockOwned(path, ownerPath, token)
+    },
+    async release(): Promise<void> {
+      if (released) return
+      released = true
+      await releaseAdmissionOwnership(path, token, ownerPath)
+    },
+  }
+}
+
+/** The one place a raw (transition) lock is released. */
+function ownedRawLock(path: string, token: string, ownerPath: string): AdmissionLock {
+  let released = false
+  return {
+    async assertOwned(): Promise<void> {
+      await assertLockOwned(path, ownerPath, token)
+    },
+    async release(): Promise<void> {
+      if (released) return
+      released = true
+      await releaseRawOwnership(path, token, ownerPath)
+    },
+  }
+}
+
 /** Raw mutex on the transition pathname; no transition of its own. */
 async function acquireOwnerLockRaw(path: string, deadline: number): Promise<AdmissionLock> {
   const owner = await createUniqueLockOwner(path)
   let acquired = false
   try {
     while (Date.now() < deadline) {
+      await flushPendingLockRelease(path)
       try {
         await link(owner.ownerPath, path)
         acquired = true
@@ -568,23 +681,7 @@ async function acquireOwnerLockRaw(path: string, deadline: number): Promise<Admi
     await rm(owner.ownerPath, { force: true }).catch(() => {})
     throw error instanceof DiagnosticsError ? error : new DiagnosticsError('SPOOL_FAILED', { cause: error })
   }
-  let released = false
-  return {
-    async assertOwned(): Promise<void> {
-      await assertLockOwned(path, owner.ownerPath, owner.token)
-    },
-    async release(): Promise<void> {
-      if (released) return
-      released = true
-      try {
-        await detachOwnedLink(path, owner.token, undefined)
-      } catch {
-        // Fail closed with the record in place; docs record manual recovery.
-        return
-      }
-      await rm(owner.ownerPath, { force: true }).catch(() => {})
-    },
-  }
+  return ownedRawLock(path, owner.token, owner.ownerPath)
 }
 
 async function acquireAdmissionLockUntil(
@@ -596,6 +693,7 @@ async function acquireAdmissionLockUntil(
   let acquired = false
   try {
     while (Date.now() < deadline) {
+      await flushPendingLockRelease(path)
       // A waiting contender has nothing to mutate. Reading the canonical state
       // without the transition keeps the 10 ms poll from queueing a transition
       // acquisition behind every other waiter: with ten contenders that convoy
@@ -638,27 +736,7 @@ async function acquireAdmissionLockUntil(
     await rm(owner.ownerPath, { force: true }).catch(() => {})
     throw error instanceof DiagnosticsError ? error : new DiagnosticsError('SPOOL_FAILED', { cause: error })
   }
-  let released = false
-  return {
-    async assertOwned(): Promise<void> {
-      await assertLockOwned(path, owner.ownerPath, owner.token)
-    },
-    async release(): Promise<void> {
-      if (released) return
-      released = true
-      const transition = await acquireOwnerLockRaw(transitionPath(path), Date.now() + LOCK_WAIT_MS)
-        .catch(() => undefined)
-      if (transition === undefined) return
-      try {
-        await detachOwnedLink(path, owner.token, 'release:owner-checked')
-        await rm(owner.ownerPath, { force: true }).catch(() => {})
-      } catch {
-        // Preserve the canonical link and owner record for manual recovery.
-      } finally {
-        await transition.release()
-      }
-    },
-  }
+  return ownedAdmissionLock(path, owner.token, owner.ownerPath)
 }
 
 async function acquireAdmissionLock(path: string): Promise<AdmissionLock> {

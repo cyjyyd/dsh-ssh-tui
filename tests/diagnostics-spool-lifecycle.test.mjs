@@ -17,7 +17,7 @@ import { pathToFileURL } from 'node:url'
 import { prepareBundle } from '../lib/diagnostics/bundle.js'
 import { canonicalJson, sha256Hex } from '../lib/diagnostics/crypto.js'
 import { publishDiagnosticFailure } from '../lib/diagnostics/index.js'
-import { SpoolStore, writeVerifiedCopy } from '../lib/diagnostics/spool.js'
+import { SpoolStore, setAdmissionLockProbeForTest, writeVerifiedCopy } from '../lib/diagnostics/spool.js'
 import { configFor, createDiagnosticsFixture } from './helpers/diagnostics-fixture.mjs'
 
 const NOW = Date.now()
@@ -749,6 +749,49 @@ test('retirement respects the bounded verified-lock timeout and preserves the or
   }
 })
 
+// The release path this pins. Releasing an admission lock has to take the
+// transition mutex first, and on a loaded Windows runner either that acquisition
+// or the rename inside the detach fails transiently. Before this case existed, such
+// a failure left the canonical link naming this process's own live record, so the
+// *next* acquisition inspected a "live" owner, waited out the whole two second
+// budget and failed closed — run 49119525394, job `test-windows (0.2.2-rc.5)`.
+test('a transient release failure is retried instead of poisoning the next acquisition', async () => {
+  const fixture = await createDiagnosticsFixture()
+  const lockWaitMs = 2_000
+  let injected = 0
+  setAdmissionLockProbeForTest(async point => {
+    if (point !== 'release:owner-checked') return
+    if (injected > 0) return
+    injected += 1
+    throw new Error('injected transient release failure')
+  })
+  try {
+    const cfg = config({
+      spoolDir: join(fixture.dir, 'spool'),
+      verifiedDir: join(fixture.dir, 'verified'),
+      maxSpoolEntries: 4,
+    })
+    const { spool } = await makeSpool(cfg)
+    const first = await spool.enqueue(await makeBundle(fixture, 80), cfg, 1)
+    assert.equal(first.state, 'pending', 'the admission whose release failed still succeeds')
+    assert.equal(injected, 1, 'the injected failure happened on exactly one release attempt')
+    assert.deepEqual(
+      (await readdir(cfg.spoolDir)).filter(name => name.startsWith('.admission.lock')),
+      [],
+      'no lock or owner record is left behind after the retry',
+    )
+
+    const started = Date.now()
+    const second = await spool.enqueue(await makeBundle(fixture, 81), cfg, 1)
+    const elapsed = Date.now() - started
+    assert.equal(second.state, 'pending')
+    assert.ok(elapsed < lockWaitMs,
+      `the next acquisition must not wait out the admission budget (${elapsed} ms)`)
+  } finally {
+    setAdmissionLockProbeForTest(undefined)
+    await fixture.cleanup()
+  }
+})
 // --- Cross-process admission-lock ownership / release regressions ----------
 
 const SPOOL_LIB = new URL('../lib/diagnostics/spool.js', import.meta.url).href
