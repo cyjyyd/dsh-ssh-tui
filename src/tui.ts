@@ -16995,7 +16995,15 @@ export function mountTui(ctx: Context, config: TuiConfig): TuiController {
     start(agent)
     return undefined
   })
-  const disposeFailure = ctx.on('agent-loop/config-start-failed', ({ sessionId: failedSessionId, error }) => fail(failedSessionId, error))
+  // Listened to by name, not through the typed `Events` map: 0.3.0 removed the
+  // declarative agent list and this notification with it, so the handler would
+  // stop compiling on that line. A host that never emits the event simply never
+  // calls it, and on 0.3.0 a failed launch reaches the caller as the rejected
+  // `ctx.agents.create()`/`resume()` this row already awaits.
+  const disposeFailure = listenHostEvent(ctx, 'agent-loop/config-start-failed', frame => {
+    const { sessionId: failedSessionId, error } = frame as { sessionId: SessionId; error: unknown }
+    fail(failedSessionId, error)
+  })
 
   const stopWaiting = (): void => {
     disposeCreated()

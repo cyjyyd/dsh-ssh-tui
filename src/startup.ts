@@ -9,12 +9,41 @@ import { randomUUID } from 'node:crypto'
 import { Command } from 'commander'
 import type { Context } from '@deepseek-ai/cordis'
 import { parseCmdline } from '@deepseek-ai/dsh-cmdline'
-import { CONFIGURED_AGENT_IDENTITIES_KEY } from '@deepseek-ai/dsh-agent-loop'
-import type { LauncherAgentIdentity } from '@deepseek-ai/dsh-agent-loop'
+import * as agentLoop from '@deepseek-ai/dsh-agent-loop'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { detachFromSshSession } from './display-sock.js'
 import { parseDisplayMode, type DisplayMode } from './display-mode.js'
 import { desktopLauncher } from './platform.js'
+
+/**
+ * One declarative launch identity, as the 0.2.x launcher key carries it.
+ *
+ * Spelled out here instead of imported from `@deepseek-ai/dsh-agent-loop`: 0.3.0
+ * deleted the declarative agent list (`Config.agents`, "create and resume Agents
+ * through `ctx.agents`") and with it this type, so a type-only import of it stops
+ * compiling on that line. The shape is the whole contract this row uses.
+ */
+interface LauncherAgentIdentity {
+  /** The agent/session identity the launcher wants created or resumed. */
+  id: SessionId
+  /** Whether that identity resumes persisted history. */
+  resume: boolean
+}
+
+/**
+ * The 0.2.x context key that hands the declarative identities to the host's
+ * agent loop, when this host has one.
+ *
+ * Looked up on the module namespace rather than imported: on 0.3.0 the export is
+ * gone, and a static named import of a missing export is a runtime
+ * `SyntaxError` (the module does not provide it), not just a type error. A host
+ * without the key creates nothing from this row, which is exactly right — on
+ * that line this plugin creates and resumes the `main` agent itself through
+ * `ctx.agents`.
+ */
+const CONFIGURED_AGENT_IDENTITIES_KEY = (agentLoop as unknown as {
+  CONFIGURED_AGENT_IDENTITIES_KEY?: string
+}).CONFIGURED_AGENT_IDENTITIES_KEY
 
 /** Service key under which the parsed TUI launch options are provided. */
 export const SSH_TUI_STARTUP_SERVICE = 'sshTuiStartup'
@@ -164,7 +193,9 @@ export function apply(ctx: Context): void {
       ? { id: SessionId(resumeId), resume: true }
       : { id: SessionId(`main-session-${randomUUID()}`), resume: false }
 
-    ctx.provide(CONFIGURED_AGENT_IDENTITIES_KEY, { [MAIN_AGENT_ID]: identity })
+    if (CONFIGURED_AGENT_IDENTITIES_KEY !== undefined) {
+      ctx.provide(CONFIGURED_AGENT_IDENTITIES_KEY, { [MAIN_AGENT_ID]: identity })
+    }
     ctx.provide(SSH_TUI_STARTUP_SERVICE, {
       sessionId: identity.id,
       resume: identity.resume,

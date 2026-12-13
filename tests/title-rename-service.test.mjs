@@ -8,7 +8,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionStore } from '@deepseek-ai/dsh-session'
+// 0.2.2 declares the store plugin class in `@deepseek-ai/dsh-session`; 0.3.0 moved
+// the implementing class to `@deepseek-ai/dsh-session-store` and left only the
+// interface behind, so one suite takes whichever this tree installed.
+async function loadSessionStore() {
+  for (const specifier of ['@deepseek-ai/dsh-session', '@deepseek-ai/dsh-session-store']) {
+    try {
+      const module = await import(specifier)
+      if (typeof module.SessionStore === 'function') return module.SessionStore
+    } catch {
+      // Not installed on this Host line.
+    }
+  }
+  throw new Error('no SessionStore plugin class on this tree (tried dsh-session and dsh-session-store)')
+}
+
+const SessionStore = await loadSessionStore()
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { SessionTitleService } from '@deepseek-ai/dsh-session-title'
 

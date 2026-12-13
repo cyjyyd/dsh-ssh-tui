@@ -10,6 +10,44 @@
 
 ---
 
+---
+
+## 0.9.1-rc.3 — 发布候选（冻结于 2026-12-13）
+
+发版说明：[docs/release-notes-0.9.1-rc.3.md](docs/release-notes-0.9.1-rc.3.md)。
+
+`0.9.1-rc.3` 是为兼容上游最新线而做的候选：声明窗口收到**六条精确 Host**，并新增
+`0.3.0-rc.1`。**冻结于 2026-12-13，冻结时尚未发布**；package identity 为 `0.9.1-rc.3`，
+预期通道为 GitHub prerelease 与 npm dist-tag `next`，`latest` 保持 `0.9.0`。
+
+### Changed
+
+- **Host 窗口（六条）**：新增 `0.3.0-rc.1`；保留 `0.2.2-rc.1` / `0.2.2-rc.2` /
+  `0.2.2-rc.3` / `0.2.2-rc.4` / `0.2.2-rc.5`。
+- **摘除 `0.2.1` 及更早**：`0.2.0-rc.1` / `0.2.0-rc.2` / `0.2.1-rc.2` / `0.2.1-rc.5` 不再声明；
+  `dshReleases` 对它们明确表态 `incompatible`，仍给出确定性拒绝而不是沉默。
+- **默认开发线**：提交的 manifest 与锁改钉 `0.2.2-rc.5`（上游 `latest`），默认 Linux leg
+  跑全量探针；`0.3.0-rc.1` 有自己的 Linux 与 Windows ConPTY leg。
+- **根依赖随线**：0.2.2 线 cordis 4.1 / plugin 1.1 / timer 1.2；0.3.0 线 cordis 4.2 /
+  plugin 1.2 / timer 1.3，且该线把 `schemastery` 移到 3.20。
+- **CI 矩阵**：Linux 六条 Host 线 + Windows ConPTY 六条 + `rc5-characterization`；
+  packed-artifact smoke 跑默认线与最新线两条。
+
+### Fixed
+
+- **0.3.0 线的兼容缺口**：上游在 0.3.0 移除了声明式 agent 启动列表（`Config.agents`）
+  及其配套（`CONFIGURED_AGENT_IDENTITIES_KEY`、`LauncherAgentIdentity` 类型、
+  `agent-loop/config-start-failed` 事件）。启动行改为特性探测：键存在才 provide，缺失就
+  交给本插件自己的 `ctx.agents.create/resume` 路径；启动失败通知改由 `listenHostEvent`
+  按事件名订阅，0.3.0 上不再有该事件、失败的创建以 rejected promise 返回。
+
+### Internal
+
+- **引脚表重写**：`scripts/ci-pin-line.mjs` 的 `LINES` 现在是六条，删除 0.2.0/0.2.1 的根依赖
+  表，新增 `0.3.0-rc.1` 表项；`DEFAULT_LINE` 为 `0.2.2-rc.5`。
+- **测试同步**：窗口并集、矩阵、根依赖表、`dshReleases` 判定与发版身份断言随六条窗口更新；
+  `collectDoctor` 的相容性读取改用新窗口取样。
+
 ## 0.9.1-rc.2 — 发布候选（冻结于 2026-12-10）
 
 发版说明：[docs/release-notes-0.9.1-rc.2.md](docs/release-notes-0.9.1-rc.2.md)。

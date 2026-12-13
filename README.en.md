@@ -30,17 +30,17 @@ SSH-flavoured screen.
 ```bash
 node --version                    # >= 24.9.0; the Host 0.2.2-rc.5 engine is also >=24.9.0
 npm i -g @deepseek-ai/dsh@0.2.2-rc.5
-dsh --version                     # should print 0.2.2-rc.5 (one of the nine exact pins)
+dsh --version                     # should print 0.2.2-rc.5 (one of the six exact pins)
 dsh plugin --profile tui add dsh-ssh-tui@0.9.0
 dsh --profile tui
 ```
 
-`0.9.0` is the current Stable published on 2026-11-26 (npm `latest`); `0.9.1-rc.1` was published on 2026-12-07 as a GitHub Pre-release. **As of this document's freeze (2026-12-10)**, npm `next` points at `0.9.1-rc.1`; `0.9.1-rc.2` is this round's release candidate, not yet published at freeze, and the actual channel after release is whatever the registry readback shows. `0.2.2-rc.5` + `0.9.0` is a known exact pair, and both require Node.js `>=24.9.0`. Do not omit the Host version and do not treat a newer, unadmitted Host as the default; see the nine exact pins and the `NOT_ADMITTED` boundary under [Which host lines this covers](#which-host-lines-this-covers). Reconnect with `dsh --profile tui --resume`.
+`0.9.0` is the current Stable published on 2026-11-26 (npm `latest`); `0.9.1-rc.1` (2026-12-07) and `0.9.1-rc.2` (2026-12-12) were published as GitHub Pre-releases ([rc.1](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1-rc.1) / [rc.2](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1-rc.2)). **As of this document's freeze (2026-12-13)**, npm `next` points at `0.9.1-rc.2`; `0.9.1-rc.3` is this round's release candidate, not yet published at freeze, and the actual channel after release is whatever the registry readback shows. `0.2.2-rc.5` + `0.9.0` is a known exact pair, and both require Node.js `>=24.9.0`. Do not omit the Host version and do not treat a newer, unadmitted Host as the default; see the six exact pins and the `NOT_ADMITTED` boundary under [Which host lines this covers](#which-host-lines-this-covers). Reconnect with `dsh --profile tui --resume`.
 
-> **Channel status (as of the 2026-12-10 freeze):** `@next` resolves to the published
-> `0.9.1-rc.1`
-> ([Release v0.9.1-rc.1](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1-rc.1));
-> this round's `0.9.1-rc.2` candidate was not yet published at freeze and only moves
+> **Channel status (as of the 2026-12-13 freeze):** `@next` resolves to the published
+> `0.9.1-rc.2`
+> ([Release v0.9.1-rc.2](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1-rc.2));
+> this round's `0.9.1-rc.3` candidate was not yet published at freeze and only moves
 > `next` when released (actual pointer per registry readback). The prerelease install
 > command `dsh plugin --profile tui add dsh-ssh-tui@next` is unchanged; `latest`
 > always stays `0.9.0`.
@@ -95,9 +95,9 @@ dsh --profile tui
 Current `dsh` requires `--profile` (`dsh plugin add …` errors without it).
 Swap `tui` for another profile name.
 
-**Which host line?** The current published stable release is `0.9.0` (2026-11-26, Node `>=24.9.0`), covering the nine exact Hosts `0.2.0-rc.1`, `0.2.0-rc.2`, `0.2.1-rc.2`, `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.2`, `0.2.2-rc.3`, `0.2.2-rc.4` and `0.2.2-rc.5`. `0.8.6` (seven frozen Hosts) and `0.9.0-rc.1` (2026-11-24) are historical. The nine Hosts keep **qualified technical admission** (`EVIDENCE_LIMITED`) within the published scope, which is not a claim that every terminal/platform combination was measured. At the 2026-11-26 publication readback, npm `latest` / `next` both pointed at `0.9.0`; after the 2026-12-07 `0.9.1-rc.1` release, `latest` stays `0.9.0` and `next` points at `0.9.1-rc.1` (read-only recheck in this receipt). These are readback snapshots, not a timeless pointer guarantee. The final independent registry/asset byte readback remains HOLD; do not treat the release receipt as independently verified bytes.
+**Which host line?** The current published stable release is `0.9.0` (2026-11-26, Node `>=24.9.0`), covering the nine exact Hosts it shipped with (`0.2.0-rc.1`, `0.2.0-rc.2`, `0.2.1-rc.2`, `0.2.1-rc.5`, `0.2.2-rc.1` … `0.2.2-rc.5`). `0.8.6` (seven frozen Hosts) and `0.9.0-rc.1` (2026-11-24) are historical. The nine Hosts `0.9.0` shipped with keep **qualified technical admission** (`EVIDENCE_LIMITED`) within the published scope; the `0.9.1-rc.3` candidate declares six of them (see below), which is not a claim that every terminal/platform combination was measured. At the 2026-11-26 publication readback, npm `latest` / `next` both pointed at `0.9.0`; after the 2026-12-07 `0.9.1-rc.1` release, `latest` stays `0.9.0` and `next` points at `0.9.1-rc.1` (read-only recheck in this receipt). These are readback snapshots, not a timeless pointer guarantee. The final independent registry/asset byte readback remains HOLD; do not treat the release receipt as independently verified bytes.
 
-**The published prerelease is `0.9.1-rc.1` (2026-12-07, GitHub Pre-release + npm `next`); this round's release candidate is `0.9.1-rc.2` (package identity `0.9.1-rc.2`; not yet published at the 2026-12-10 freeze), which moves `next` only when released while `latest` stays `0.9.0`. The `0.9.1` development line and `0.9.2` are both unpublished future lines. The published `0.9.0` package identity stays `0.9.0`**; this preparation order does not create a `0.9.1-rc.2` tag, GitHub Release, or npm version — a separately authorized release order does that, and the candidate is not written as published. Anything outside the nine exact pins (for example a newer 0.2.3 alpha) is **NOT_ADMITTED**: do not swap the Host just because it is newer, and do not bypass peer resolution with `--force` / `--legacy-peer-deps`. On this branch `0.2.1-rc.2` remains the default development line and the `0.2.0-rc` lines remain supported until a separate retirement decision. The `0.1.7` line was dropped in 0.8.4-rc.1 and is refused by the launcher's version check, as is everything older. **0.1.5 and older hosts are no longer supported as of 0.8.0.**
+**The published prereleases are `0.9.1-rc.1` (2026-12-07) and `0.9.1-rc.2` (2026-12-12, GitHub Pre-release + npm `next`); this round's release candidate is `0.9.1-rc.3` (package identity `0.9.1-rc.3`; not yet published at the 2026-12-13 freeze), which moves `next` only when released while `latest` stays `0.9.0`. The `0.9.1` development line and `0.9.2` are both unpublished future lines. The published `0.9.0` package identity stays `0.9.0`**; this preparation order does not create a `0.9.1-rc.2` tag, GitHub Release, or npm version — a separately authorized release order does that, and the candidate is not written as published. Anything outside the six exact pins (for example a `0.3.0` alpha or an undeclared rc) is **NOT_ADMITTED**: do not swap the Host just because it is newer, and do not bypass peer resolution with `--force` / `--legacy-peer-deps`. On this branch `0.2.2-rc.5` is the default development line; the `0.2.0` and `0.2.1` lines were dropped in `0.9.1-rc.3` and are refused by the launcher's version check. The `0.1.7` line was dropped in 0.8.4-rc.1 and is refused by the launcher's version check, as is everything older. **0.1.5 and older hosts are no longer supported as of 0.8.0.**
 
 > **⚠️ Windows Server is outside the `0.9.0` supported scope**
 >
@@ -169,7 +169,7 @@ repaints the whole screen.
 
 Both commands above are the evidence: `npm run bench` (the numbers), `npm run freeze`
 (that the architecture stayed what it claims). CI re-runs them on every leg — Linux and
-Windows, nine host versions, the six-line ConPTY subset and the synthetic characterization job. The link-side promises have their own real-PTY probes:
+Windows, six host versions, the six-line ConPTY subset and the synthetic characterization job. The link-side promises have their own real-PTY probes:
 drop/reattach, a host that outlives the window mid-turn, a resume with history, and the
 "terminal does not answer cursor probes" case; `npm run freeze` lists them.
 
@@ -241,14 +241,14 @@ The plugin declares and tests **every `@deepseek-ai/dsh` line in flight**:
 | --- | --- |
 | `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` | exact targets of the published `0.9.0` stable; Node `>=24.9.0`, one strict DSH family per target; rc.2/rc.3 provenance is `EVIDENCE_LIMITED` |
 | `0.2.2-rc.4` / `0.2.2-rc.5` | ninth-Host targets of the published `0.9.0` stable; Node `>=24.9.0`, one strict DSH family per target; provenance is `EVIDENCE_LIMITED`. Qualified technical admission within the published scope; not every combination was measured; the rc.5 Windows trailing-newline flake remains `INCONCLUSIVE` |
-| `0.2.1-rc.5` | exact 0.8.5 stable target; retained |
-| `0.2.1-rc.2` | declared compatible; retained default development line — the committed manifest and lock install it and the default Linux leg runs the full probe set; the Windows ConPTY leg covers `0.2.1-rc.5` / `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` / `0.2.2-rc.4` / `0.2.2-rc.5` |
-| `0.2.0-rc.1` / `0.2.0-rc.2` | declared compatible; retained until a separate retirement decision |
+| `0.3.0-rc.1` | new in `0.9.1-rc.3`: upstream's newest line (npm `next`); Node `>=24.9.0`, Cordis 4.2 / one strict family. Upstream removed its declarative agent list, so this plugin creates and resumes through its own `ctx.agents` path |
+| `0.2.2-rc.5` | **default development line**: the committed manifest and lock install it and the default Linux leg runs the full probe set; the Windows ConPTY leg covers `0.2.2-rc.1` … `rc.5` and `0.3.0-rc.1` |
+| `0.2.1-rc.5` / `0.2.1-rc.2` / `0.2.0-rc.1` / `0.2.0-rc.2` | **dropped in `0.9.1-rc.3`**: `dshReleases` says `incompatible`, so a store still on one refuses instead of loading an unverified host |
 | `0.1.7-rc.1` / `0.1.7-rc.2` | **dropped in 0.8.4-rc.1**: `dshReleases` says `incompatible` and the launcher refuses it, so a user still on that line gets "upgrade" rather than a half-working plugin |
 | `0.1.5` and older | **unsupported as of 0.8.0**, with an explicit `incompatible` entry in `dshReleases` |
 
 The declared window is the exact union
-`0.2.0-rc.1 || 0.2.0-rc.2 || 0.2.1-rc.2 || 0.2.1-rc.5 || 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5`
+`0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1`
 (peer dependencies and `dshReleases` state the same fact), not an unbounded
 semver range. Node.js `>=24.9.0` is required. Every release re-installs those
 versions in a clean tree and re-runs the types, the suite and the real-PTY
@@ -301,7 +301,7 @@ The full diagnosis, both desktop defects, the strategy and a copy-paste-ready up
 ## Requirements
 
 - Node.js >= 24.9.0
-- `@deepseek-ai/dsh` CLI: `npm i -g @deepseek-ai/dsh@0.2.2-rc.5` (install it at one of the nine exact admitted pins; the published `0.9.0` targets include `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` / `0.2.2-rc.4` / `0.2.2-rc.5`; the retained 0.8.5 target `0.2.1-rc.5`, the default `0.2.1-rc.2` and the `0.2.0-rc` lines remain in CI. The default leg installs the committed manifest and gets the full real-PTY probe set; every other leg rewrites the manifest with `scripts/ci-pin-line.mjs` and installs from scratch without a lock. `test-windows` runs the six ConPTY lines. **`0.1.7` and older are no longer supported** — if the install is refused, upgrade the host first)
+- `@deepseek-ai/dsh` CLI: `npm i -g @deepseek-ai/dsh@0.2.2-rc.5` (install it at one of the six exact admitted pins: `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` / `0.2.2-rc.4` / `0.2.2-rc.5` / `0.3.0-rc.1`. The `0.2.0` and `0.2.1` lines were dropped in `0.9.1-rc.3`. The default leg installs the committed manifest and gets the full real-PTY probe set; every other leg rewrites the manifest with `scripts/ci-pin-line.mjs` and installs from scratch without a lock. `test-windows` runs the same six ConPTY lines. **`0.1.7` and older are no longer supported** — if the install is refused, upgrade the host first)
 - pnpm (used by `dsh plugin` to manage profile dependencies)
 - an ANSI terminal (SSH directly, or PowerShell / Windows Terminal on Windows)
 - **Windows**: install, troubleshooting and how to read `/doctor` are in [docs/windows.md](docs/windows.md)
