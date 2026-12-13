@@ -67,10 +67,15 @@
 ## 验证状态（本准备单）
 
 - 本地：`npm run build` / `npx tsc --noEmit` 通过（默认线 `0.2.2-rc.5`）；引脚、矩阵、
-  `dshReleases`、根依赖与发版身份相关的定向测试通过。
-- `0.3.0-rc.1` 线：另建工作树按本轮引脚表安装后，`tsc --noEmit` 通过，测试套件除
-  「上游把 `SessionStore` 从插件类改成 `ctx.sessions` 接口」导致的两个 title 测试与一处
-  标题缓存时序断言外全部通过；这三处是**本轮尚未收口**的项，见回执。
+  `dshReleases`、根依赖与发版身份相关的定向测试通过；title 两套在默认线 **5/5**。
+- `0.3.0-rc.1` 线：另建工作树按本轮引脚表安装（无 ERESOLVE），`tsc --noEmit` 通过；
+  `title-rename-service.test.mjs` 已移植到该线的 `sessionData → prepare → enter → announce`
+  建会话路径，**4/4 通过**（两条线共用一份夹具，按解析到的 store 包判断所在线）。
+- **一处显式 skip**：`title-rename-e2e.test.mjs` 在 0.3.0 上标记跳过，理由写在跳过消息里 ——
+  该用例建立在「先经 store 建会话、再 attach 一个持久化 writer handle」的 0.2.x 握手上，
+  而 0.3.0 由数据服务自行发布会话（再 `prepare` 会得到 `SessionAlreadyExistsError`）。
+  移植它需要按 0.3.0 的发布/写句柄模型重写该夹具；**这是本轮唯一未收口项**，且是显式可见
+  的 skip，不是静默通过（title 域本身的契约由 `title-rename-service` 在该线覆盖）。
 - **本轮完整 CI 尚未运行**：按准备单要求，先交审核，通过后才跑 CI 并进入发布流程。
   本文件不写任何本轮 CI 结论，也不把「本地通过」当作远端通过。
 
