@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { createConnection, createServer } from 'node:net'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
@@ -164,11 +164,22 @@ test('a deep DSH_HOME can actually be listened on', { skip: process.platform ===
   // The assertions above only measure strings; this is the kernel verdict that
   // used to be EINVAL: `tui-socks` under a 75-byte home plus an 80-character
   // label was a 161-byte address (docs/platform.md has the field report).
-  const root = await mkdtemp(join(tmpdir(), 'dsh-sock-budget-'))
+  //
+  // Use a relative home from inside the temp root: `sun_path` counts the bytes
+  // of the address string passed to `listen()`, not the resolved directory, so
+  // the 107-byte budget stays controlled no matter how long TMPDIR or the
+  // checkout path is. The temp root still lives under TMPDIR (workspace-only
+  // tests included) and is removed through its absolute path.
+  const root = resolve(await mkdtemp(join(tmpdir(), 'dsh-sock-budget-')))
+  const previous = process.cwd()
   try {
-    const home = join(root, 'a'.repeat(19), 'b'.repeat(19))
+    process.chdir(root)
+    const home = join('a'.repeat(25), 'b'.repeat(24), 'c'.repeat(24))
+    assert.equal(Buffer.byteLength(home), 75, 'the home keeps the 75-byte deep shape')
     await mkdir(join(home, 'tui-socks'), { recursive: true })
     const path = sessionSockPath('main-session-deep', home, process.platform)
+    const name = path.split(/[\\/]/u).pop()
+    assert.ok(name.length < 80, `the readable label was shortened: ${name}`)
     assert.ok(Buffer.byteLength(path) <= 107, `${Buffer.byteLength(path)} bytes: ${path}`)
     const server = createServer()
     await new Promise((resolve, reject) => {
@@ -177,7 +188,11 @@ test('a deep DSH_HOME can actually be listened on', { skip: process.platform ===
     })
     await new Promise(resolve => server.close(resolve))
   } finally {
-    await rm(root, { recursive: true, force: true })
+    try {
+      process.chdir(previous)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   }
 })
 
