@@ -3,9 +3,11 @@
 > 本文件是**规则**，不是建议。任何自动化助手、脚本或维护者在发版前都必须先读它。
 
 > **0.9.2 开发线（`dev/relay-0.9.2`，未发布）**：只做会话恢复体验修复，不创建 tag /
-> GitHub Release / npm 版本，不改变 package identity（仍为 `0.9.1-rc.3`），不越过待定的
-> 前一版本发布顺序。行为与 Host 验证边界见
-> [session-recovery.md](session-recovery.md)。
+> GitHub Release / npm 版本，不改变 tracked package identity（仍为 `0.9.1-rc.3`），不越过
+> 待定的前一版本发布顺序。行为与 Host 验证边界见
+> [session-recovery.md](session-recovery.md)；独立 Windows 手工测试候选 tarball 可按 `0.9.2`
+> 标注区分（仅用于验收，不是冻结/发布）见
+> [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)。
 
 > **0.9.1-rc.3 候选（2026-12-13，准备中）**：Host 窗口收到**六条精确并集**
 > （`0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1`），

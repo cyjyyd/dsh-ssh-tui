@@ -25,6 +25,15 @@
 - **待确认状态**：身份或健康状态未核实时不猜成可接回，也不自动把历史变成新的活动会话；
   可达通道需明确确认后才接入，无应答 zombie 不提供接入也不新起 Host。
 
+### Fixed
+
+- **`/doctor` 模块副本扫描边界**：`findScopeCopies` 到 anchor 的安装/项目根即停止，不再把
+  工作区内临时目录上方的无关 checkout `node_modules` 当成一份 `dsh-scope`；忽略不存在的
+  anchor。
+- **测试环境敏感性**：深 `DSH_HOME` 实际监听测试改用可控相对短根，不再要求 `TMPDIR`
+  极短或不在仓库内；新增安装边界、主动退出/无锁历史行、attached 探针无回答待确认与三态
+  文案回归测试。
+
 ### Changed
 
 - **锁检查**：`session-lock` 暴露身份（verified/mismatch/unverifiable）与健康

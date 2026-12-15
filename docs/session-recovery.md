@@ -2,8 +2,10 @@
 
 本文档说明 0.9.2 开发线（`dev/relay-0.9.2`）在 Picker 与恢复启动状态中引入的会话恢复
 分类。它只改变**恢复体验与提示**：不改变锁协议、idle-exit、Host 生命周期、诊断格式或
-Host 兼容窗口。package identity 仍是尚未发布的 `0.9.1-rc.3`；`0.9.2` 是未发布开发目标，
-不创建 tag / GitHub Release / npm 版本，也不越过前一候选的发布顺序。
+Host 兼容窗口。本仓库跟踪的 package identity 仍是尚未发布的 `0.9.1-rc.3`；`0.9.2` 是
+未发布开发目标，不创建 tag / GitHub Release / npm 版本，也不越过前一候选的发布顺序。
+另行为 Windows 真机手工验收打包的独立候选 tarball 可以 `0.9.2` 标注用于区分（见
+[windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)），它不是冻结或发布产物。
 
 ## 1. 四种 Picker 状态
 
@@ -40,10 +42,10 @@ Host 兼容窗口。package identity 仍是尚未发布的 `0.9.1-rc.3`；`0.9.2
 
 | 场景 | 期望状态 | 本地覆盖 |
 |---|---|---|
-| 断线后重连仍在跑的任务 | 可重新接入（或已占用→确认接管）；直接接入同一 Host | `tests/reconnect-e2e.test.mjs`、`tests/reconnect-matrix.test.mjs`、`tests/picker.test.mjs`、`tests/picker-screen.test.mjs` |
-| Host 重启 / 主动退出 | 仅可回读历史；从日志恢复，不回接旧进程 | `tests/session-lock.test.mjs`、`tests/session-list.test.mjs`、`tests/picker.test.mjs`、`tests/picker-screen.test.mjs` |
-| 过期锁 / 身份不符 | 死锁或确认不符→仅可回读历史；通道仍在但身份无法核实→待确认 | `tests/session-lock.test.mjs`、`tests/session-list.test.mjs`、`tests/picker-screen.test.mjs` |
-| 健康状态未核实 / zombie | 待确认；不自动接入；无通道时不会新起活动会话 | `tests/picker.test.mjs`、`tests/picker-screen.test.mjs`、`tests/session-list.test.mjs` |
+| 断线后重连仍在跑的任务 | 可重新接入（或已占用→确认接管）；直接接入同一 Host | `tests/reconnect-e2e.test.mjs`、`tests/reconnect-matrix.test.mjs`、`tests/session-recovery.test.mjs`、`tests/picker.test.mjs`、`tests/picker-screen.test.mjs` |
+| Host 重启 / 主动退出 / 从未留下锁 | 仅可回读历史；从日志恢复，不回接旧进程 | `tests/session-recovery.test.mjs`、`tests/session-lock.test.mjs`、`tests/session-list.test.mjs`、`tests/picker.test.mjs`、`tests/picker-screen.test.mjs` |
+| 过期锁 / 身份不符 | 死锁或确认不符→仅可回读历史；通道仍在但身份无法核实→待确认 | `tests/session-recovery.test.mjs`、`tests/session-lock.test.mjs`、`tests/session-list.test.mjs`、`tests/picker-screen.test.mjs` |
+| 健康状态未核实 / zombie / attached 探针无回答 | 待确认；不自动接入；无通道时不会新起活动会话 | `tests/session-recovery.test.mjs`、`tests/picker.test.mjs`、`tests/picker-screen.test.mjs`、`tests/session-list.test.mjs` |
 | Picker 选择回归 | 重新接入/接管/历史读取/筛选/延迟分页/0 新建/Esc 保持兼容 | `tests/picker.test.mjs`、`tests/picker-screen.test.mjs`、`tests/picker-layer.test.mjs` |
 
 ## 4. Host 版本覆盖与验证边界
@@ -71,27 +73,33 @@ Windows leg 更新为实测证据。既有 `EVIDENCE_LIMITED` 边界不变。
 
 ## 5. 本地验证记录（本目录，Linux，默认线 `0.2.2-rc.5`）
 
-- `npm run build`、`npx tsc -p tsconfig.json --noEmit`、`npm run freeze`：通过。
-- 恢复相关套件（`picker` / `picker-screen` / `session-list` / `session-lock` /
-  `session-recovery` / `diag` / `i18n`）：**90 tests / 88 pass / 0 fail / 2 skip**
-  （2 条 skip 为 win32 专属锁用例）。其中新增 `tests/session-recovery.test.mjs`
-  **6/6** 通过，覆盖真实锁与显示通道下的断线重连、Host 重启/过期、身份不符（有/无通道）、
-  zombie 待确认以及不误杀空白 pending Host。
-- 全量 `npm test`：**2154 tests / 2137 pass / 2 fail / 15 skip**；2 个 fail 均为与本次改动无关的环境路径用例：`display-sock` 的深 `DSH_HOME`
-  用例要求临时目录足够短，本工作区路径加用例自带 38 字节后超出 Unix socket 107 字节上限；
-  `doctor` 的 `findScopeCopies` 用例从工作区 `.tmp` 下临时目录向上找到本仓库
-  `node_modules`，多出一份 `dsh-scope`（改用更深的工作区内 `TMPDIR` 单跑该文件
-  **23/23 pass**）。不把这些环境限制伪造成通过。
-- 真 PTY 探针（无外部模型付费调用）：
+- 本轮环境敏感性修复：
+  - `tests/display-sock.test.mjs` 的深 `DSH_HOME` 实际监听用例改为在临时根内用相对
+    75 字节 home 路径测试，保留 `<=107` 字节预算、标签缩短与真实 `listen()` 断言，
+    不依赖 `TMPDIR` 极短或位于共享 `/tmp`。
+  - `src/doctor.ts` 的 `findScopeCopies` 扫描到 anchor 的安装边界（`node_modules` 所在项目
+    目录，或源码树的最近 `package.json` 根）即停止，并忽略不存在的 anchor；新增“祖先无关
+    `node_modules` 不算”“文件 anchor”“源码树项目根”回归用例。
+  - 修复前用工作区内短 `TMPDIR="$PWD/t"` 复现两处失败：`a deep DSH_HOME can actually be
+    listened on`（`sun_path` 预算耗尽）与 `findScopeCopies locates a nested copy and
+    deduplicates`（期望 2 得 3）；修复后同一命令全绿。验证命令：
+    `TMPDIR="$PWD/t" npm test` 与 `npm run typecheck`。
+- 恢复状态覆盖补齐：新增/加强测试覆盖主动退出（释放锁）与从未留下锁的历史行、attached
+  探针无回答→待确认且不显示已占用、待确认确认/取消流程，以及三态中英文文案键。
+- `npm run build`、`npm run typecheck`、`npm run freeze`：通过。
+- 全量 `npm test`（工作区内短 `TMPDIR="$PWD/t"`）：**2158 tests / 2143 pass / 0 fail /
+  15 skip**（15 条 skip 为 win32 专属/平台条件用例）。日志见工作区
+  `.dispatch/logs/npm-test-final-short-tmpdir.log`。
+- 真 PTY 探针（无外部模型付费调用）沿用上一轮记录（本轮未改恢复/显示运行时路径）：
   - `node scripts/tui-mock-probe.mjs --busy`：**OK**（窗口在回合进行中关闭，Host 仍存活并
     持有锁；新窗口接回并显示 reconnect 通知）。
   - `node scripts/probe-home.mjs --probe --script tui-drop-probe.mjs`：**OK**（丢弃窗口后
     恢复转录、输入可达、无光标回复泄漏；杀死 Host 后自动替换并重接）。
-- 打包冒烟（本目录内）：
-  - `npm pack --pack-destination .tmp/pack`：`dsh-ssh-tui-0.9.1-rc.3.tgz`，
-    **1,781,283 B / 309 files**，shasum `447c72d476be2d0c00e175e1d9a11364f12cc44a`。
-  - `node scripts/artifact-smoke.mjs --check …tgz`：**OK**（必需文件齐全，无源码/测试泄漏）。
-  - `.tmp/pack-install` 隔离安装 tarball（`--omit=peer`，仅验证包本体与纯模块加载）：
-    **LOCAL_PACK_INSTALL_OK**，`lib/session-lock.js`、`lib/session-list.js`、
-    `lib/picker.js`、`lib/i18n/zh.js` 与 `docs/session-recovery.md` 均从安装产物加载。
-  - 未做 npm publish、未打 tag、未创建 GitHub Release、未改 dist-tag。
+- 打包冒烟（本目录内，独立 Windows 测试候选）：
+  - 工作区内 staged `npm pack`（tarball 版本标注 `0.9.2`，tracked package identity 不变）：
+    `dsh-ssh-tui-0.9.2.tgz`，SHA-256 见 `.dispatch/windows-0.9.2-candidate.sha256` 与交付回执。
+  - 未做 npm publish、未打 tag、未创建 GitHub Release、未改 dist-tag、未冻结 0.9.2。
+- Windows 真机验收：**待 Owner 在私人 Windows 上实测（NOT_MEASURED）**；安装卡与三种场景
+  步骤见 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)。Linux/mock 结果不构成
+  Windows 通过结论；Windows 上的 PowerShell 身份探针不可用、健康无回答/zombie 与 ConPTY
+  命名管道拆窗重连仍明确标为待验证。

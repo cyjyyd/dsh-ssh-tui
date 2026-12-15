@@ -1,0 +1,164 @@
+# 0.9.2 Windows 手工测试候选安装卡
+
+> **当前状态：待 Owner 在真实 Windows 上实测（NOT_MEASURED / 待验证）。**
+> 本文件只是安装与手工验收步骤，不是通过结论；Linux、mock、CI 模拟或本文件都不能替代
+> 真实 Windows + ConPTY 结果。在本轮执行中，三种恢复场景的 Windows 结果都**尚未实测**。
+
+## 1. 候选包身份与边界
+
+- 候选 tarball：`dsh-ssh-tui-0.9.2.tgz`（开发目标标注 `0.9.2`，仅用于区分 Windows 手工测试候选）。
+- **tracked 开发线 package identity 仍是 `0.9.1-rc.3`**；0.9.2 尚未冻结、未打 tag、未创建
+  GitHub Release、未发布 npm、未改 dist-tag。候选 tarball 的 SHA-256 与打包源提交记录在本次
+  交付回执和 `.dispatch/windows-0.9.2-candidate.sha256` 中（本文件不进包，也不自引用包哈希）。
+- 精确 Host：`@deepseek-ai/dsh@0.2.2-rc.5`；Node.js `>=24.9.0`。声明窗口仍为六条精确 Host；
+  不要用更新或未准入的 Host 替代（`NOT_ADMITTED`）。
+- 本候选只包含会话恢复体验（可重新接入 / 仅可回读历史 / 待确认）与相应测试修复，不包含
+  Web、Relay Ops、Host 生命周期重写或外部服务变更。
+
+## 2. 在私人 Windows 上安装
+
+在 **Windows Terminal 或 PowerShell 窗口**（必须真实 TTY，不要用 WSL、管道或任务计划）执行：
+
+```powershell
+node --version                    # 需要 >= 24.9.0
+npm i -g @deepseek-ai/dsh@0.2.2-rc.5
+dsh --version                     # 应输出 0.2.2-rc.5
+
+# 安装前核对 SHA-256，必须与交付回执一致
+Get-FileHash .\dsh-ssh-tui-0.9.2.tgz -Algorithm SHA256
+
+# 可选但推荐：用隔离的测试 home，避免碰真实会话；若使用，每个新窗口都要先设置同一行
+$env:DSH_HOME = "$env:USERPROFILE\.dsh-092-win-test"
+
+dsh plugin --profile tui add "C:\path\to\dsh-ssh-tui-0.9.2.tgz"
+
+# 确认装的是 tarball 产物而不是 checkout 链接，且版本为 0.9.2
+$dshHome = if ($env:DSH_HOME) { $env:DSH_HOME } else { "$env:USERPROFILE\.dsh" }
+Get-Content "$dshHome\profiles\tui\node_modules\dsh-ssh-tui\package.json" |
+  Select-String '"version"'
+
+dsh --profile tui
+```
+
+如果使用隔离 `DSH_HOME`，首次启动按向导配置自己的 provider/API key（不要把 key 或完整
+`env.cmd` 贴进回报）；之后所有新窗口都先设置同一个 `$env:DSH_HOME`。不使用隔离 home 时，
+后续命令省略 `$env:DSH_HOME` 行即可，锁目录使用默认 `%USERPROFILE%\.dsh\tui-locks`；
+请先备份/确认不会覆盖重要会话。
+
+## 3. 三种恢复场景手工验收
+
+记录每个场景的：真实观察到的 Picker 行文案、启动状态文案、是否新起 Host（lock pid 是否
+变化）、`/diag` 输出、窗口/截图。全部结果只能是 Owner 真机填写的 PASS / FAIL / 待验证。
+
+### 场景 A：同 Host 重连（可重新接入；另一窗口仍连接时为「已占用」）
+
+1. 打开终端 A，运行 `dsh --profile tui`，新建或进入一个会话并让它有内容；记录 `/diag`
+   或 `%DSH_HOME%\tui-locks\*.json` 里的 Host pid。
+2. 让会话处于忙碌/等待提问或被保留的状态（例如发起一轮任务，必要时先 `/disconnect continue`），
+   确保 Host 仍然存活。
+3. **A1 离职后重连**：关闭终端 A 的窗口（隐藏控制台 Host 应继续存活），等待几秒，再打开
+   终端 B（同一 `DSH_HOME`）运行 `dsh --profile tui --resume`。
+   - 期望：该会话行显示 **`可重新接入 · pid N`**；选中后启动状态为
+     `正在重新接入仍在运行的 Host（会话 …）…`；转录接回原会话，Host pid 不变，不新起 Host。
+   - 如果旧窗口其实还连着，行可以显示 **`已占用 · pid N`**：Enter 先询问接管，按 `y`/Enter
+     确认后接入，旧窗口退出，pid 仍不变。
+   - 失败：显示 `仅可回读历史` 或启动状态 `正在回读可用历史…`，或起了新 Host / 丢转录。
+4. 若关闭窗口后 Host 按策略退出（空闲会退出），这属于场景 B 而不是本场景；先让回合处于
+   忙碌或等待提问再测，并在回报里写明实际状态。
+
+### 场景 B：Host 重启 / 主动退出（仅可回读历史）
+
+1. 在终端 A 运行 `dsh --profile tui`，发送一条消息并等待回合完成/空闲；记下会话 id。
+2. 通过 `/exit` 或关闭空闲窗口让 Host 退出，等待几秒；确认 `%DSH_HOME%\tui-locks` 里没有
+   该会话的存活锁（或锁里的 pid 已不存在）。
+   - 可选变体（被重启/被更换）：在忙碌时用任务管理器结束锁里记录的 Host pid，留下过期锁。
+3. 打开终端 B（同一 `DSH_HOME`）运行 `dsh --profile tui --resume`。
+   - 期望：该会话行显示 **`仅可回读历史`**；Enter 后启动状态为
+     `正在回读可用历史（仅历史，不接入已重启或已更换的 Host）…`；转录从持久化日志恢复，
+     不应接入已死/旧进程；新 Host 的 pid 与旧值不同（若检查 `/diag`）。
+   - 失败：显示 `可重新接入` / `待确认`，或试图接入旧进程，或历史缺失。
+4. 注意：空闲窗口关闭后 Host 正常退出；若 Host 实际仍存活，则它不是本场景，应回到场景 A。
+
+### 场景 C：身份不明 / 健康未核实（待确认）
+
+**主步骤（可复现的身份不符，真实可达通道）**：
+
+1. 先按场景 A 留一个仍存活、显示通道可达的 Host（终端 A 保持或已断开但 Host 未退出）。
+2. 备份 `%DSH_HOME%\tui-locks\` 下对应会话的 `.json` 锁文件，只把 `startedAt` 改成很旧的
+   时间（保持 `pid`、`sock` 不变），例如 PowerShell：
+
+   ```powershell
+   $dshHome = if ($env:DSH_HOME) { $env:DSH_HOME } else { "$env:USERPROFILE\.dsh" }
+   $lock = Get-ChildItem "$dshHome\tui-locks\*.json" |
+     Sort-Object LastWriteTime -Descending | Select-Object -First 1
+   Copy-Item $lock.FullName "$($lock.FullName).bak"
+   $text = Get-Content $lock.FullName -Raw
+   $text = $text -replace '"startedAt"\s*:\s*"[^"]+"', '"startedAt": "2000-01-01T00:00:00.000Z"'
+   [System.IO.File]::WriteAllText($lock.FullName, $text)
+   ```
+
+   确认编辑的是目标会话的锁（文件里有对应 `sessionId`），不要破坏真实数据。
+3. 打开终端 B（同一 `DSH_HOME`）运行 `dsh --profile tui --resume`。
+   - 期望：该会话行显示 **`待确认 · pid N（身份不符）`**（如果 Windows PowerShell 身份探针
+     确实不可用，则应显示 `身份未核实`）；不得显示 `可重新接入`，也不得自动变成
+     `仅可回读历史`。
+4. 选中该行按 Enter：
+   - 期望：出现待确认提示（`⚠ 待确认…按 y/Enter 接入该 Host（pid N），其他键取消`），
+     不会自动接入，也不会自动回读历史/新起活动会话。
+   - 按 `n` 或其他键取消：回到列表，不接入、不新起 Host。
+   - 再按 Enter 后按 `y`：明确确认后才接入原通道；lock pid 不变，不新起 Host。
+5. 测完可用备份恢复锁文件，或直接 `/exit` 清理测试会话。
+
+**可选变体（真·身份未核实 / 健康未核实）**：
+
+- 身份未核实：代码依次尝试 `powershell.exe` 与 `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`。
+  若在隔离环境中让两者都不可用（例如新启动窗口的探针路径不可达，且不影响已存活 Host），
+  应观察 `待确认（身份未核实）`；若无法安全隔离，请标为**待验证**，不要伪造成通过。
+- 健康未核实 / zombie（进程活着但命名管道不响应）：自动化仅在 Linux 覆盖，Windows ConPTY
+  真机路径本轮**待验证**。如果真实遇到，期望行显示 `待确认 · pid N（健康未核实）`，Enter
+  给出 `不能接入且不会新起活动会话`，`y`/Enter 也不能把它变成 attach 或新的历史 Host。
+- 不要通过修改系统文件、杀系统进程或关闭系统 PowerShell 来制造失败。
+
+## 4. 回报模板
+
+```text
+Windows 版本/构建：
+终端：Windows Terminal / conhost / 其他
+Node / dsh / dsh-ssh-tui：
+tarball SHA-256 核对：一致 / 不一致
+是否隔离 DSH_HOME：
+场景 A（同 Host 重连）：PASS / FAIL / 待验证
+  观察到 Picker 行：
+  启动状态：
+  Host pid 前/后：  old -> new
+  /diag 摘要：
+场景 B（Host 重启仅历史）：PASS / FAIL / 待验证
+  观察到 Picker 行：
+  启动状态：
+  Host pid 前/后：
+  /diag 摘要：
+场景 C（身份不明待确认）：PASS / FAIL / 待验证
+  观察到 Picker 行（含原因）：
+  Enter 后提示：
+  取消/确认行为：
+  Host pid 前/后：
+  /diag 摘要：
+备注/未验证项：
+```
+
+回报只附脱敏后的文本/截图：不要上传 API key、token、cookie、完整 `env.cmd`、
+`.credentials.yaml` 或包含敏感内容的完整 home / transcript。
+
+## 5. 0.9.1 正式版转正元数据检查（只检查/记录，不动发布树）
+
+检查时间：2026-12-15（本工作区只读核对）：
+
+- `git tag --list 'v0.9.1*'` 只有 `v0.9.1-rc.1`、`v0.9.1-rc.2`、`v0.9.1-rc.3`，**没有 `v0.9.1` 正式 tag**。
+- `package.json` / `package-lock.json` 根版本仍为 `0.9.1-rc.3`；没有 `docs/release-notes-0.9.1.md`。
+- 结论：0.9.1 正式版尚未出现，本轮没有可对照的正式转正元数据可补齐；0.9.2 候选基线保持
+  `dev/relay-0.9.2` 基于 `0.9.1-rc.3` 的开发态，未冻结、未发布。未修改主仓
+  `/root/dsh-ssh-tui` 或任何正在发布的树。
+- 待 0.9.1 正式版发布后重新核对：正式 tag/包身份与 lock、release notes/CHANGELOG/README
+  发布状态、兼容窗口与 CI 矩阵是否变化；再按单独授权的发布单评估 0.9.2 的版本号、lock、
+  changelog、release notes 与文档转正元数据。本 Windows 测试 tarball 的 `0.9.2` 仅作候选标注，
+  不构成冻结、tag 或发布。
