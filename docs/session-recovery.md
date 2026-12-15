@@ -69,16 +69,29 @@ Windows ConPTY 的恢复行为（尤其是 PowerShell 身份探针不可用时�
 Windows 通过结论。CI 声明矩阵仍保留 Linux 六条 + Windows ConPTY 六条，等推送后由真正的
 Windows leg 更新为实测证据。既有 `EVIDENCE_LIMITED` 边界不变。
 
-## 5. 本地验证记录（本目录）
+## 5. 本地验证记录（本目录，Linux，默认线 `0.2.2-rc.5`）
 
-- `npm run build`、`npx tsc -p tsconfig.json --noEmit`：通过。
-- 恢复相关套件：`tests/picker.test.mjs`、`tests/picker-screen.test.mjs`、
-  `tests/session-list.test.mjs`、`tests/session-lock.test.mjs`、`tests/diag.test.mjs`、
-  `tests/i18n.test.mjs`、`tests/reconnect-e2e.test.mjs`、`tests/reconnect-matrix.test.mjs`、
-  `tests/display-host-e2e.test.mjs`（结果见回报）。
-- 全量 `npm test`：见回报中的本地记录；两个与本改动无关的环境路径用例
-  （`display-sock` 深 `DSH_HOME` 超出 Unix socket 107 字节、`doctor` 从工作区
-  `.tmp` 临时目录向上找到本仓库 `node_modules` 多出一份 `dsh-scope`）记录为环境限制，
-  不伪造成通过。
-- 打包冒烟：`npm pack` → `scripts/artifact-smoke.mjs --check` → 本目录内隔离安装验证，
-  见回报。
+- `npm run build`、`npx tsc -p tsconfig.json --noEmit`、`npm run freeze`：通过。
+- 恢复相关套件（`picker` / `picker-screen` / `session-list` / `session-lock` /
+  `session-recovery` / `diag` / `i18n`）：**90 tests / 88 pass / 0 fail / 2 skip**
+  （2 条 skip 为 win32 专属锁用例）。其中新增 `tests/session-recovery.test.mjs`
+  **6/6** 通过，覆盖真实锁与显示通道下的断线重连、Host 重启/过期、身份不符（有/无通道）、
+  zombie 待确认以及不误杀空白 pending Host。
+- 全量 `npm test`：**2154 tests / 2137 pass / 2 fail / 15 skip**；2 个 fail 均为与本次改动无关的环境路径用例：`display-sock` 的深 `DSH_HOME`
+  用例要求临时目录足够短，本工作区路径加用例自带 38 字节后超出 Unix socket 107 字节上限；
+  `doctor` 的 `findScopeCopies` 用例从工作区 `.tmp` 下临时目录向上找到本仓库
+  `node_modules`，多出一份 `dsh-scope`（改用更深的工作区内 `TMPDIR` 单跑该文件
+  **23/23 pass**）。不把这些环境限制伪造成通过。
+- 真 PTY 探针（无外部模型付费调用）：
+  - `node scripts/tui-mock-probe.mjs --busy`：**OK**（窗口在回合进行中关闭，Host 仍存活并
+    持有锁；新窗口接回并显示 reconnect 通知）。
+  - `node scripts/probe-home.mjs --probe --script tui-drop-probe.mjs`：**OK**（丢弃窗口后
+    恢复转录、输入可达、无光标回复泄漏；杀死 Host 后自动替换并重接）。
+- 打包冒烟（本目录内）：
+  - `npm pack --pack-destination .tmp/pack`：`dsh-ssh-tui-0.9.1-rc.3.tgz`，
+    **1,781,283 B / 309 files**，shasum `447c72d476be2d0c00e175e1d9a11364f12cc44a`。
+  - `node scripts/artifact-smoke.mjs --check …tgz`：**OK**（必需文件齐全，无源码/测试泄漏）。
+  - `.tmp/pack-install` 隔离安装 tarball（`--omit=peer`，仅验证包本体与纯模块加载）：
+    **LOCAL_PACK_INSTALL_OK**，`lib/session-lock.js`、`lib/session-list.js`、
+    `lib/picker.js`、`lib/i18n/zh.js` 与 `docs/session-recovery.md` 均从安装产物加载。
+  - 未做 npm publish、未打 tag、未创建 GitHub Release、未改 dist-tag。
