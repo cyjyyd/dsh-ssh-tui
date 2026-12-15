@@ -637,3 +637,33 @@ test('a session read by a lazy page can be resumed', { timeout: 5_000 }, async (
   io.type('\r')
   assert.deepEqual(await settled, { kind: 'resume', id: 'older-9' })
 })
+
+
+test('pending rows ask once, never guess attachable, and never start history automatically', () => {
+  const unverified = session('unverified', {
+    attach: { pid: 55, sock: '/tmp/unverified.sock', state: 'paused', identity: 'unverifiable', health: 'reachable' },
+  })
+  const asked = stepPicker(state([unverified]), { type: 'submit' })
+  assert.equal(asked.kind, 'continue', 'the first Enter asks instead of guessing')
+  assert.equal(asked.state.confirmPending?.id, 'unverified')
+  assert.equal(asked.state.confirmPending?.canAttach, true)
+  assert.equal(stepPicker(asked.state, { type: 'type', text: 'n' }).state.confirmPending, undefined)
+  const confirmed = stepPicker(asked.state, { type: 'type', text: 'y' })
+  assert.deepEqual(confirmed, { kind: 'done', result: { kind: 'attach', id: 'unverified', sock: '/tmp/unverified.sock' } })
+
+  const zombie = session('zombie', {
+    attach: { pid: 77, sock: '/tmp/zombie.sock', state: 'paused', identity: 'verified', health: 'unreachable' },
+  })
+  const blocked = stepPicker(state([zombie]), { type: 'submit' })
+  assert.equal(blocked.kind, 'continue')
+  assert.equal(blocked.state.confirmPending?.canAttach, false)
+  const stillBlocked = stepPicker(blocked.state, { type: 'submit' })
+  assert.equal(stillBlocked.kind, 'continue', 'a zombie must not become an attach or a new active session')
+  assert.equal(stillBlocked.state.confirmPending?.canAttach, false)
+
+  const history = session('history')
+  assert.deepEqual(stepPicker(state([history]), { type: 'submit' }), {
+    kind: 'done',
+    result: { kind: 'resume', id: 'history' },
+  })
+})

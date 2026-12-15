@@ -430,7 +430,11 @@ export function apply(ctx: Context, config: Config): void {
       return `To resume this session: dsh --profile tui --resume=${sessionId}`
     }
 
-    const start = async (sessionId: SessionId, resume: boolean): Promise<void> => {
+    const start = async (
+      sessionId: SessionId,
+      resume: boolean,
+      options: { historyOnly?: boolean } = {},
+    ): Promise<void> => {
       if (!hostProcess) {
         // Measure the real terminal before the first frame: whether `①` and the
         // rest of the ambiguous block advance one cell or two is a property of
@@ -444,11 +448,11 @@ export function apply(ctx: Context, config: Config): void {
         // the display relay measures instead (it owns a pump that swallows
         // replies) and hands the verdict to the painting process as a frame, so a
         // Host that is already running adopts it too.
-        writeBootSplash(resume ? t('boot.resume') : t('boot.host'), config.color !== false)
+        writeBootSplash(resume ? (options.historyOnly === true ? t('boot.historyOnly') : t('boot.resume')) : t('boot.host'), config.color !== false)
         await spawnHostAndRelay(String(sessionId), true)
         return
       }
-      writeBootSplash(resume ? t('boot.resume') : t('boot.starting'), config.color !== false)
+      writeBootSplash(resume ? (options.historyOnly === true ? t('boot.historyOnly') : t('boot.resume')) : t('boot.starting'), config.color !== false)
       await ctx.get('loader')?.await()
       if (disposed) return
       const agents = ctx.get('agents')
@@ -771,7 +775,10 @@ export function apply(ctx: Context, config: Config): void {
         }
         if (picked.kind === 'resume') {
           bootingSessionId = picked.id
-          await start(SessionId(picked.id), true)
+          // The picker's `resume` is the history-only path: the Host is
+          // gone, restarted or replaced, so the status says history readback
+          // instead of implying a reattach to a live process.
+          await start(SessionId(picked.id), true, { historyOnly: true })
         } else {
           // Reuse the startup-minted session identity so the goodbye hint and
           // the launcher-configured `main` identity all describe the session

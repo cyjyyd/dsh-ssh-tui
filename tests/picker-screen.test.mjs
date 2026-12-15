@@ -117,50 +117,69 @@ test('a cancelled picker gives the alternate screen back with the transcript int
 })
 
 test('a session a window holds is painted as occupied, and Enter asks before taking it over', async () => {
-  const io = pickerStreams(72, 14)
-  const rows = [
-    { id: 'main-session-live', label: '窗口里的会话', updatedAt: 4, cwd: '/root/live', attach: { pid: 4242, sock: '/root/.dsh/tui-socks/live.sock', state: 'attached' } },
-    { id: 'main-session-left', label: '断线留下的会话', updatedAt: 3, cwd: '/root/left', attach: { pid: 7, sock: '/root/.dsh/tui-socks/left.sock', state: 'paused' } },
-  ]
-  const { ctx, openPager } = listingContext(rows)
-  const abort = new AbortController()
-  const settled = showSessionPicker(ctx, false, abort.signal, { ...io, openPager, terminalCaps: fullTerminal() })
-  await waitFor(() => io.writes.join('').includes('窗口里的会话'), 'the first listing')
+  // The Host confirmed a live terminal, so this row really is occupied. A row
+  // whose Host cannot answer the health query is 待确认 instead (see below).
+  const home = await mkdtemp(join(tmpdir(), 'dsh-picker-occupied-'))
+  const sock = sessionSockPath('picker-live', home)
+  if (!isPipePath(sock)) await mkdir(dirname(sock), { recursive: true, mode: 0o700 })
+  const server = createServer(socket => {
+    const reader = new FrameReader()
+    socket.on('data', chunk => {
+      for (const frame of reader.push(chunk)) {
+        if (frame.type === FRAME_QUERY) socket.write(encodeQueryReply('attached'))
+      }
+    })
+  })
+  await new Promise(resolve => server.listen(sock, resolve))
+  try {
+    const io = pickerStreams(72, 14)
+    const rows = [
+      { id: 'main-session-live', label: '窗口里的会话', updatedAt: 4, cwd: '/root/live', attach: { pid: 4242, sock, state: 'attached' } },
+      { id: 'main-session-left', label: '断线留下的会话', updatedAt: 3, cwd: '/root/left', attach: { pid: 7, sock: '/root/.dsh/tui-socks/left.sock', state: 'paused' } },
+    ]
+    const { ctx, openPager } = listingContext(rows)
+    const abort = new AbortController()
+    const settled = showSessionPicker(ctx, false, abort.signal, { ...io, openPager, terminalCaps: fullTerminal() })
+    await waitFor(() => io.writes.join('').includes('窗口里的会话'), 'the first listing')
 
-  // Replay everything the picker wrote onto a grid: this is what the user sees,
-  // and the whole bug was the *word* on that line.
-  const painted = async () => {
-    const term = screen(72, 14)
-    for (const write of io.writes) await term.write(write)
-    return term.grid().join('\n').replace(ANSI, '')
+    // Replay everything the picker wrote onto a grid: this is what the user sees,
+    // and the whole bug was the *word* on that line.
+    const painted = async () => {
+      const term = screen(72, 14)
+      for (const write of io.writes) await term.write(write)
+      return term.grid().join('\n').replace(ANSI, '')
+    }
+    const first = await painted()
+    // Two words, and the pid: a session a window holds is 已占用, anything else is
+    // 可重新接入 — a Host left by a dropped link attaches in one keystroke, no question.
+    assert.match(first, /已占用 · pid 4242/u, 'a session with a live relay says so')
+    assert.match(first, /可重新接入 · pid 7/u, 'a Host left by a dropped link reads as reattachable')
+
+    // Enter on that row must not attach: it asks, on the same screen, and the
+    // picker stays open.
+    io.type('\r')
+    await waitFor(() => io.writes.length > 2, 'the confirmation frame')
+    const asking = await painted()
+    assert.match(asking, /已被 pid 4242 占用/u)
+    assert.match(asking, /按 y \/ Enter 接管/u)
+    assert.match(asking, /窗口里的会话/u, 'the list is still there')
+
+    // Any other key cancels and leaves that window alone.
+    io.type('n')
+    await waitFor(() => !io.writes.at(-1).includes('按 y'), 'the cancelled frame')
+    const cancelled = await painted()
+    assert.equal(/按 y \/ Enter 接管/u.test(cancelled), false, 'the question is cleared off the screen')
+    assert.match(cancelled, /已占用 · pid 4242/u, 'and the list is back')
+
+    // `y` confirms: the picker settles with the attach the takeover needs.
+    io.type('\r')
+    await waitFor(() => io.writes.at(-1).includes('按 y'), 'the question again')
+    io.type('y')
+    assert.deepEqual(await settled, { kind: 'attach', id: 'main-session-live', sock })
+  } finally {
+    server.close()
+    await rm(home, { recursive: true, force: true })
   }
-  const first = await painted()
-  // Two words, and the pid: a session a window holds is 已占用, anything else is
-  // 可接入 — a Host left by a dropped link attaches in one keystroke, no question.
-  assert.match(first, /已占用 · pid 4242/u, 'a session with a live relay says so')
-  assert.match(first, /可接入 · pid 7/u, 'a Host left by a dropped link reads as free')
-
-  // Enter on that row must not attach: it asks, on the same screen, and the
-  // picker stays open.
-  io.type('\r')
-  await waitFor(() => io.writes.length > 2, 'the confirmation frame')
-  const asking = await painted()
-  assert.match(asking, /已被 pid 4242 占用/u)
-  assert.match(asking, /按 y \/ Enter 接管/u)
-  assert.match(asking, /窗口里的会话/u, 'the list is still there')
-
-  // Any other key cancels and leaves that window alone.
-  io.type('n')
-  await waitFor(() => !io.writes.at(-1).includes('按 y'), 'the cancelled frame')
-  const cancelled = await painted()
-  assert.equal(/按 y \/ Enter 接管/u.test(cancelled), false, 'the question is cleared off the screen')
-  assert.match(cancelled, /已占用 · pid 4242/u, 'and the list is back')
-
-  // `y` confirms: the picker settles with the attach the takeover needs.
-  io.type('\r')
-  await waitFor(() => io.writes.at(-1).includes('按 y'), 'the question again')
-  io.type('y')
-  assert.deepEqual(await settled, { kind: 'attach', id: 'main-session-live', sock: '/root/.dsh/tui-socks/live.sock' })
 })
 
 test('a resize while the picker is live repaints one clean frame, not a stack', async () => {
@@ -283,8 +302,9 @@ test('a row whose display is gone is painted as free, never as occupied first', 
     await waitFor(() => io.writes.join('').includes('断线残留的会话'), 'the first listing')
     assert.equal(answers.length > 0, true, 'the row was questioned before it was painted')
     const paintedRow = await painted()
-    assert.match(paintedRow, /可接入 · pid 4242/u, 'the final verdict is what the first frame carries')
+    assert.match(paintedRow, /可重新接入 · pid 4242/u, 'the final verdict is what the first frame carries')
     assert.equal(paintedRow.includes('已占用'), false, 'and the unverified answer is never on screen')
+    assert.equal(paintedRow.includes('待确认'), false, 'a terminal-confirmed detach is reattachable, not pending')
 
     // The one keystroke is back: no takeover question for a window the terminal
     // itself said is not there.
@@ -294,4 +314,105 @@ test('a row whose display is gone is painted as free, never as occupied first', 
     server.close()
     await rm(home, { recursive: true, force: true })
   }
+})
+
+
+test('history-only rows say so and never attach a dead Host', async () => {
+  const io = pickerStreams(72, 14)
+  const rows = [
+    { id: 'main-session-history', label: '只剩历史的会话', updatedAt: 3, cwd: '/root/old' },
+  ]
+  const { ctx, openPager } = listingContext(rows)
+  const settled = showSessionPicker(ctx, false, undefined, { ...io, openPager, terminalCaps: fullTerminal() })
+  const painted = async () => {
+    const term = screen(72, 14)
+    for (const write of io.writes) await term.write(write)
+    return term.grid().join('\n').replace(ANSI, '')
+  }
+  await waitFor(() => io.writes.join('').includes('只剩历史的会话'), 'the history row')
+  const first = await painted()
+  assert.match(first, /仅可回读历史/u, 'no live Host means history-only is explicit')
+  assert.equal(first.includes('可重新接入'), false)
+  assert.equal(first.includes('待确认'), false)
+  io.type('\r')
+  assert.deepEqual(await settled, { kind: 'resume', id: 'main-session-history' })
+})
+
+test('an unverified identity or health is 待确认, not guessed reattachable', async () => {
+  const io = pickerStreams(72, 14)
+  const rows = [
+    {
+      id: 'main-session-pending',
+      label: '无法核实的会话',
+      updatedAt: 4,
+      cwd: '/root/pending',
+      attach: { pid: 55, sock: '/root/.dsh/tui-socks/pending.sock', state: 'paused', identity: 'unverifiable', health: 'unknown' },
+    },
+  ]
+  const { ctx, openPager } = listingContext(rows)
+  const abort = new AbortController()
+  const settled = showSessionPicker(ctx, false, abort.signal, { ...io, openPager, terminalCaps: fullTerminal() })
+  const painted = async () => {
+    const term = screen(72, 14)
+    for (const write of io.writes) await term.write(write)
+    return term.grid().join('\n').replace(ANSI, '')
+  }
+  await waitFor(() => io.writes.join('').includes('无法核实的会话'), 'the pending row')
+  const first = await painted()
+  assert.match(first, /待确认 · pid 55（身份\/健康未核实）/u, 'the row carries the pending verdict')
+  assert.equal(first.includes('可重新接入'), false, 'pending is not painted as reattachable')
+  assert.equal(first.includes('仅可回读历史'), false, 'nor silently turned into history')
+
+  // First Enter asks; it does not attach or resume on its own.
+  io.type('\r')
+  await waitFor(() => io.writes.join('').includes('按 y/Enter 接入该 Host'), 'the pending confirmation')
+  const asking = await painted()
+  assert.match(asking, /待确认/u)
+  assert.equal(io.writes.length > 2, true)
+
+  // A stray key cancels and leaves the picker open.
+  io.type('n')
+  await waitFor(() => !io.writes.at(-1).includes('按 y/Enter 接入该 Host'), 'cancelled pending')
+  assert.equal(io.writes.at(-1).includes('按 y/Enter 接入该 Host'), false)
+
+  // Explicit y confirms the attach only; it never starts a new Host from history.
+  io.type('\r')
+  await waitFor(() => io.writes.at(-1).includes('按 y/Enter 接入该 Host'), 'pending again')
+  io.type('y')
+  assert.deepEqual(await settled, { kind: 'attach', id: 'main-session-pending', sock: '/root/.dsh/tui-socks/pending.sock' })
+  abort.abort()
+})
+
+test('a zombie pending row cannot attach and never starts a new active session', async () => {
+  const io = pickerStreams(72, 14)
+  const rows = [
+    {
+      id: 'main-session-zombie',
+      label: '显示通道不通的会话',
+      updatedAt: 4,
+      cwd: '/root/zombie',
+      attach: { pid: 77, sock: '/root/.dsh/tui-socks/zombie.sock', state: 'paused', identity: 'verified', health: 'unreachable' },
+    },
+  ]
+  const { ctx, openPager } = listingContext(rows)
+  const abort = new AbortController()
+  const settled = showSessionPicker(ctx, false, abort.signal, { ...io, openPager, terminalCaps: fullTerminal() })
+  const painted = async () => {
+    const term = screen(72, 14)
+    for (const write of io.writes) await term.write(write)
+    return term.grid().join('\n').replace(ANSI, '')
+  }
+  await waitFor(() => io.writes.join('').includes('显示通道不通的会话'), 'the zombie row')
+  const first = await painted()
+  assert.match(first, /待确认 · pid 77（健康未核实）/u)
+  io.type('\r')
+  await waitFor(() => io.writes.join('').includes('不会新起活动会话'), 'the blocked pending message')
+  const blocked = await painted()
+  assert.match(blocked, /不能接入且不会新起活动会话/u)
+  // Even Enter/y cannot turn it into an attach or into a fresh history Host.
+  io.type('\r')
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.equal(io.writes.join('').includes('不会新起活动会话'), true)
+  abort.abort()
+  assert.equal(await settled, null)
 })
