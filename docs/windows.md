@@ -157,6 +157,18 @@ Host 的 stderr 记在 `%USERPROFILE%\.dsh\tui-socks\`，锁在 `%USERPROFILE%\.
    同一次 boot 加 `/diag`，`ESC[<row>;1H` 在 ConPTY 上是 3 个、在管道上是 95 个。所以"逐行寻址""不许
    清屏"这类检查在 ConPTY 上会打印 `SKIP:`（不是通过，也不是失败），详见 [release.md](release.md)。
 
+## 会话恢复状态（含 Windows 待验证项）
+
+- **可重新接入**：同一仍存活的 Host，身份与健康都已核实；直接接入。
+- **仅可回读历史**：Host 已退出、重启或被更换，锁过期或身份不符且通道不再应答；从持久化
+  日志恢复。
+- **待确认**：身份或健康状态未核实；不猜成可接回，也不自动新起活动会话。Windows 上
+  PowerShell 身份探针不可用时按此状态处理，通道可达也必须由用户明确确认后才接入。
+
+Windows ConPTY 下的恢复状态尚未在本任务中做真机实测（**NOT_MEASURED**）；Linux/mock 结果
+不能代替 Windows 实测。完整状态表、六条精确 Host 的 Linux/Windows 验证边界见
+[session-recovery.md](session-recovery.md)。
+
 ## CI 证明不了、需要你自己看一眼的
 
 这两项在自动化里只能证明一半：

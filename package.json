@@ -61,6 +61,7 @@
     "README.md",
     "README.en.md",
     "docs/remote-ops.md",
+    "docs/session-recovery.md",
     "docs/diagnostics.md",
     "docs/screenshots/compare.png",
     "docs/screenshots/headless.png",

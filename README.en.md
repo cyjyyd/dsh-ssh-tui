@@ -347,25 +347,32 @@ SIGHUP, stdin close, and a failed TTY write as hangup: it drops the display
 and flushes the session log. **Idle hangup does not keep the Host** (next
 `--resume` replays the log). A busy turn — thinking, reply, tools, subagents —
 **keeps the Host**. Reconnect with the same command — the picker prefers a live
-process (labelled attachable). Do not start a second Host:
+process (labelled reattachable) and clearly separates it from history-only rows.
+Do not start a second Host:
 
 ```sh
 dsh --profile tui --resume                 # picker (live hosts first)
 dsh --profile tui --resume <session-id>    # attach if live, else resume the log
 ```
 
-The picker gives every live session one of two words and the Host's pid:
-**attachable** (one keystroke in) or **occupied** (another window has it). When it
-says occupied, `--resume <session-id>` is refused rather than kicking that window:
-take it over from the **picker** instead — select the row and confirm with `y` /
-Enter, and the other window exits.
+The picker distinguishes three recovery cases: a live verified Host is
+**reattachable** (one keystroke in; **occupied** if another window still answers
+the terminal probe and asks for takeover confirmation), a Host that exited,
+restarted or was replaced is **history only** (reads the durable log; it never
+re-attaches the old process), and an unverified identity or health is **needs
+confirmation**: it is never guessed reattachable and never silently turned into a
+new active session. A reachable pending channel attaches only after explicit
+`y`/Enter confirmation; a zombie with no answering channel cannot be attached and
+does not start a new Host. When a row says occupied, `--resume <session-id>` is
+refused rather than kicking that window: take it over from the **picker** instead
+— select the row and confirm with `y` / Enter, and the other window exits.
 
 **A cut link does not block you.** When SSH dies the server usually does not
 know yet: sshd waits for TCP keepalive (which can be hours), the launcher stays
 connected to the display channel, and the lock still reads `attached`. So the
 Host asks the **terminal itself** (a cursor round trip through the relay — see
 `scripts/tui-cut-probe.mjs`). A terminal that cannot answer means that window is
-gone, the picker says **attachable**, one keystroke attaches, and so does
+gone, the picker says **reattachable**, one keystroke attaches, and so does
 `--resume <session-id>`. Only a terminal that confirms it is still there needs
 the takeover question above — and that answer is resolved *before* the list is
 painted, so a row never says occupied and then changes its mind.

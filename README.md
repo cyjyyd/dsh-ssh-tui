@@ -362,6 +362,11 @@ dsh --profile tui --resume <session-id>
 
 重新连接后再 attach 即可。
 
+选择器会明确区分恢复情形：同一仍存活的 Host 标「可重新接入」（被另一个窗口占用时标
+「已占用」并先确认接管）；Host 已退出、重启或被更换标「仅可回读历史」，只从持久化日志
+回读，不会误接旧进程；身份或健康状态未核实标「待确认」，不会猜成可接回，也不会自动把
+历史变成新的活动会话。详见 [会话恢复状态](docs/session-recovery.md)。
+
 完整生命周期、锁、接管、链路探测与 idle-exit 规则：
 
 [Remote Operations](docs/remote-ops.md)

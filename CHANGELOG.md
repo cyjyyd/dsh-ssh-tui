@@ -12,6 +12,29 @@
 
 ---
 
+## 0.9.2 — 开发中（未发布）
+
+> 仅开发分支 `dev/relay-0.9.2`；不创建 tag / GitHub Release / npm 版本，不越过待定的前一
+> 版本发布顺序。package identity 保持 `0.9.1-rc.3`。完整状态定义与 Host 验证边界见
+> [docs/session-recovery.md](docs/session-recovery.md)。
+
+### Added
+
+- **会话恢复体验**：Picker 区分「可重新接入」「仅可回读历史」「待确认」；恢复启动状态分别
+  显示重新接入仍在运行的 Host 或回读可用历史。
+- **待确认状态**：身份或健康状态未核实时不猜成可接回，也不自动把历史变成新的活动会话；
+  可达通道需明确确认后才接入，无应答 zombie 不提供接入也不新起 Host。
+
+### Changed
+
+- **锁检查**：`session-lock` 暴露身份（verified/mismatch/unverifiable）与健康
+  （reachable/unreachable）判定，zombie 进入 Picker 的待确认行而不是被当成普通历史；
+  `listAttachableHosts` 的窄契约保持不变。
+- **诊断**：`/diag` 继续保留 live/zombie/stale/free 与 pid reused / pid unverified 语义，
+  并填入真实身份判定而非恒写 verified。
+- **Host 覆盖**：声明窗口仍为六条精确 Host，不新增、不宣称新 Host 支持；本地仅实测默认
+  线 `0.2.2-rc.5` 的 Linux 路径，其余 Linux 线与全部 Windows ConPTY 明确标为待验证。
+
 ## 0.9.1-rc.3 — 发布候选（冻结于 2026-12-13）
 
 发版说明：[docs/release-notes-0.9.1-rc.3.md](docs/release-notes-0.9.1-rc.3.md)。
