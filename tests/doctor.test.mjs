@@ -388,15 +388,47 @@ test('findScopeCopies locates a nested copy and deduplicates', async () => {
   const home = await mkdtemp(join(tmpdir(), 'dsh-doctor-'))
   try {
     const outer = join(home, 'outer')
-    const inner = join(home, 'outer', 'node_modules', 'dsh-ssh-tui', 'node_modules')
+    const installing = join(outer, 'node_modules', 'dsh-ssh-tui')
+    const inner = join(installing, 'node_modules')
     await mkdir(join(outer, 'node_modules', '@deepseek-ai', 'dsh-scope'), { recursive: true })
     await mkdir(join(inner, '@deepseek-ai', 'dsh-scope'), { recursive: true })
+    await mkdir(join(installing, 'lib'), { recursive: true })
     await writeFile(join(outer, 'node_modules', '@deepseek-ai', 'dsh-scope', 'package.json'), '{}')
     await writeFile(join(inner, '@deepseek-ai', 'dsh-scope', 'package.json'), '{}')
-    const found = findScopeCopies([join(outer, 'node_modules', 'dsh-ssh-tui')])
+    await writeFile(join(installing, 'lib', 'index.js'), '')
+    // An unrelated ancestor install (like this repository's node_modules when
+    // TMPDIR sits inside the checkout) is outside the anchor's install root.
+    await mkdir(join(home, 'node_modules', '@deepseek-ai', 'dsh-scope'), { recursive: true })
+    await writeFile(join(home, 'node_modules', '@deepseek-ai', 'dsh-scope', 'package.json'), '{}')
+    const found = findScopeCopies([installing])
     assert.equal(found.length, 2)
     assert.deepEqual([...new Set(found)].length, found.length, 'deduplicated')
+    assert.equal(found.some(path => path.includes(`${join(home, 'node_modules')}`)), false)
+    assert.equal(findScopeCopies([join(installing, 'lib', 'index.js')]).length, 2,
+      'a file anchor in the package sees the same copies as its directory')
     assert.deepEqual(findScopeCopies([join(home, 'nowhere')]), [])
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('findScopeCopies stops at the project root for source-tree anchors', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-doctor-boundary-'))
+  try {
+    const workspace = join(home, 'workspace')
+    const project = join(workspace, 'app')
+    const source = join(project, 'src')
+    await mkdir(source, { recursive: true })
+    await writeFile(join(project, 'package.json'), '{}')
+    await mkdir(join(workspace, 'node_modules', '@deepseek-ai', 'dsh-scope'), { recursive: true })
+    await writeFile(join(workspace, 'node_modules', '@deepseek-ai', 'dsh-scope', 'package.json'), '{}')
+    await mkdir(join(project, 'node_modules', '@deepseek-ai', 'dsh-scope'), { recursive: true })
+    await writeFile(join(project, 'node_modules', '@deepseek-ai', 'dsh-scope', 'package.json'), '{}')
+    const anchor = join(source, 'main.js')
+    await writeFile(anchor, '')
+    const found = findScopeCopies([anchor])
+    assert.equal(found.length, 1)
+    assert.equal(found[0], join(project, 'node_modules', '@deepseek-ai', 'dsh-scope'))
   } finally {
     await rm(home, { recursive: true, force: true })
   }
