@@ -317,6 +317,54 @@ test('a row whose display is gone is painted as free, never as occupied first', 
 })
 
 
+test('an attached row whose Host cannot answer the health query is 待确认, not occupied', async () => {
+  // `state=attached` alone is not proof a window is still there: the Host is
+  // asked through the channel and drops the query without an answer (old Host
+  // or a stuck event loop). That must settle as 待确认/health-unverified before
+  // the first frame, never as 已占用, and only explicit confirmation may attach.
+  const home = await mkdtemp(join(tmpdir(), 'dsh-picker-unanswered-'))
+  const sock = sessionSockPath('picker-unanswered', home)
+  if (!isPipePath(sock)) await mkdir(dirname(sock), { recursive: true, mode: 0o700 })
+  const server = createServer(socket => {
+    socket.on('data', () => socket.destroy())
+  })
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(sock, resolve)
+  })
+  try {
+    const io = pickerStreams(72, 14)
+    const rows = [{
+      id: 'main-session-unanswered',
+      label: '无应答的会话',
+      updatedAt: 5,
+      cwd: '/root/unanswered',
+      attach: { pid: 4343, sock, state: 'attached' },
+    }]
+    const { ctx, openPager } = listingContext(rows)
+    const abort = new AbortController()
+    const settled = showSessionPicker(ctx, false, abort.signal, { ...io, openPager, terminalCaps: fullTerminal() })
+    const painted = async () => {
+      const term = screen(72, 14)
+      for (const write of io.writes) await term.write(write)
+      return term.grid().join('\n').replace(ANSI, '')
+    }
+    await waitFor(() => io.writes.join('').includes('无应答的会话'), 'the unanswered row')
+    const first = await painted()
+    assert.match(first, /待确认 · pid 4343（健康未核实）/u, 'no answer is pending, not occupied')
+    assert.equal(first.includes('已占用'), false, 'the unverified answer is never painted as occupied')
+    assert.equal(first.includes('可重新接入'), false, 'nor guessed reattachable')
+    io.type('\r')
+    await waitFor(() => io.writes.join('').includes('按 y/Enter 接入该 Host'), 'the pending confirmation')
+    io.type('y')
+    assert.deepEqual(await settled, { kind: 'attach', id: 'main-session-unanswered', sock })
+    abort.abort()
+  } finally {
+    server.close()
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
 test('history-only rows say so and never attach a dead Host', async () => {
   const io = pickerStreams(72, 14)
   const rows = [

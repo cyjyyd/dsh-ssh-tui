@@ -249,6 +249,33 @@ test('a live owner whose channel does not answer is pending and never starts a n
   assert.equal(blocked.state.confirmPending?.canAttach, false)
 })
 
+test('a session whose Host exited without leaving a lock is history-only and resumes from the log', async t => {
+  const home = await makeHome(t)
+  const id = 'recovery-cleared-host'
+  // No lock directory or lock file at all: the service never left one behind.
+  let row = await listOne(home, id)
+  assert.equal(sessionRecovery(row).kind, 'history')
+  assert.equal(row.recovery?.reason, 'host-gone')
+  assert.equal(row.attach, undefined)
+  assert.deepEqual(stepPicker(pickerState([row]), { type: 'submit' }), {
+    kind: 'done',
+    result: { kind: 'resume', id },
+  })
+
+  // A Host that acquired and then released its lock cleanly (active exit)
+  // leaves the same history-only row, not a stale pending/reattach host.
+  const lock = await acquireSessionLock(id, { dshHome: home, pid: process.pid, state: 'paused' })
+  await releaseSessionLock(lock.path, process.pid)
+  assert.equal(await inspectLiveHost(id, home), undefined)
+  row = await listOne(home, id)
+  assert.equal(sessionRecovery(row).kind, 'history')
+  assert.equal(row.attach, undefined)
+  assert.deepEqual(stepPicker(pickerState([row]), { type: 'submit' }), {
+    kind: 'done',
+    result: { kind: 'resume', id },
+  })
+})
+
 test('a blank pending host is not killed or pruned on a guess', async t => {
   const home = await makeHome(t)
   const id = 'recovery-zombie-blank'

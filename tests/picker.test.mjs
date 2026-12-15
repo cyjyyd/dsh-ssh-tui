@@ -661,6 +661,14 @@ test('pending rows ask once, never guess attachable, and never start history aut
   assert.equal(stillBlocked.kind, 'continue', 'a zombie must not become an attach or a new active session')
   assert.equal(stillBlocked.state.confirmPending?.canAttach, false)
 
+  const attachedUnknown = session('attached-unknown', {
+    attach: { pid: 88, sock: '/tmp/attached-unknown.sock', state: 'attached', identity: 'verified', health: 'unknown' },
+  })
+  const unknownAsked = stepPicker(state([attachedUnknown]), { type: 'submit' })
+  assert.equal(unknownAsked.kind, 'continue', 'an attached row with an unanswered probe asks first')
+  assert.equal(unknownAsked.state.confirmPending?.reason, 'health-unverified')
+  assert.equal(unknownAsked.state.confirmPending?.canAttach, true)
+
   const history = session('history')
   assert.deepEqual(stepPicker(state([history]), { type: 'submit' }), {
     kind: 'done',
