@@ -190,7 +190,7 @@ export function createAttacher(deps: AttacherDeps): Attacher {
       spawned.exitWatch.dispose()
     }
     const seed = deps.endCapture?.() ?? ''
-    await attachExisting(sessionId, spawned.sock, recover, { announce: true, seed })
+    await attachExisting(sessionId, spawned.sock, recover, { announce: true, seed, fresh: true })
   }
 
   /** Wait out a Host that was mid-dispose, then take the normal path again. */
@@ -246,7 +246,7 @@ export function createAttacher(deps: AttacherDeps): Attacher {
     sessionId: string,
     sock: string,
     recover = true,
-    options: { announce?: boolean; seed?: string } = {},
+    options: { announce?: boolean; seed?: string; fresh?: boolean } = {},
   ): Promise<void> => {
     const announce = options.announce === true
     const seed = options.seed ?? ''
@@ -255,7 +255,12 @@ export function createAttacher(deps: AttacherDeps): Attacher {
     // terminal is usually a *dead* link, and anything written there sits in the
     // connection until that link comes back — the stray text the user sees when
     // they resume in a new window. `DSH_TUI_DEBUG=1` prints it either way.
-    if (announce || deps.debug === true) deps.report(deps.messages.connecting(sessionId), announce)
+    // A freshly spawned Host is not a reattach: its boot splash already says
+    // whether it is starting a new session or reading history, so printing
+    // the reattach line after the spawn would claim the wrong recovery state.
+    if ((announce || deps.debug === true) && options.fresh !== true) {
+      deps.report(deps.messages.connecting(sessionId), announce)
+    }
     // Always before a relay: the previous one restored cooked mode on its way
     // out, and a cursor reply still in flight is *echoed* there as `^[[17;1R`
     // over the screen. The error path below used to skip this and leave the

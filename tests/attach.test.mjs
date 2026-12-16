@@ -88,6 +88,24 @@ test('a kicked launcher reports only under DSH_TUI_DEBUG=1', async () => {
   assert.equal(h.reports.some(line => line.startsWith('replaced')), true)
 })
 
+test('attaching to a live Host announces the reattach status; a fresh spawn does not', async () => {
+  // The reattach wording belongs to the live-Host path only: a fresh spawn has
+  // its own boot splash (starting / history readback) and must not claim it is
+  // reattaching to a running Host after the spawn.
+  const live = harness({
+    relays: [{ reason: 'goodbye' }],
+    live: () => ({ kind: 'attachable', sock: 'live-sock', pid: 1234, state: 'paused' }),
+  })
+  await live.attacher.attachOrSpawn('main-session')
+  assert.deepEqual(live.reports, ['connecting main-session'])
+  assert.deepEqual(live.spawned, [])
+
+  const fresh = harness({ relays: [{ reason: 'goodbye' }], live: () => undefined })
+  await fresh.attacher.attachOrSpawn('main-session')
+  assert.deepEqual(fresh.spawned, ['main-session'])
+  assert.deepEqual(fresh.reports, [], 'the fresh spawn must not emit the reattach status line')
+})
+
 test('a goodbye exits without respawning', async () => {
   const h = harness({ relays: [{ reason: 'goodbye' }] })
   await h.attacher.attachExisting('main-session', 'sock-a')

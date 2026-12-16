@@ -770,7 +770,7 @@ export function apply(ctx: Context, config: Config): void {
         }
         if (picked.kind === 'attach') {
           bootingSessionId = picked.id
-          await attachExisting(picked.id, picked.sock)
+          await attachExisting(picked.id, picked.sock, true, { announce: true })
           return
         }
         if (picked.kind === 'resume') {
