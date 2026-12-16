@@ -36,13 +36,17 @@
 
 ### Changed
 
+- **Host 覆盖（2026-12-16 兼容补丁）**：声明窗口扩为**七条精确 Host**，新增
+  `@deepseek-ai/dsh@0.3.0-rc.2`（上游 tag `dsh-v0.3.0-rc.2`，Node `^24.22.3 || >=26.13.1`）；
+  `dsh.compatibility.dsh`、`dshReleases` 与全部 `@deepseek-ai/dsh-*` peer 精确枚举同步加入
+  `|| 0.3.0-rc.2`，CI 新增 Linux 与 Windows ConPTY 的 `0.3.0-rc.2` leg。
 - **锁检查**：`session-lock` 暴露身份（verified/mismatch/unverifiable）与健康
   （reachable/unreachable）判定，zombie 进入 Picker 的待确认行而不是被当成普通历史；
   `listAttachableHosts` 的窄契约保持不变。
 - **诊断**：`/diag` 继续保留 live/zombie/stale/free 与 pid reused / pid unverified 语义，
   并填入真实身份判定而非恒写 verified。
-- **Host 覆盖**：声明窗口仍为六条精确 Host，不新增、不宣称新 Host 支持；本地仅实测默认
-  线 `0.2.2-rc.5` 的 Linux 路径，其余 Linux 线与全部 Windows ConPTY 明确标为待验证。
+- **Host 验证边界**：除本地 Linux 安装/启动/恢复三态的实际验证记录外，其余 Linux 线与全部
+  Windows ConPTY 明确标为待验证；不把 Linux/mock 结果算作真机 Windows。
 
 ## 0.9.1-rc.3 — 发布候选（冻结于 2026-12-13）
 

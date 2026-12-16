@@ -50,11 +50,11 @@ Host 兼容窗口。本仓库跟踪的 package identity 仍是尚未发布的 `0
 
 ## 4. Host 版本覆盖与验证边界
 
-声明兼容窗口保持 `0.9.1-rc.3` 的**六条精确 Host**不变，本任务没有新增 Host，也不宣称
-新的 Host 支持；窗口之外仍是 `NOT_ADMITTED`。
+声明兼容窗口在 2026-12-16 兼容补丁扩为**七条精确 Host**，新增 `0.3.0-rc.2`（上游 tag
+`dsh-v0.3.0-rc.2`；Host 自身要求 Node `^24.22.3 || >=26.13.1`）；窗口之外仍是 `NOT_ADMITTED`。
 
 ```text
-0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1
+0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1 || 0.3.0-rc.2
 ```
 
 | Host 精确版本 | Linux（本地实测 / 待验证） | Windows ConPTY（实测 / 待验证） |
@@ -65,10 +65,11 @@ Host 兼容窗口。本仓库跟踪的 package identity 仍是尚未发布的 `0
 | `0.2.2-rc.4` | 待验证（同上） | **待验证 / NOT_MEASURED** |
 | `0.2.2-rc.5` | **已实测**（默认开发线：构建、类型检查、恢复相关测试、全量回归除下述环境路径项外通过） | **待验证 / NOT_MEASURED** |
 | `0.3.0-rc.1` | 待验证（本工作区未安装该线） | **待验证 / NOT_MEASURED** |
+| `0.3.0-rc.2` | 待验证（本轮兼容补丁的安装/PTY 验证记录见 §5） | **待验证 / NOT_MEASURED** |
 
 Windows ConPTY 的恢复行为（尤其是 PowerShell 身份探针不可用时的 **待确认** 路径、命名
 管道与 ConPTY 拆窗后的重连）**不能用 Linux PTY、mock 或本文件替代实测**；本地结果不构成
-Windows 通过结论。CI 声明矩阵仍保留 Linux 六条 + Windows ConPTY 六条，等推送后由真正的
+Windows 通过结论。CI 声明矩阵仍保留 Linux 七条 + Windows ConPTY 七条，等推送后由真正的
 Windows leg 更新为实测证据。既有 `EVIDENCE_LIMITED` 边界不变。
 
 ## 5. 本地验证记录（本目录，Linux，默认线 `0.2.2-rc.5`）

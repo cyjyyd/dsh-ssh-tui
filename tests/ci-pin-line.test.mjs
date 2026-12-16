@@ -82,8 +82,8 @@ test('the family root pins follow the line, including the launcher-only one', ()
   // version whose peer range fights the pinned cordis. Each generation moves all
   // five together, and the values come from that line's published `dsh-app-boot`
   // / `dsh-hmr` peers rather than from a guess. 0.9.1-rc.3 dropped the 0.2.0 and
-  // 0.2.1 lines and added 0.3.0-rc.1, which moved cordis to 4.2, the plugins to
-  // 1.2 and the timer to 1.3.
+  // 0.2.1 lines and added 0.3.0-rc.1 / rc.2, which moved cordis to 4.2, the
+  // plugins to 1.2 and the timer to 1.3.
   const roots = {
     '0.2.2-rc.1': {
       '@deepseek-ai/cordis': '4.1.0',
@@ -124,6 +124,13 @@ test('the family root pins follow the line, including the launcher-only one', ()
       '@deepseek-ai/cordis-plugin-group': '1.1.0',
     },
     '0.3.0-rc.1': {
+      '@deepseek-ai/cordis': '4.2.0',
+      '@deepseek-ai/cordis-plugin-include': '1.2.0',
+      '@deepseek-ai/cordis-plugin-loader': '1.2.0',
+      '@deepseek-ai/cordis-plugin-timer': '1.3.0',
+      '@deepseek-ai/cordis-plugin-group': '1.2.0',
+    },
+    '0.3.0-rc.2': {
       '@deepseek-ai/cordis': '4.2.0',
       '@deepseek-ai/cordis-plugin-include': '1.2.0',
       '@deepseek-ai/cordis-plugin-loader': '1.2.0',

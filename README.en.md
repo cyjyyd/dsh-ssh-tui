@@ -169,7 +169,7 @@ repaints the whole screen.
 
 Both commands above are the evidence: `npm run bench` (the numbers), `npm run freeze`
 (that the architecture stayed what it claims). CI re-runs them on every leg — Linux and
-Windows, six host versions, the six-line ConPTY subset and the synthetic characterization job. The link-side promises have their own real-PTY probes:
+Windows, seven exact hosts, the seven-line ConPTY subset and the synthetic characterization job. The link-side promises have their own real-PTY probes:
 drop/reattach, a host that outlives the window mid-turn, a resume with history, and the
 "terminal does not answer cursor probes" case; `npm run freeze` lists them.
 
@@ -241,14 +241,15 @@ The plugin declares and tests **every `@deepseek-ai/dsh` line in flight**:
 | --- | --- |
 | `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` | exact targets of the published `0.9.0` stable; Node `>=24.9.0`, one strict DSH family per target; rc.2/rc.3 provenance is `EVIDENCE_LIMITED` |
 | `0.2.2-rc.4` / `0.2.2-rc.5` | ninth-Host targets of the published `0.9.0` stable; Node `>=24.9.0`, one strict DSH family per target; provenance is `EVIDENCE_LIMITED`. Qualified technical admission within the published scope; not every combination was measured; the rc.5 Windows trailing-newline flake remains `INCONCLUSIVE` |
-| `0.3.0-rc.1` | new in `0.9.1-rc.3`: upstream's newest line (npm `next`). **That Host requires Node `^24.22.3 || >=26.13.1`** (this plugin's own floor stays `>=24.9.0`, but installing this Host must satisfy the Host's engines). Cordis 4.2 / one strict family. Upstream removed its declarative agent list, so this plugin creates and resumes through its own `ctx.agents` path |
-| `0.2.2-rc.5` | **default development line**: the committed manifest and lock install it and the default Linux leg runs the full probe set; the Windows ConPTY leg covers `0.2.2-rc.1` … `rc.5` and `0.3.0-rc.1` |
+| `0.3.0-rc.1` | new in `0.9.1-rc.3`: the upstream 0.3.0 line RC. **That Host requires Node `^24.22.3 || >=26.13.1`** (this plugin's own floor stays `>=24.9.0`, but installing this Host must satisfy the Host's engines). Cordis 4.2 / one strict family. Upstream removed its declarative agent list, so this plugin creates and resumes through its own `ctx.agents` path |
+| `0.3.0-rc.2` | new in the `0.9.2` development line: upstream's next RC (tag `dsh-v0.3.0-rc.2`). It has the same Node requirement (`^24.22.3 || >=26.13.1`), Cordis 4.2 / plugin 1.2 / timer 1.3 / `schemastery` 3.20 and one strict family. Linux/Windows verification boundaries are in [session-recovery.md](docs/session-recovery.md) |
+| `0.2.2-rc.5` | **default development line**: the committed manifest and lock install it and the default Linux leg runs the full probe set; the Windows ConPTY leg covers `0.2.2-rc.1` … `rc.5`, `0.3.0-rc.1` and `0.3.0-rc.2` |
 | `0.2.1-rc.5` / `0.2.1-rc.2` / `0.2.0-rc.1` / `0.2.0-rc.2` | **dropped in `0.9.1-rc.3`**: `dshReleases` says `incompatible`, so a store still on one refuses instead of loading an unverified host |
 | `0.1.7-rc.1` / `0.1.7-rc.2` | **dropped in 0.8.4-rc.1**: `dshReleases` says `incompatible` and the launcher refuses it, so a user still on that line gets "upgrade" rather than a half-working plugin |
 | `0.1.5` and older | **unsupported as of 0.8.0**, with an explicit `incompatible` entry in `dshReleases` |
 
 The declared window is the exact union
-`0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1`
+`0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1 || 0.3.0-rc.2`
 (peer dependencies and `dshReleases` state the same fact), not an unbounded
 semver range. Node.js `>=24.9.0` is required. Every release re-installs those
 versions in a clean tree and re-runs the types, the suite and the real-PTY
@@ -301,7 +302,7 @@ The full diagnosis, both desktop defects, the strategy and a copy-paste-ready up
 ## Requirements
 
 - Node.js >= 24.9.0
-- `@deepseek-ai/dsh` CLI: `npm i -g @deepseek-ai/dsh@0.2.2-rc.5` (install it at one of the six exact admitted pins: `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` / `0.2.2-rc.4` / `0.2.2-rc.5` / `0.3.0-rc.1`. The `0.2.0` and `0.2.1` lines were dropped in `0.9.1-rc.3`. The default leg installs the committed manifest and gets the full real-PTY probe set; every other leg rewrites the manifest with `scripts/ci-pin-line.mjs` and installs from scratch without a lock. `test-windows` runs the same six ConPTY lines. **`0.1.7` and older are no longer supported** — if the install is refused, upgrade the host first)
+- `@deepseek-ai/dsh` CLI: `npm i -g @deepseek-ai/dsh@0.2.2-rc.5` (install it at one of the seven exact hosts: `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` / `0.2.2-rc.4` / `0.2.2-rc.5` / `0.3.0-rc.1` / `0.3.0-rc.2`. The `0.2.0` and `0.2.1` lines were dropped in `0.9.1-rc.3`. The default leg installs the committed manifest and gets the full real-PTY probe set; every other leg rewrites the manifest with `scripts/ci-pin-line.mjs` and installs from scratch without a lock. `test-windows` runs the same seven ConPTY lines. **`0.1.7` and older are no longer supported** — if the install is refused, upgrade the host first)
 - pnpm (used by `dsh plugin` to manage profile dependencies)
 - an ANSI terminal (SSH directly, or PowerShell / Windows Terminal on Windows)
 - **Windows**: install, troubleshooting and how to read `/doctor` are in [docs/windows.md](docs/windows.md)

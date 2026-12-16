@@ -166,7 +166,7 @@ Host 的 stderr 记在 `%USERPROFILE%\.dsh\tui-socks\`，锁在 `%USERPROFILE%\.
   PowerShell 身份探针不可用时按此状态处理，通道可达也必须由用户明确确认后才接入。
 
 Windows ConPTY 下的恢复状态尚未在本任务中做真机实测（**NOT_MEASURED**）；Linux/mock 结果
-不能代替 Windows 实测。完整状态表、六条精确 Host 的 Linux/Windows 验证边界见
+不能代替 Windows 实测。完整状态表、七条精确 Host 的 Linux/Windows 验证边界见
 [session-recovery.md](session-recovery.md)。0.9.2 Windows 测试候选 tarball 的安装与三种场景
 手工验收步骤（同 Host 重连 / Host 重启仅回读历史 / 身份不明待确认）见
 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)；该候选的 Windows 结果仍全部**待验证**。
