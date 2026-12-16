@@ -65,7 +65,7 @@ Host 兼容窗口。本仓库跟踪的 package identity 仍是尚未发布的 `0
 | `0.2.2-rc.4` | 待验证（同上） | **待验证 / NOT_MEASURED** |
 | `0.2.2-rc.5` | **已实测**（默认开发线：构建、类型检查、恢复相关测试、全量回归除下述环境路径项外通过） | **待验证 / NOT_MEASURED** |
 | `0.3.0-rc.1` | 待验证（本工作区未安装该线） | **待验证 / NOT_MEASURED** |
-| `0.3.0-rc.2` | 待验证（本轮兼容补丁的安装/PTY 验证记录见 §5） | **待验证 / NOT_MEASURED** |
+| `0.3.0-rc.2` | **已实测**（2026-12-16，Linux：`dsh@0.3.0-rc.2` + Node v24.24.0 安装 0.9.2 tarball，PTY 驱动 Picker 三态见 §5） | **待验证 / NOT_MEASURED** |
 
 Windows ConPTY 的恢复行为（尤其是 PowerShell 身份探针不可用时的 **待确认** 路径、命名
 管道与 ConPTY 拆窗后的重连）**不能用 Linux PTY、mock 或本文件替代实测**；本地结果不构成
@@ -104,3 +104,41 @@ Windows leg 更新为实测证据。既有 `EVIDENCE_LIMITED` 边界不变。
   步骤见 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)。Linux/mock 结果不构成
   Windows 通过结论；Windows 上的 PowerShell 身份探针不可用、健康无回答/zombie 与 ConPTY
   命名管道拆窗重连仍明确标为待验证。
+
+### 0.3.0-rc.2 兼容补丁：Linux 实装与 PTY 三态验证（2026-12-16）
+
+- **Host / Node**：`/root/bin/dsh --version` 输出 `0.3.0-rc.2`（即
+  `@deepseek-ai/dsh@0.3.0-rc.2`，Node `/opt/node-v24.24.0/bin/node` 为 `v24.24.0`）。
+- **产物**：本工作区 `npm pack` 到 `.tmp/rc2-pack/`，tarball 版本按开发目标标为 `0.9.2`，
+  tracked `package.json` 的 package identity 仍为 `0.9.1-rc.3` 且打包后恢复干净。
+  tarball `dsh-ssh-tui-0.9.2.tgz`（1,783,915 B，309 文件），SHA-256
+  `77ee3a6e13315609288b7d0df3916fb2491fe4444ab8e4132311faa932a3f538`。
+- **隔离安装**：`DSH_HOME=<workspace>/.tmp/rc2-home`；
+  `/root/bin/dsh --profile tui --from-default-profile headless --help` 建 profile 并移除
+  headless bundle；`/root/bin/dsh plugin --profile tui add file:<tarball>` 成功，
+  `profiles/tui/node_modules/dsh-ssh-tui/package.json` 为 `dsh-ssh-tui@0.9.2`，peer 范围含
+  `|| 0.3.0-rc.2`；`--dump-config` 成功。首启真实 PTY boot 进入 workspace（非向导）并
+  `/exit` 返回 0。
+- **真实 PTY 三态**（node-pty 启动真实 `/root/bin/dsh --profile tui --resume`，xterm-256color，
+  带 `SSH_CONNECTION`/`SSH_TTY`；模型请求仅到本机 loopback mock server，不调用外部付费服务）：
+  - **a. 同一活 Host 重连**：窗口 A 回合流式进行中收到 SIGHUP 关闭，Host pid 182 仍存活并以
+    `paused` 持锁；Picker 行显示 **`可重新接入 · pid 182`**；Enter 后启动状态为
+    **`正在重新接入仍在运行的 Host（会话 …）…`**（首帧前擦除），转录重放、锁 pid 仍为 182 且
+    回到 `attached`，未新起 Host。窗口显示 `已重连 1 次 · 断开 6s`。
+  - **b. 停 Host 后仅历史**：`/exit` 后旧 Host pid 182 死亡、锁已释放；仅打开 Picker 时行显示
+    **`仅可回读历史`**，此时没有新 Host/锁被创建；Enter 明确确认后启动状态为
+    **`正在回读可用历史（仅历史，不接入已重启或已更换的 Host）…`**，不再出现“正在重新接入”；
+    从持久化日志重放转录并由新 Host pid 228 承接，旧 pid 保持死亡、未被接入。
+  - **c. 身份不明 → 待确认**：在活 Host（pid 228）通道仍可达时，把其锁的 `bootId`/`pidStart`
+    改为不符的旧身份以构造身份未核实（PTY 探针终端不应答 DSR，健康也是未核实）；Picker 行显示
+    **`待确认 · pid 228（身份/健康未核实）`**，未猜成可重新接入。第一次 Enter 只弹出
+    `⚠ 待确认（身份/健康未核实）：按 y/Enter 接入该 Host（pid 228），其他键取消`，不立即接入也
+    不新起 Host；按其他键取消回到待确认行，Picker 取消退出 0。
+- **探针结果**：33/33 检查通过；日志 `.tmp/rc2-pack/probe-final.log`、结构化结果
+  `.tmp/rc2-pack/recovery-result.json`（均为工作区 `.tmp` 临时证据，不入库）。
+- **本轮顺带修复**：实测发现 Picker 的活 Host attach 路径未传 `announce: true`，文档中的
+  “正在重新接入…”启动状态没有显示；而历史回读新起 Host 时 `spawnHostAndRelay` 又误打了
+  同一条重新接入文案。已在 `src/attach.ts` / `src/index.ts` 区分 fresh spawn（不打印重新接入）
+  与活 Host attach（打印并在首帧前擦除），并在 `tests/attach.test.mjs` 固化，重打包重装复测。
+- **Windows ConPTY**：以上全部是 Linux PTY 与 loopback mock 结果，**不是 Windows 实测**；
+  `0.3.0-rc.2` 的 Windows ConPTY leg 与真机三态仍为 **待验证 / NOT_MEASURED**。

@@ -27,6 +27,9 @@
 
 ### Fixed
 
+- **恢复启动状态文案**：Picker 选择活 Host 时显示
+  `正在重新接入仍在运行的 Host（会话 …）…` 并在首帧前擦除；仅历史回读新起 Host 不再误打
+  “正在重新接入”文案，保留“正在回读可用历史（仅历史…）…”状态。
 - **`/doctor` 模块副本扫描边界**：`findScopeCopies` 到 anchor 的安装/项目根即停止，不再把
   工作区内临时目录上方的无关 checkout `node_modules` 当成一份 `dsh-scope`；忽略不存在的
   anchor。
