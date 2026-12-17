@@ -60,8 +60,9 @@
   `listAttachableHosts` 的窄契约保持不变。
 - **诊断**：`/diag` 继续保留 live/zombie/stale/free 与 pid reused / pid unverified 语义，
   并填入真实身份判定而非恒写 verified。
-- **Host 验证边界**：除本地 Linux 安装/启动/恢复三态的实际验证记录外，其余 Linux 线与全部
-  Windows ConPTY 明确标为待验证；不把 Linux/mock 结果算作真机 Windows。
+- **Host 验证边界**：除本地 Linux 安装/启动/恢复三态的实际验证记录外（含 `0.3.0-rc.3` 的
+  提示词卡片折叠与恢复三态 PTY 实测），其余 Linux 线与全部 Windows ConPTY 明确标为待验证；
+  不把 Linux/mock 结果算作真机 Windows。
 
 ## 0.9.1-rc.3 — 发布候选（冻结于 2026-12-13）
 

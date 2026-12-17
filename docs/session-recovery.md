@@ -68,7 +68,7 @@ Host 兼容窗口。本仓库跟踪的 package identity 仍是尚未发布的 `0
 | `0.2.2-rc.5` | **已实测**（默认开发线：构建、类型检查、恢复相关测试、全量回归除下述环境路径项外通过） | **待验证 / NOT_MEASURED** |
 | `0.3.0-rc.1` | 待验证（本工作区未安装该线） | **待验证 / NOT_MEASURED** |
 | `0.3.0-rc.2` | **已实测**（2026-12-16，Linux：`dsh@0.3.0-rc.2` + Node v24.24.0 安装 0.9.2 tarball，PTY 驱动 Picker 三态见 §5） | **待验证 / NOT_MEASURED** |
-| `0.3.0-rc.3` | 待验证（2026-12-17 兼容补丁的安装/PTY 记录见 §5） | **待验证 / NOT_MEASURED** |
+| `0.3.0-rc.3` | **已实测**（2026-12-17，Linux：`dsh@0.3.0-rc.3` + Node v24.24.0 安装 0.9.2 tarball，PTY 验证卡片折叠与恢复三态见 §5） | **待验证 / NOT_MEASURED** |
 
 Windows ConPTY 的恢复行为（尤其是 PowerShell 身份探针不可用时的 **待确认** 路径、命名
 管道与 ConPTY 拆窗后的重连）**不能用 Linux PTY、mock 或本文件替代实测**；本地结果不构成
@@ -145,3 +145,52 @@ Windows leg 更新为实测证据。既有 `EVIDENCE_LIMITED` 边界不变。
   与活 Host attach（打印并在首帧前擦除），并在 `tests/attach.test.mjs` 固化，重打包重装复测。
 - **Windows ConPTY**：以上全部是 Linux PTY 与 loopback mock 结果，**不是 Windows 实测**；
   `0.3.0-rc.2` 的 Windows ConPTY leg 与真机三态仍为 **待验证 / NOT_MEASURED**。
+
+### 0.3.0-rc.3 兼容补丁：Linux 实装、卡片折叠与恢复三态验证（2026-12-17）
+
+- **Host / Node**：`/root/bin/dsh --version` 输出 `0.3.0-rc.3`（即
+  `@deepseek-ai/dsh@0.3.0-rc.3`，入口
+  `/root/.local-rc3/lib/node_modules/@deepseek-ai/dsh/lib/bin.js`）；Node
+  `/opt/node-v24.24.0/bin/node` 为 `v24.24.0`。Host 自身 engines 为
+  `^24.22.3 || >=26.13.1`。
+- **产物**：本工作区 `npm pack` 到 `.tmp/rc3-pack/`，tarball 版本按开发目标标为 `0.9.2`，
+  tracked `package.json` 的 package identity 仍为 `0.9.1-rc.3` 且打包后恢复干净。打包时
+  HEAD 为 `6e8bbcc6794a0f0768b89f3855e4f54f45d93d06`；tarball
+  `dsh-ssh-tui-0.9.2.tgz`（1,786,635 B，309 文件），SHA-256
+  `67d090f87ce4ad02b2bc6ab3477d79c77090bc75cb741cfd309c6412e2c9c32b`。
+- **隔离安装**：`DSH_HOME=<workspace>/.tmp/rc3-home`；
+  `/root/bin/dsh --profile tui --from-default-profile headless --help` 建 profile 并移除
+  headless bundle；`/root/bin/dsh plugin --profile tui add file:<tarball>` 成功（未使用
+  `allow-version`、`--force` 或 `--legacy-peer-deps`），
+  `profiles/tui/node_modules/dsh-ssh-tui/package.json` 为 `dsh-ssh-tui@0.9.2`，peer 范围含
+  `|| 0.3.0-rc.3`；`--dump-config` 成功。首启真实 PTY boot 进入 workspace（非向导）并
+  `/exit` 返回 0。CI pin 另在隔离临时树验证：`scripts/ci-pin-line.mjs 0.3.0-rc.3` 后
+  `npm install` 解析到 Host `0.3.0-rc.3`、Cordis `4.2.1`、plugin include/loader/group
+  `1.2.1`、timer `1.3.1`、`schemastery` `3.20.1`，退出 0。
+- **真实 PTY 验证**（node-pty 启动真实 `/root/bin/dsh --profile tui`，xterm-256color，
+  带 `SSH_CONNECTION`/`SSH_TTY`；模型请求仅到本机 loopback mock server，不调用外部付费
+  服务；普通文本/工具结果均为占位内容）：
+  - **a. 卡片默认折叠与展开/折叠**：首回合含 `read` 工具调用（结果行
+    `读取 …/README.md · 230 字 · 9 行`）与普通用户/模型消息。提示词卡片
+    `提示词注入:上下文 · Enter 展开` 只有一个且默认折叠；展开前原始 PTY 输出从未绘制
+    reminder 正文或 `<system-reminder>` 包装；方向键聚焦卡片后 Enter 展开，正文与包装各
+    恰好出现一次，卡片不重复；再次 Enter 折叠恢复，正文/包装消失；普通用户/模型/工具
+    行在展开与折叠后都保持正常。
+  - **b. 同一活 Host 重连**：第二个回合并发流式期间收到 SIGHUP 关窗，Host pid 61 仍存活
+    并以 `paused` 持锁；Picker 行显示 **`可重新接入 · pid 61`**；Enter 后启动状态为
+    **`正在重新接入仍在运行的 Host（会话 …）…`**，转录与工具行重放，提示词卡片仍折叠且
+    不重复，锁 pid 仍为 61 且回到 `attached`，未新起 Host。
+  - **c. 停 Host 后仅历史**：`/exit` 后旧 Host pid 61 死亡、锁已释放；仅打开 Picker 时行
+    显示 **`仅可回读历史`**，此时没有新 Host/锁被创建；Enter 明确确认后启动状态为
+    **`正在回读可用历史（仅历史，不接入已重启或已更换的 Host）…`**，不再出现“正在重新
+    接入”；从持久化日志重放转录与工具行，提示词卡片仍折叠；新 Host pid 107 承接，旧 pid
+    保持死亡、未被接入。
+  - **d. 身份不明 → 待确认**：在活 Host（pid 107）通道仍可达时，把其锁的
+    `bootId`/`pidStart` 改为不符的旧身份以构造身份未核实（直接查询显示 `unknown`）；Picker
+    行显示 **`待确认 · pid 107（身份/健康未核实）`**，未猜成可重新接入。第一次 Enter 只弹出
+    `⚠ 待确认（身份/健康未核实）：按 y/Enter 接入该 Host（pid 107），其他键取消`，不立即
+    接入也不新起 Host；其他键取消回到待确认行，Picker 取消退出 0。
+- **探针结果**：59/59 检查通过；日志 `.tmp/rc3-pack/probe-final.log`、结构化结果
+  `.tmp/rc3-pack/recovery-result.json`（均为工作区 `.tmp` 临时证据，不入库）。
+- **Windows ConPTY**：以上全部是 Linux PTY 与 loopback mock 结果，**不是 Windows 实测**；
+  `0.3.0-rc.3` 的 Windows ConPTY leg 与真机验证仍为 **待验证 / NOT_MEASURED**。
