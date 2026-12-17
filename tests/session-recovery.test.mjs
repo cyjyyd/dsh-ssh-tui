@@ -14,7 +14,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import { DisplayHost, sessionSockPath } from '../lib/display-sock.js'
+import { DisplayHost, isPipePath, sessionSockPath } from '../lib/display-sock.js'
 import {
   acquireSessionLock,
   inspectLiveHost,
@@ -85,7 +85,7 @@ async function makeHome(t) {
 }
 
 async function listenHost(t, sock) {
-  if (!sock.startsWith('\\\\.\\pipe\\')) {
+  if (!isPipePath(sock)) {
     await mkdir(dirname(sock), { recursive: true, mode: 0o700 })
   }
   const host = new DisplayHost(sock, {
@@ -104,6 +104,29 @@ async function listOne(home, id) {
   const row = listed.find(item => item.id === id)
   assert.notEqual(row, undefined, 'the session is listed')
   return row
+}
+
+/**
+ * Lock identity fields that a live pid does not match, in the form the current
+ * platform's classifier actually reads.
+ *
+ * POSIX compares `bootId` + `/proc/<pid>/stat` `pidStart`. Windows has no
+ * procfs: `classifyLockOwner` ignores those POSIX-only fields and asks
+ * `Get-Process` for the process creation time, which is a mismatch only when
+ * the process was created after the lock's `startedAt` (beyond the 5 s slack).
+ * Stamping the lock before any live process could have started is therefore the
+ * deterministic Windows-native mismatch, instead of a pair of fields the
+ * platform never consults.
+ */
+function mismatchedIdentity() {
+  if (process.platform === 'win32') {
+    return { startedAt: '2000-01-01T00:00:00.000Z' }
+  }
+  return {
+    startedAt: new Date().toISOString(),
+    bootId: '00000000-0000-0000-0000-000000000000',
+    pidStart: '1',
+  }
 }
 
 test('disconnect/reconnect: a live same Host with verified identity and health is reattachable', async t => {
@@ -140,10 +163,15 @@ test('Host restart / expired lock: the old Host is gone and only history can be 
   const sock = sessionSockPath(id, home)
   const lockPath = sessionLockPath(id, home)
   await mkdir(dirname(lockPath), { recursive: true, mode: 0o700 })
-  await mkdir(dirname(sock), { recursive: true, mode: 0o700 })
   // A dead pid plus a leftover socket file: the exact shape a crashed/restarted
   // Host leaves behind. The lister must clean it and offer only the log.
-  await writeFile(sock, '')
+  // Windows named pipes have no directory entry to leave behind (a pipe
+  // vanishes with its owner, and a `\\.\pipe\...` path is not a file), so the
+  // leftover-file half of the fixture is POSIX-only.
+  if (!isPipePath(sock)) {
+    await mkdir(dirname(sock), { recursive: true, mode: 0o700 })
+    await writeFile(sock, '')
+  }
   await writeFile(lockPath, `${JSON.stringify({
     pid: 1_000_000_000,
     sessionId: id,
@@ -175,9 +203,7 @@ test('identity mismatch: an answering channel stays pending instead of being gue
   await writeFile(path, `${JSON.stringify({
     pid: process.pid,
     sessionId: id,
-    startedAt: new Date().toISOString(),
-    bootId: '00000000-0000-0000-0000-000000000000',
-    pidStart: '1',
+    ...mismatchedIdentity(),
     sock,
     state: 'paused',
   }, null, 2)}\n`)
@@ -208,9 +234,7 @@ test('identity mismatch with no answering channel is expired history, not a live
   await writeFile(lockPath, `${JSON.stringify({
     pid: process.pid,
     sessionId: id,
-    startedAt: new Date().toISOString(),
-    bootId: '00000000-0000-0000-0000-000000000000',
-    pidStart: '1',
+    ...mismatchedIdentity(),
     sock,
     state: 'paused',
   }, null, 2)}\n`)
