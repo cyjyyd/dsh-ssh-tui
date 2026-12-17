@@ -2,9 +2,10 @@
 
 本文档说明 0.9.2 开发线（`dev/relay-0.9.2`）在 Picker 与恢复启动状态中引入的会话恢复
 分类。它只改变**恢复体验与提示**：不改变锁协议、idle-exit、Host 生命周期、诊断格式或
-Host 兼容窗口。本仓库跟踪的 package identity 仍是尚未发布的 `0.9.1-rc.3`；`0.9.2` 是
-未发布开发目标，不创建 tag / GitHub Release / npm 版本，也不越过前一候选的发布顺序。
-另行为 Windows 真机手工验收打包的独立候选 tarball 可以 `0.9.2` 标注用于区分（见
+Host 兼容窗口。本仓库跟踪的 package identity 是尚未发布的 `0.9.2`（2026-12-18 由
+`0.9.1-rc.3` 统一）；`0.9.2` 仍是未冻结、未发布候选，不创建 tag / GitHub Release /
+npm 版本，也不越过前一候选的发布顺序。另行为 Windows 真机手工验收打包的独立候选
+tarball 也可以 `0.9.2` 标注用于区分（见
 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)），它不是冻结或发布产物。
 
 ## 1. 四种 Picker 状态

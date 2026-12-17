@@ -12,10 +12,11 @@
 
 ---
 
-## 0.9.2 — 开发中（未发布）
+## 0.9.2 — 发布候选（未冻结 / 未发布）
 
 > 仅开发分支 `dev/relay-0.9.2`；不创建 tag / GitHub Release / npm 版本，不越过待定的前一
-> 版本发布顺序。package identity 保持 `0.9.1-rc.3`。完整状态定义与 Host 验证边界见
+> 版本发布顺序。package identity 为 `0.9.2`（2026-12-18 由 `0.9.1-rc.3` 统一）。
+> 完整状态定义与 Host 验证边界见
 > [docs/session-recovery.md](docs/session-recovery.md)。
 
 ### Added
@@ -27,6 +28,10 @@
 
 ### Fixed
 
+- **Windows 会话恢复测试夹具**：`tests/session-recovery.test.mjs` 的过期锁用例不再在
+  Windows 上向 `\\.\pipe\...` 写残留 socket 文件；身份不符用例改用平台原生输入
+  （Windows 以早于活进程创建的 `startedAt` 触发创建时间探查的 mismatch，POSIX 保留
+  `bootId`/`pidStart` 不符）。断言保持不变。
 - **系统提示词卡片**：宿主以 `form: 'snapshot'` 提交的 `<system-reminder>` 消息
   （`runtime-context`、`time-context`、`latest-reminder`、`todo-reminder` 及旧格式
   `plugin` 包装）改由提示词注入分类路由到默认折叠的提示词卡片，不再作为展开的 system

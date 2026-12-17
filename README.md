@@ -30,11 +30,11 @@ dsh plugin --profile tui add dsh-ssh-tui@0.9.0
 dsh --profile tui
 ```
 
-`0.9.0` 是 2026-11-26 发布的当前 Stable（npm `latest`）；`0.9.1-rc.1`（2026-12-07）与 `0.9.1-rc.2`（2026-12-12）已发布为 GitHub Pre-release（[rc.1](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1-rc.1) / [rc.2](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1-rc.2)）。**截至本文档冻结（2026-12-13）**，npm `next` 指向 `0.9.1-rc.2`；`0.9.1-rc.3` 是本轮发布候选，冻结时尚未发布，发布后的实际通道与读回以 registry 为准。`0.2.2-rc.5` + `0.9.0` 是一个已知的精确组合，两者都要求 Node.js `>=24.9.0`。不要省略 Host 版本，也不要把未准入的新 Host 当成默认；八条精确 pin 与 `NOT_ADMITTED` 边界见[兼容范围](#harness-本身仍在快速变化)。断开后接回来：`dsh --profile tui --resume`。
+`0.9.0` 是 2026-11-26 发布的当前 Stable（npm `latest`）；`0.9.1-rc.1`（2026-12-07）与 `0.9.1-rc.2`（2026-12-12）已发布为 GitHub Pre-release（[rc.1](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1-rc.1) / [rc.2](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1-rc.2)）。**截至本文档冻结（2026-12-18）**，npm `next` 指向 `0.9.1-rc.2`；`0.9.2` 是本轮发布候选（package identity `0.9.2`），冻结时尚未发布，发布后的实际通道与读回以 registry 为准。`0.9.1-rc.3` 是上一轮未发布候选，保留为历史。`0.2.2-rc.5` + `0.9.0` 是一个已知的精确组合，两者都要求 Node.js `>=24.9.0`。不要省略 Host 版本，也不要把未准入的新 Host 当成默认；八条精确 pin 与 `NOT_ADMITTED` 边界见[兼容范围](#harness-本身仍在快速变化)。断开后接回来：`dsh --profile tui --resume`。
 
-> **通道现状（截至 2026-12-13 冻结）**：`@next` 指向已发布的 `0.9.1-rc.2`
+> **通道现状（截至 2026-12-18 冻结）**：`@next` 指向已发布的 `0.9.1-rc.2`
 > （[Release v0.9.1-rc.2](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1-rc.2)）；
-> 本轮候选 `0.9.1-rc.3` 冻结时尚未发布，发布后 `next` 才会指向它（实际指向以 registry
+> 本轮候选 `0.9.2` 冻结时尚未发布，发布后 `next` 才会指向它（实际指向以 registry
 > 读回为准）。prerelease 通道安装命令
 > `dsh plugin --profile tui add dsh-ssh-tui@next` 保持不变；`latest` 始终保持 `0.9.0`。
 
@@ -204,7 +204,7 @@ TTY 是一种能力，不是宿主存在的前提。
 
 这是精确并集，不是无界 semver 窗口。Node.js 最低版本为 `>=24.9.0`；0.3.0 线 Host 自身要求 `^24.22.3 || >=26.13.1`。**当前已发布的稳定版是 `0.9.0`（2026-11-26），覆盖九条精确 Host**；`0.8.6`（七个冻结 Host）和 `0.9.0-rc.1`（2026-11-24）均为历史版本。八条 Host 线保留**已发布范围内的有限技术准入（qualified technical admission，`EVIDENCE_LIMITED`）**，不等于所有终端/平台组合都已实测。2026-11-26 发布读回时 npm `latest` / `next` 均为 `0.9.0`；2026-12-07 `0.9.1-rc.1` 发布后 `latest` 保持 `0.9.0`、`next` 指向 `0.9.1-rc.1`（本回执的只读复核）。这些是读回快照，不是永久指针承诺。最终独立 registry/asset 字节读回仍为 HOLD，不能把发布回执当作独立字节验证。
 
-**已发布预发布是 `0.9.1-rc.2`（2026-12-12，GitHub Pre-release + npm `next`，`latest` 保持 `0.9.0`）；上一轮 `0.9.1-rc.1`（2026-12-07）保留为历史；本轮发布候选是 `0.9.1-rc.3`（package identity `0.9.1-rc.3`；截至 2026-12-13 尚未发布），发布后进入 `next`，`latest` 保持 `0.9.0`。`0.9.1` 开发线与 `0.9.2` 均为未发布未来线。已发布 `0.9.0` 的 package identity 保持 `0.9.0`**；本准备单不创建 `0.9.1-rc.2` 的 tag、GitHub Release 或 npm 版本，发布事务由单独授权的发布单执行，发布前不把候选写成已发布。八条精确 pin 之外（例如 0.3.0 的 alpha 或尚未声明的 rc）一律是 **NOT_ADMITTED**：不要因为“更新”就替换 Host，也不要用 `--force` / `--legacy-peer-deps` 绕过 peer 解析。
+**已发布预发布是 `0.9.1-rc.2`（2026-12-12，GitHub Pre-release + npm `next`，`latest` 保持 `0.9.0`）；上一轮 `0.9.1-rc.1`（2026-12-07）保留为历史；`0.9.1-rc.3` 是上一轮未发布候选（保留为历史）；本轮发布候选是 `0.9.2`（package identity `0.9.2`；截至 2026-12-18 尚未发布），发布后进入 `next`，`latest` 保持 `0.9.0`。`0.9.1` 开发线仍为未发布未来线。已发布 `0.9.0` 的 package identity 保持 `0.9.0`**；本准备单不创建 `0.9.1-rc.2` 的 tag、GitHub Release 或 npm 版本，发布事务由单独授权的发布单执行，发布前不把候选写成已发布。八条精确 pin 之外（例如 0.3.0 的 alpha 或尚未声明的 rc）一律是 **NOT_ADMITTED**：不要因为“更新”就替换 Host，也不要用 `--force` / `--legacy-peer-deps` 绕过 peer 解析。
 
 > **⚠️ Windows Server 不在 `0.9.0` 支持范围**
 >

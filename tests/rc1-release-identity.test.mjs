@@ -4,14 +4,14 @@
 // published on 2026-12-07 as a GitHub Pre-release and npm `next`. The 0.9.1-rc.2
 // preparation moves the candidate identity without losing the historical facts
 // this test protects:
-//   - package/lock identity 0.9.1-rc.3 and the exact eight-Host union (0.9.1-rc.3
+//   - package/lock identity 0.9.2 and the exact eight-Host union (0.9.1-rc.3
 //     dropped the 0.2.0 and 0.2.1 lines and added 0.3.0-rc.1; 0.9.2 adds rc.2 / rc.3);
 //   - the immutable published 0.9.0 release, its exact GitHub/npm readback
 //     evidence, and the still-open independent byte readback HOLD;
 //   - 0.8.6 and 0.9.0-rc.1 as historical, never current;
 //   - 0.9.1-rc.1 as a published historical prerelease (its receipt and npm `next`);
-//   - 0.9.1-rc.2 as the unpublished candidate; no tag/release for it yet;
-//     0.9.1 and 0.9.2 remain future lines;
+//   - 0.9.1-rc.3 as the previous unpublished candidate; no tag/release for it yet;
+//     0.9.2 as the current unpublished candidate; 0.9.1 remains a future line;
 //   - the Chinese + English Windows Server exclusion and its original RED/D5
 //     links;
 //   - the 0.9.0 release notes, the preserved rc.1 published notes, the rc.2
@@ -44,12 +44,12 @@ const UNION = HOSTS.join(' || ');
 // they listed all nine at the time, so the historical-note checks read this set,
 // not the eight-version window this candidate declares.
 const HISTORICAL_HOSTS = [...DROPPED_HOSTS, ...HOSTS.filter(host => host.startsWith('0.2.2'))];
-const RELEASE = '0.9.1-rc.3';
+const RELEASE = '0.9.2';
 const PREVIOUS_STABLE = '0.9.0';
 const RC1 = '0.9.0-rc.1';
-const FUTURE = '0.9.2';
+const PREVIOUS_CANDIDATE = '0.9.1-rc.3';
 // 0.9.0's published notes called 0.9.1 the then-future line; keep that
-// historical fact separate from the now-future 0.9.2 guard above.
+// historical fact separate from the current candidate identity.
 const HISTORICAL_FUTURE = '0.9.1';
 const RED_RUN =
   'https://github.com/cyjyyd/dsh-ssh-tui/actions/runs/44881356855/job/136777141174';
@@ -107,7 +107,7 @@ const ZH_RC1_DISCLOSURE =
 const EN_RC1_DISCLOSURE =
   'Windows Server family (including Server 2025) is outside the supported scope of 0.9.0-rc.1. The historical Windows Server 2025 question-wait double-newline CI RED remains, with root cause unknown; Server compatibility is not guaranteed.';
 
-test('package identity is the 0.9.1-rc.3 release candidate with eight Hosts; 0.9.2 stays future', () => {
+test('package identity is the 0.9.2 release candidate with eight Hosts', () => {
   const pkg = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
 
@@ -118,7 +118,8 @@ test('package identity is the 0.9.1-rc.3 release candidate with eight Hosts; 0.9
     RELEASE,
     'package-lock.json packages[""].version must match the package',
   );
-  assert.notEqual(pkg.version, FUTURE, `the future ${FUTURE} line must not be hardcoded in package.json`);
+  assert.notEqual(pkg.version, PREVIOUS_CANDIDATE,
+    `the previous ${PREVIOUS_CANDIDATE} candidate must not remain the package identity`);
 
   const compat = pkg.dsh?.compatibility;
   assert.ok(compat, 'package.json must keep dsh.compatibility');
@@ -166,7 +167,7 @@ test('package identity is the 0.9.1-rc.3 release candidate with eight Hosts; 0.9
   );
 });
 
-test('READMEs distinguish the 0.9.1-rc.2 candidate from published 0.9.0 / rc.1, historical 0.8.6 / 0.9.0-rc.1 and future 0.9.2', () => {
+test('READMEs distinguish the 0.9.2 candidate from published 0.9.0 / rc.1 / rc.2, historical 0.8.6 / 0.9.0-rc.1 / 0.9.1-rc.3 and future 0.9.1', () => {
   const zh = read('README.md');
   const en = read('README.en.md');
 
@@ -177,7 +178,7 @@ test('READMEs distinguish the 0.9.1-rc.2 candidate from published 0.9.0 / rc.1, 
     );
     assert.match(
       text,
-      /package identity[^\n]{0,60}`0\.9\.1-rc\.3`/i,
+      /package identity[^\n]{0,60}`0\.9\.2`/i,
       `${name} must name the ${RELEASE} candidate package identity`,
     );
     assert.ok(text.includes(RELEASE), `${name} must name the current ${RELEASE} release candidate`);
@@ -209,8 +210,15 @@ test('READMEs distinguish the 0.9.1-rc.2 candidate from published 0.9.0 / rc.1, 
   assert.match(zh, /0\.9\.0-rc\.1[^\n]{0,100}均为历史/, 'README.md must mark rc.1 historical');
   assert.match(en, /0\.9\.0-rc\.1[^\n]{0,100}historical/i, 'README.en.md must mark rc.1 historical');
 
-  // 0.9.1-rc.1 and 0.9.1-rc.2 are published; 0.9.1-rc.3 is the unpublished
-  // candidate; 0.9.1/0.9.2 stay future.
+  // 0.9.1-rc.1 and 0.9.1-rc.2 are published; 0.9.1-rc.3 is the previous
+  // unpublished candidate; 0.9.2 is the current unpublished candidate; 0.9.1
+  // stays a future line.
+  assert.match(zh, /`0\.9\.1`[^\n]{0,100}(?:尚未发布|未发布)/, 'README.md must mark 0.9.1 unreleased');
+  assert.match(
+    en,
+    /`0\.9\.1`[^\n]{0,120}(?:unreleased|not yet published|future)/i,
+    'README.en.md must mark 0.9.1 unreleased',
+  );
   assert.match(zh, /`0\.9\.2`[^\n]{0,100}(?:尚未发布|未发布)/, 'README.md must mark 0.9.2 unreleased');
   assert.match(
     en,
@@ -239,7 +247,7 @@ test('READMEs distinguish the 0.9.1-rc.2 candidate from published 0.9.0 / rc.1, 
     );
     assert.doesNotMatch(
       text,
-      /v0\.9\.2|releases\/tag\/v0\.9\.2/u,
+      /v0\.9\.2|releases\/tag\/v0\.9\.2|dsh-ssh-tui@0\.9\.2/u,
       `${name} must not invent a v0.9.2 release`,
     );
     assert.match(

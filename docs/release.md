@@ -2,6 +2,11 @@
 
 > 本文件是**规则**，不是建议。任何自动化助手、脚本或维护者在发版前都必须先读它。
 
+> **0.9.2 候选身份统一（2026-12-18，未发布）**：Owner 批准修复并准备新的 Relay 0.9.2
+> 候选；tracked package identity 由 `0.9.1-rc.3` 统一为 `0.9.2`（`package.json` 与
+> `package-lock.json` 根版本，README/CHANGELOG 同步）。仍不创建 tag / GitHub Release /
+> npm 版本，不改 dist-tag；发布事务由单独授权的发布单执行。
+
 > **0.9.2 开发线（`dev/relay-0.9.2`，未发布）**：只做会话恢复体验修复，不创建 tag /
 > GitHub Release / npm 版本，不改变 tracked package identity（仍为 `0.9.1-rc.3`），不越过
 > 待定的前一版本发布顺序。行为与 Host 验证边界见

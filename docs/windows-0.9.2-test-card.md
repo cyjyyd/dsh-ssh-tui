@@ -7,9 +7,9 @@
 ## 1. 候选包身份与边界
 
 - 候选 tarball：`dsh-ssh-tui-0.9.2.tgz`（开发目标标注 `0.9.2`，仅用于区分 Windows 手工测试候选）。
-- **tracked 开发线 package identity 仍是 `0.9.1-rc.3`**；0.9.2 尚未冻结、未打 tag、未创建
-  GitHub Release、未发布 npm、未改 dist-tag。候选 tarball 的 SHA-256 与打包源提交记录在本次
-  交付回执和 `.dispatch/windows-0.9.2-candidate.sha256` 中（本文件不进包，也不自引用包哈希）。
+- **tracked 开发线 package identity 是 `0.9.2`**（2026-12-18 由 `0.9.1-rc.3` 统一）；0.9.2
+  尚未冻结、未打 tag、未创建 GitHub Release、未发布 npm、未改 dist-tag。候选 tarball 的
+  SHA-256 与打包源提交记录在本次交付回执中（本文件不进包，也不自引用包哈希）。
 - 精确 Host：`@deepseek-ai/dsh@0.2.2-rc.5`；Node.js `>=24.9.0`。声明窗口现为八条精确 Host
   （2026-12-17 兼容补丁新增 `0.3.0-rc.3`；本卡的手工候选仍以默认线 `0.2.2-rc.5` 为精确目标）；
   不要用更新或未准入的 Host 替代（`NOT_ADMITTED`）。
