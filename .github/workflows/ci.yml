@@ -19,17 +19,17 @@ jobs:
         # runs the full probe set; every other Linux leg rewrites the manifest
         # with scripts/ci-pin-line.mjs and installs from scratch.
         #
-        # The declared window is the exact seven-version union
+        # The declared window is the exact eight-version union
         # `0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5
-        # || 0.3.0-rc.1 || 0.3.0-rc.2` (peer dependencies and dshReleases state
-        # the same fact), not an unbounded semver range. Every declared Linux
-        # version keeps a leg: the default runs the full probe set, the other six
-        # typecheck plus the suite and the host-independent probes.
+        # || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3` (peer dependencies and
+        # dshReleases state the same fact), not an unbounded semver range. Every
+        # declared Linux version keeps a leg: the default runs the full probe set,
+        # the other seven typecheck plus the suite and the host-independent probes.
         #
-        # The Windows ConPTY leg runs the same seven versions here: 0.2.2-rc.1 … rc.5
-        # and 0.3.0-rc.1 / rc.2. ConPTY is where the delegate carries the teardown
-        # and frame facts, so the newest line is covered there rather than only on
-        # Linux.
+        # The Windows ConPTY leg runs the same eight versions here: 0.2.2-rc.1 … rc.5
+        # and 0.3.0-rc.1 / rc.2 / rc.3. ConPTY is where the delegate carries the
+        # teardown and frame facts, so the newest line is covered there rather than
+        # only on Linux.
         #
         # The 0.1.7, 0.2.0 and 0.2.1 lines are no longer declared — their
         # `dshReleases` entries say `incompatible` and their legs are gone with
@@ -38,9 +38,9 @@ jobs:
         #
         # Pinning a leg to an older rc *within* a line does not resolve when that
         # rc peer-ranges a sibling the family later re-pinned, so each line keeps
-        # every rc this candidate declares: 0.2.2-rc.1 … rc.5 plus 0.3.0-rc.1 and
-        # 0.3.0-rc.2.
-        dsh: ["0.2.2-rc.5", "0.2.2-rc.4", "0.2.2-rc.3", "0.2.2-rc.2", "0.2.2-rc.1", "0.3.0-rc.1", "0.3.0-rc.2"]
+        # every rc this candidate declares: 0.2.2-rc.1 … rc.5 plus 0.3.0-rc.1,
+        # rc.2 and rc.3.
+        dsh: ["0.2.2-rc.5", "0.2.2-rc.4", "0.2.2-rc.3", "0.2.2-rc.2", "0.2.2-rc.1", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -110,7 +110,7 @@ jobs:
       # `dsh plugin add` end to end, so it is where the ninth peer window is
       # proven to install without `allow-version`.
       - name: Packed-artifact smoke (npm pack → install → probes)
-        if: matrix.dsh == '0.2.2-rc.5' || matrix.dsh == '0.3.0-rc.1' || matrix.dsh == '0.3.0-rc.2'
+        if: matrix.dsh == '0.2.2-rc.5' || matrix.dsh == '0.3.0-rc.1' || matrix.dsh == '0.3.0-rc.2' || matrix.dsh == '0.3.0-rc.3'
         run: node scripts/artifact-smoke.mjs
       - name: Terminal-capability probe
         run: node scripts/probe-home.mjs --probe --script tui-term-probe.mjs
@@ -237,7 +237,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dsh: ["0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5", "0.3.0-rc.1", "0.3.0-rc.2"]
+        dsh: ["0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

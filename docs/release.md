@@ -9,6 +9,21 @@
 > 标注区分（仅用于验收，不是冻结/发布）见
 > [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)。
 
+> **0.9.2 rc.3 兼容补丁（2026-12-17，未发布）**：新增精确 Host
+> `@deepseek-ai/dsh@0.3.0-rc.3`（上游 tag `dsh-v0.3.0-rc.3`；该 Host 自身要求 Node
+> `^24.22.3 || >=26.13.1`）。它仍属 0.3.0 线，但把根依赖补丁位从 rc.2 的 Cordis 4.2.0 /
+> plugin 1.2.0 / timer 1.3.0 / `schemastery` 3.20.0 抬到 **4.2.1 / 1.2.1 / 1.3.1 / 3.20.1**
+> （取自 rc.3 自己的 published peers，不是猜测）。`package.json` 的
+> `dsh.compatibility.dsh`、`dshReleases` 与全部 `@deepseek-ai/dsh-*` peer 精确枚举扩为
+> **八条精确并集**
+> （`0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3`）。
+> `scripts/ci-pin-line.mjs` 新增 `0.3.0-rc.3` 表项（roots 与 `schemastery` 均为 rc.3 的精确
+> 补丁位）；CI 矩阵扩为 **Linux 八条 + Windows ConPTY 八条 + `rc5-characterization`**，
+> packed-artifact smoke 覆盖默认线、`0.3.0-rc.1` / `rc.2` / `rc.3`。声明兼容不等于所有平台
+> 已实测：本地 Linux 安装/启动与恢复记录、以及尚未验证的 Windows ConPTY 项见
+> [session-recovery.md](session-recovery.md)。不创建 tag / GitHub Release / npm 版本，不改
+> tracked package identity（仍为 `0.9.1-rc.3`）。
+
 > **0.9.2 兼容补丁（2026-12-16，未发布）**：新增精确 Host
 > `@deepseek-ai/dsh@0.3.0-rc.2`（上游 tag `dsh-v0.3.0-rc.2`；该 Host 自身要求 Node
 > `^24.22.3 || >=26.13.1`，Cordis 4.2 / plugin 1.2 / timer 1.3 / `schemastery` 3.20，
@@ -28,8 +43,8 @@
 > **`0.2.2-rc.5`**（上游 `latest`），因此在下面这些历史段落里凡是「默认腿
 > `test (0.2.1-rc.2)`」「四条腿」「`>=0.2.0-rc.1 <0.2.1 || >=0.2.1-rc.2 <0.2.2`」的表述，
 > 指的都是**当时**的矩阵，不是当前矩阵。该候选当时的矩阵是 Linux 六条 + Windows ConPTY 六条；
-> 0.9.2 开发线现为 **Linux 七条 + Windows ConPTY 七条 + `rc5-characterization`**，阻塞门
-> （首启向导、粘贴探针、发布产物冒烟）照旧，其中冒烟跑 **默认线与 `0.3.0-rc.1` / `0.3.0-rc.2`**。
+> 0.9.2 开发线现为 **Linux 八条 + Windows ConPTY 八条 + `rc5-characterization`**，阻塞门
+> （首启向导、粘贴探针、发布产物冒烟）照旧，其中冒烟跑 **默认线与 `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3`**。
 > 发版说明见
 > [release-notes-0.9.1-rc.3.md](release-notes-0.9.1-rc.3.md)；本候选尚未跑完整 CI，也未发布。
 

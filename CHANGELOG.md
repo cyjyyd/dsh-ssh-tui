@@ -44,6 +44,13 @@
 
 ### Changed
 
+- **Host 覆盖（2026-12-17 兼容补丁）**：声明窗口扩为**八条精确 Host**，新增
+  `@deepseek-ai/dsh@0.3.0-rc.3`（上游 tag `dsh-v0.3.0-rc.3`，Node `^24.22.3 || >=26.13.1`）；
+  该 RC 把根依赖补丁位抬到 Cordis 4.2.1 / plugin 1.2.1 / timer 1.3.1 / `schemastery` 3.20.1。
+  `dsh.compatibility.dsh`、`dshReleases` 与全部 `@deepseek-ai/dsh-*` peer 精确枚举同步加入
+  `|| 0.3.0-rc.3`，CI 新增 Linux 与 Windows ConPTY 的 `0.3.0-rc.3` leg，pin 表与冒烟门覆盖
+  该线。声明兼容不等于所有平台或组合已实测；验证边界见
+  [docs/session-recovery.md](docs/session-recovery.md)。
 - **Host 覆盖（2026-12-16 兼容补丁）**：声明窗口扩为**七条精确 Host**，新增
   `@deepseek-ai/dsh@0.3.0-rc.2`（上游 tag `dsh-v0.3.0-rc.2`，Node `^24.22.3 || >=26.13.1`）；
   `dsh.compatibility.dsh`、`dshReleases` 与全部 `@deepseek-ai/dsh-*` peer 精确枚举同步加入

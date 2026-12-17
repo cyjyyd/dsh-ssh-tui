@@ -10,8 +10,8 @@
 - **tracked 开发线 package identity 仍是 `0.9.1-rc.3`**；0.9.2 尚未冻结、未打 tag、未创建
   GitHub Release、未发布 npm、未改 dist-tag。候选 tarball 的 SHA-256 与打包源提交记录在本次
   交付回执和 `.dispatch/windows-0.9.2-candidate.sha256` 中（本文件不进包，也不自引用包哈希）。
-- 精确 Host：`@deepseek-ai/dsh@0.2.2-rc.5`；Node.js `>=24.9.0`。声明窗口现为七条精确 Host
-  （2026-12-16 兼容补丁新增 `0.3.0-rc.2`；本卡的手工候选仍以默认线 `0.2.2-rc.5` 为精确目标）；
+- 精确 Host：`@deepseek-ai/dsh@0.2.2-rc.5`；Node.js `>=24.9.0`。声明窗口现为八条精确 Host
+  （2026-12-17 兼容补丁新增 `0.3.0-rc.3`；本卡的手工候选仍以默认线 `0.2.2-rc.5` 为精确目标）；
   不要用更新或未准入的 Host 替代（`NOT_ADMITTED`）。
 - 本候选只包含会话恢复体验（可重新接入 / 仅可回读历史 / 待确认）与相应测试修复，不包含
   Web、Relay Ops、Host 生命周期重写或外部服务变更。

@@ -114,23 +114,23 @@ test('the Windows leg drives the real TUI, not just the unit suite', () => {
   )
 })
 
-test('the host matrices cover all seven declared Hosts on both Linux and Windows', () => {
+test('the host matrices cover all eight declared Hosts on both Linux and Windows', () => {
   // The metadata in package.json is only meaningful if every declared line gets
-  // a real install. Seven declared Hosts means seven Linux legs and seven
+  // a real install. Eight declared Hosts means eight Linux legs and eight
   // ConPTY legs: 0.9.1-rc.3 dropped the 0.2.0/0.2.1 lines and added 0.3.0-rc.1,
-  // and 0.9.2 adds 0.3.0-rc.2. The Windows matrix covers the whole declared
-  // window rather than a narrower subset — the delegate carries teardown and
-  // frame facts there.
+  // and 0.9.2 adds 0.3.0-rc.2 / 0.3.0-rc.3. The Windows matrix covers the whole
+  // declared window rather than a narrower subset — the delegate carries
+  // teardown and frame facts there.
   const text = readWorkflow()
   const matrices = [...text.matchAll(/^ {8}dsh: \[([^\]]*)\]$/gmu)].map(match =>
     match[1].split(',').map(entry => entry.trim().replaceAll('"', '')).filter(Boolean))
   assert.equal(matrices.length, 2, 'the workflow must keep exactly the Linux and Windows matrices')
   assert.deepEqual(matrices[0], [
-    '0.2.2-rc.5', '0.2.2-rc.4', '0.2.2-rc.3', '0.2.2-rc.2', '0.2.2-rc.1', '0.3.0-rc.1', '0.3.0-rc.2',
-  ], 'seven Linux legs, one per declared Host, newest last')
+    '0.2.2-rc.5', '0.2.2-rc.4', '0.2.2-rc.3', '0.2.2-rc.2', '0.2.2-rc.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3',
+  ], 'eight Linux legs, one per declared Host, newest last')
   assert.deepEqual(matrices[1], [
-    '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2',
-  ], 'seven Windows ConPTY legs, one per declared Host')
+    '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3',
+  ], 'eight Windows ConPTY legs, one per declared Host')
 })
 
 test('the rc.5 characterization has its own isolated, synthetic-only job', () => {
@@ -154,13 +154,14 @@ test('the rc.5 characterization has its own isolated, synthetic-only job', () =>
   assert.match(rc5, /rc5-rc4-differential\.test\.mjs/u)
   assert.doesNotMatch(rc5, /allow-version|legacy-peer-deps/u, 'strict peers stay on')
   // The packed-artifact smoke is the one step that runs the default
-  // `dsh plugin add`; the default line (now rc.5) and the newest line (0.3.0-rc.2,
-  // with rc.1 retained) must be exercised there without a version exemption.
+  // `dsh plugin add`; the default line (now rc.5) and the newest line (0.3.0-rc.3,
+  // with rc.1 / rc.2 retained) must be exercised there without a version exemption.
   const smoke = jobStepBlocks(text, 'test').find(block => block.includes('artifact-smoke.mjs'))
   assert.ok(smoke !== undefined, 'the Linux job must keep the packed-artifact smoke')
   assert.match(smoke, /matrix\.dsh == '0\.2\.2-rc\.5'/u)
   assert.match(smoke, /matrix\.dsh == '0\.3\.0-rc\.1'/u)
   assert.match(smoke, /matrix\.dsh == '0\.3\.0-rc\.2'/u)
+  assert.match(smoke, /matrix\.dsh == '0\.3\.0-rc\.3'/u)
   assert.doesNotMatch(smoke, /allow-version/u)
 })
 
