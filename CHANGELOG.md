@@ -28,6 +28,14 @@
 
 ### Fixed
 
+- **断链探针的持久历史证据**：`scripts/tui-drop-probe.mjs` 之前用 `/status` 报告里的
+  会话 ID 充当“恢复后的转录”，但 `/status` 自 B2.1 起是仅显示的 Screen 报告，会话日志
+  里没有该 ID，窗口 B 因而会合法地恢复空日志并超时。探针改为在窗口 A 通过本机 loopback
+  mock 完成一条带唯一 `WITNESS-<uuid>` 文本的真实回合，断开前解码会话日志确认该文本已
+  落盘，空闲 Host 退出后再次确认日志仍在，窗口 B 核对同一会话 ID、视口可见该内容、
+  composer 可继续输入，并保留 Host 崩溃自动重接与 `/exit` 断言；同时单独输出原始流、
+  终端视口、解码后的历史文本与状态证据。`scripts/tui-mock-probe.mjs --busy` 另列断言第二个
+  窗口仍接回同一存活 Host 的 pid（锁状态回到 `attached`）。
 - **Windows 会话恢复测试夹具**：`tests/session-recovery.test.mjs` 的过期锁用例不再在
   Windows 上向 `\\.\pipe\...` 写残留 socket 文件；身份不符用例改用平台原生输入
   （Windows 以早于活进程创建的 `startedAt` 触发创建时间探查的 mismatch，POSIX 保留

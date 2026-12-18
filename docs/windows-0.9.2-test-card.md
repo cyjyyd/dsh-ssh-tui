@@ -150,7 +150,61 @@ tarball SHA-256 核对：一致 / 不一致
 回报只附脱敏后的文本/截图：不要上传 API key、token、cookie、完整 `env.cmd`、
 `.credentials.yaml` 或包含敏感内容的完整 home / transcript。
 
-## 5. 0.9.1 正式版转正元数据检查（只检查/记录，不动发布树）
+## 5. 自动化 ConPTY witness 探针（Windows 本机；CI 同款步骤）
+
+同一探针在 CI 每条 Windows leg 的 `End-to-end drop/reattach probe (ConPTY)` 步骤运行，
+也可以用仓库 checkout 在 Windows 本机复跑。它不访问任何外部模型或真实 Grok：
+只启动本机 loopback mock，也不需要登录或 SSH。
+
+在 **Windows Terminal / PowerShell（真实 ConPTY，不要 WSL/管道）** 执行：
+
+```powershell
+node --version                    # >= 24.9.0
+node scripts/probe-home.mjs --probe --script tui-drop-probe.mjs
+```
+
+若需保留现场（例如失败时）可加 `--home .tmp\drop-probe-win --keep`：
+
+```powershell
+node scripts/probe-home.mjs --probe --script tui-drop-probe.mjs --home .tmp\drop-probe-win --keep
+```
+
+步骤与预期：
+
+1. `probe-home` 建临时 `DSH_HOME` 并跑真实首启 prime；日志出现 `PRIME: OK` 后启动探针。
+2. 窗口 A 完成一条本机 mock 回合，输出唯一的 `WITNESS-<uuid>`；A 的视口显示它。
+3. 断开前解码会话日志 `sessions\<slug>\<id>\session.v4.jsonl.zstd`，日志应出现
+   `history before the drop: ... (contains witness: true)`。
+4. 关闭 A 的 ConPTY 窗口（`window closed: ConPTY torn down`）；空闲 Host 按策略退出
+   （`host after the drop: exited (idle, no display)`），launcher 不应残留。
+5. 再读同一历史文件仍含 witness（`historyStillHasWitnessAfterDrop: true`）。
+6. 窗口 B `--resume` 同一会话：视口可见该 `WITNESS-<uuid>` 行；`/status` 报告同一
+   session id；关闭 Screen 后 composer 恢复并显示输入的 `hello drop probe`。
+7. 无 `[17;1R` 光标回复乱码；杀掉 Host 后 launcher 自动替换并重接（`host after the
+   crash: replaced and re-attached`），最后 `/exit` 退出码 0 并交还 alternate screen。
+8. 无论成败，输出末尾都会有独立的 `--- witness evidence ---`：`witness state`、
+   两个窗口的 `raw stream` JSON、`viewport B (terminal grid)` 与解码后的历史文本，
+   不要只看截断的断言消息。
+
+单独的 busy 同 Host 复接步骤（与 idle 断言分开）：
+
+```powershell
+node scripts/tui-mock-probe.mjs --busy
+```
+
+预期：回合一进行中关窗后 `host after the drop: still running (lock held)`；新窗口显示
+`已重连 1 次` 与 `BUSY-STREAM`；`reconnect host pid: <old> -> <old> (state attached)`
+证明接回同一 Host，而不是新起进程。
+
+清理：
+
+- 默认模式：探针通过后由 `probe-home` 删除临时 home，无需手工清理。
+- `--keep` / 失败保留现场：先按输出里的 `probe home` 确认路径位于工作区
+  `.tmp\...`，如仍有 Host 持锁，结束 `tui-locks\*.json` 中对应 pid，再
+  `Remove-Item -Recurse -Force .tmp\drop-probe-win`；不要删除真实 `%USERPROFILE%\.dsh`。
+- 若探针把证据写到 `.ci-diagnostics/`（CI 失败时上传），本地检查后可一并删除该目录。
+
+## 6. 0.9.1 正式版转正元数据检查（只检查/记录，不动发布树）
 
 检查时间：2026-12-15（本工作区只读核对）：
 

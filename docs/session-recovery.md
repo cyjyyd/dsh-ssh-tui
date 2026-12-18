@@ -100,6 +100,17 @@ Windows leg 更新为实测证据。既有 `EVIDENCE_LIMITED` 边界不变。
     持有锁；新窗口接回并显示 reconnect 通知）。
   - `node scripts/probe-home.mjs --probe --script tui-drop-probe.mjs`：**OK**（丢弃窗口后
     恢复转录、输入可达、无光标回复泄漏；杀死 Host 后自动替换并重接）。
+- **断链探针的夹具修正（2026-12-18）**：`tui-drop-probe` 原先只打 `/status` 并用其报告里
+  的会话 ID 作为窗口 B 的历史证据；但 `/status` 自 B2.1 起是仅显示的 Screen，不会写入
+  会话日志。Linux 本地复现显示 A 的日志只有 header/权限/沙箱/`session/end-seed`，窗口 B
+  恢复空日志，故这是夹具缺陷而非产品历史回读缺陷。探针现在用本机 loopback mock 在 A
+  完成带唯一 `WITNESS-<uuid>` 文本的真实回合，断开前解码
+  `sessions/<slug>/<id>/*.zstd` 确认文本落盘，空闲 Host 退出后再次确认日志仍含该文本，
+  B 再分别核对同一会话 ID（`/status`）、视口可见该条内容、composer 可继续输入；原
+  Host 崩溃替换/重接、无 `[17;1R` 乱码与 `/exit` 断言保留，并单独打印原始流、视口、
+  历史文件文本与状态证据。`tui-mock-probe --busy` 仍作为独立 busy 步骤（不与 idle 混在
+  一个断言），并新增“第二窗口接回同一存活 Host pid、锁状态 attached”的断言。Linux 本机
+  两条探针均为 **OK**；Windows ConPTY 逐 leg 结果见本轮交付回执与 PR CI run。
 - 打包冒烟（本目录内，独立 Windows 测试候选）：
   - 工作区内 staged `npm pack`（tarball 版本标注 `0.9.2`，tracked package identity 不变）：
     `dsh-ssh-tui-0.9.2.tgz`，SHA-256 见 `.dispatch/windows-0.9.2-candidate.sha256` 与交付回执。

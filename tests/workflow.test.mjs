@@ -114,6 +114,28 @@ test('the Windows leg drives the real TUI, not just the unit suite', () => {
   )
 })
 
+test('the drop probe witnesses durable history and busy reattach asserts the same Host pid', () => {
+  const scripts = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts')
+  const drop = readFileSync(join(scripts, 'tui-drop-probe.mjs'), 'utf8').replaceAll('\r\n', '\n')
+  // `/status` is a display-only report Screen since B2.1: its session id can
+  // never stand in for durable history. The probe must complete a real
+  // loopback mock turn carrying a unique witness, prove the decoded session
+  // artifact holds it before the drop, re-read it after idle exit, and then
+  // assert the resumed viewport and composer.
+  assert.match(drop, /startMockLlmServer/u, 'the drop probe must drive a real mock-model turn')
+  assert.match(drop, /WITNESS-/u, 'the turn must carry a unique witness marker')
+  assert.match(drop, /waitForHistory/u, 'the witness must be confirmed in the session history on disk')
+  assert.match(drop, /zstdDecompressSync/u, 'the durable artifact must be decoded, not merely printed')
+  assert.match(drop, /historyStillHasWitnessAfterDrop/u, 'idle Host exit must not lose the witnessed turn')
+  assert.match(drop, /bWitnessInViewport/u, 'window B must render the witnessed row in its viewport')
+  assert.match(drop, /bSameSessionIdInStatus/u, 'window B must report the same session id')
+  assert.match(drop, /bComposerTypedVisible/u, 'the resumed composer must remain operable')
+  assert.match(drop, /raw stream \$\{window\.label\}/u, 'raw streams must stay in the evidence output')
+
+  const busy = readFileSync(join(scripts, 'tui-mock-probe.mjs'), 'utf8').replaceAll('\r\n', '\n')
+  assert.match(busy, /reattachedPid === lockPid/u, 'busy reattach must assert the same surviving Host pid')
+})
+
 test('the host matrices cover all eight declared Hosts on both Linux and Windows', () => {
   // The metadata in package.json is only meaningful if every declared line gets
   // a real install. Eight declared Hosts means eight Linux legs and eight
