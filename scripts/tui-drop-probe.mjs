@@ -11,19 +11,34 @@
  * the terminal (alternate screen, hangup signals, its own exit paths) and takes
  * a test runner's process down with it when started in-process.
  *
- * What it drives:
+ * Durability has to be proven with durable content. `/status` is a report
+ * Screen since B2.1 and its session id is display-only, never a session-log
+ * event — using it as the "resumed transcript" was a probe defect: window B
+ * legitimately resumed an empty log and timed out waiting for an id the log
+ * never held. This probe therefore drives one real turn against a local
+ * loopback mock model with a unique `WITNESS-<uuid>` reply, waits for that
+ * text to be on disk in the session artifact, drops the idle window, and only
+ * then resumes:
  *
- *   window A   boot the throwaway session, run /status (a short report that
- *              carries the session id), then lose its terminal the way the
- *              platform does it — SIGHUP on POSIX, ConPTY teardown on Windows
- *              (see `scripts/pty-window.mjs`) — and exit without leaving a
- *              zombie holding the display
- *   window B   `--resume` the same session in a fresh PTY: the transcript must
- *              still be there, typing must reach the prompt, and neither window
+ *   window A   boot the throwaway session, complete a mock-model turn carrying
+ *              the unique witness text, confirm the session log on disk holds
+ *              it, check `/status` names the session, then lose its terminal
+ *              the way the platform does it — SIGHUP on POSIX, ConPTY teardown
+ *              on Windows (see `scripts/pty-window.mjs`) — and exit without
+ *              leaving a zombie holding the display
+ *   history    after the idle Host exits, the same session artifact still holds
+ *              the witness text (the Host flushed its durable log before exit)
+ *   window B   `--resume` the same session in a fresh PTY: the witness row is
+ *              visible on screen and in the raw stream, `/status` reports the
+ *              same session id, typing reaches the prompt, and neither window
  *              may have echoed a cursor reply as `[17;1R`
  *   the Host   killed outright while window B is attached: the launcher must
  *              replace it and re-attach instead of handing the user back to the
  *              shell — the "Host 崩溃" row of the lifecycle spec
+ *
+ * Evidence, not just a truncated assertion: the probe prints a separate
+ * `witness evidence` block with both windows' raw byte streams, the terminal
+ * grid viewport, the session history file text, and the state transitions.
  *
  * Usage:
  *   node scripts/tui-drop-probe.mjs                 # create a throwaway session
@@ -41,9 +56,11 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import process from 'node:process'
 import { createRequire } from 'node:module'
+import { gunzipSync, zstdDecompressSync } from 'node:zlib'
 
 const require = createRequire(import.meta.url)
 const CLI = require.resolve('@deepseek-ai/dsh/lib/bin.js')
+const ROOT = process.cwd()
 // `import()` needs a URL, not a path: on Windows `D:\…` is rejected with
 // ERR_UNSUPPORTED_ESM_URL_SCHEME, which is what the first Windows CI run hit.
 const { sessionLockLookupPaths } = await import(
@@ -98,6 +115,16 @@ async function loadPty() {
   }
 }
 
+/** The loopback mock model, a devDependency beside node-pty. */
+async function loadMockModule() {
+  try {
+    const resolved = require.resolve('@deepseek-ai/dsh-llm-mock-server', { paths: [ROOT] })
+    return await import(pathToFileURL(resolved).href)
+  } catch {
+    return undefined
+  }
+}
+
 /** Kill the detached Host this probe spawned, by the pid in its tui-lock. */
 async function readLock(sessionId, home) {
   for (const path of sessionLockLookupPaths(sessionId, home)) {
@@ -134,6 +161,102 @@ async function removeSessionDir(home, sessionId) {
   }
 }
 
+/**
+ * Every file inside the session's persisted artifact directory.
+ *
+ * The project directory key and the compression format belong to the harness's
+ * storage contract; walking `sessions/` for the directory named after this
+ * session id keeps the probe independent of the slug spelling while still
+ * reading the real durable file the next Host will resume from.
+ */
+async function collectSessionFiles(home, sessionId) {
+  const files = []
+  const stack = [join(home, 'sessions')]
+  while (stack.length > 0) {
+    const dir = stack.pop()
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      const full = join(dir, entry.name)
+      if (!entry.isDirectory()) continue
+      if (entry.name === sessionId) {
+        let inner = []
+        try {
+          inner = await readdir(full, { withFileTypes: true })
+        } catch {
+          // The session directory can vanish between the two reads.
+        }
+        for (const file of inner) {
+          if (file.isFile() && !file.name.endsWith('.lock')) files.push(join(full, file.name))
+        }
+      } else {
+        stack.push(full)
+      }
+    }
+  }
+  return files.sort()
+}
+
+/**
+ * Decode the session artifact on disk and report whether `needle` is in it.
+ *
+ * A turn writes durable events into the compressed JSONL log; checking the
+ * decoded bytes is the "it is on disk before the drop" assertion, not a check
+ * that the console printed something.
+ */
+async function readSessionHistory(home, sessionId, needle) {
+  const paths = await collectSessionFiles(home, sessionId)
+  const decoded = []
+  const errors = []
+  for (const path of paths) {
+    try {
+      const buffer = await readFile(path)
+      let text
+      if (path.endsWith('.zstd')) text = zstdDecompressSync(buffer).toString('utf8')
+      else if (path.endsWith('.gz')) text = gunzipSync(buffer).toString('utf8')
+      else text = buffer.toString('utf8')
+      decoded.push({ path, bytes: buffer.length, text, containsNeedle: text.includes(needle) })
+    } catch (error) {
+      errors.push({ path, error: String(error?.message ?? error) })
+    }
+  }
+  return {
+    paths,
+    decoded,
+    errors,
+    containsNeedle: decoded.some(entry => entry.containsNeedle),
+  }
+}
+
+async function waitForHistory(home, sessionId, needle, timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  let last
+  for (;;) {
+    last = await readSessionHistory(home, sessionId, needle)
+    if (last.containsNeedle) return last
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `the session history on disk did not contain ${needle} within ${timeoutMs}ms\n`
+        + `--- history files ---\n${JSON.stringify({
+          sessionId,
+          files: last.paths,
+          decoded: last.decoded.map(entry => ({
+            path: entry.path,
+            bytes: entry.bytes,
+            containsNeedle: entry.containsNeedle,
+            textTail: entry.text.slice(-800),
+          })),
+          errors: last.errors,
+        }, null, 2)}`,
+      )
+    }
+    await delay(100)
+  }
+}
 
 /** The probe may only run against a home whose state all lives in one tree. */
 function assertHomeIsCoherent(home) {
@@ -164,18 +287,42 @@ async function runProbe({ sessionId, keep, home }) {
     console.log('SKIP: node-pty is unavailable, so the TUI cannot be driven on a PTY here')
     return 0
   }
+  const mockModule = await loadMockModule()
+  if (mockModule === undefined || typeof mockModule.startMockLlmServer !== 'function') {
+    if (process.env.PROBE_REQUIRE_PTY === '1') {
+      console.log('FAIL: @deepseek-ai/dsh-llm-mock-server is unavailable, so no durable turn can be witnessed (PROBE_REQUIRE_PTY=1)')
+      return 1
+    }
+    console.log('SKIP: @deepseek-ai/dsh-llm-mock-server is unavailable, so no durable turn can be witnessed')
+    return 0
+  }
   assertHomeIsCoherent(home)
   const createdSessionId = sessionId ?? `main-session-${randomUUID()}`
+  const witness = `WITNESS-${randomUUID()}`
+  const mock = await mockModule.startMockLlmServer({
+    port: 0,
+    // No apiKey gate: the probe home ships its own placeholder credential
+    // (and the mock is bound to loopback only), so either the environment key
+    // or the stored probe placeholder is acceptable.
+    sequence: ['success'],
+    successText: witness,
+    repeatLast: true,
+  })
   const env = {
     ...process.env,
     DSH_HOME: home,
     TERM: 'xterm-256color',
     DSH_TUI_NO_UPDATE_CHECK: '1',
+    DSH_TUI_FEEDBACK_MS: '0',
     SSH_CONNECTION: '10.0.0.2 55555 10.0.0.1 22',
     SSH_TTY: '/dev/pts/9',
+    DEEPSEEK_BASE_URL: mock.baseURL,
+    DEEPSEEK_API_KEY: 'sk-tui-drop-probe',
   }
   console.log(`probe home: ${home}`)
   console.log(`probe session: ${createdSessionId}${sessionId === undefined ? ' (created, removed on exit)' : ' (existing, kept)'}`)
+  console.log(`mock model: ${mock.baseURL}`)
+  console.log(`witness text: ${witness}`)
 
   const windows = []
   const openWindow = label => {
@@ -232,47 +379,124 @@ async function runProbe({ sessionId, keep, home }) {
       resolve(exitCode)
     })
   })
+  /**
+   * Dismiss a report Screen until the real grid says it is gone.
+   * `q` is the printable key that survives ConPTY (a bare control byte can be
+   * held as the start of a sequence the parser still has to see the end of).
+   */
+  const closeReportScreen = async window => {
+    for (let close = 0; close < 4 && await reportScreenUp(window); close += 1) {
+      window.term.write('q')
+      await waitForScreen(window, text => !/全文 \d+–\s?\d+\/\d+/u.test(text), 2_000)
+    }
+  }
 
   const problems = []
   const check = (condition, message) => {
     if (!condition) problems.push(message)
   }
+  const evidence = {
+    sessionId: createdSessionId,
+    witness,
+    mockModel: mock.baseURL,
+    aReplyInOutput: false,
+    aReplyInViewport: false,
+    aHistoryFiles: [],
+    aHistoryPersistedBeforeDrop: false,
+    aHistoryText: '',
+    aStatusSessionId: false,
+    hostAfterDrop: '',
+    historyStillHasWitnessAfterDrop: false,
+    bWitnessInOutput: false,
+    bWitnessInViewport: false,
+    bSameSessionIdInStatus: false,
+    bComposerVisible: false,
+    bComposerTypedVisible: false,
+    bViewportResumed: '',
+    bViewportTyped: '',
+    crashRecovered: false,
+    workspaceBack: false,
+    exitCode: null,
+    problems: [],
+  }
+
+  const printEvidence = async () => {
+    for (const window of windows) {
+      if (window.label === 'A' && !evidence.aViewport) {
+        evidence.aViewport = await screenNow(window).catch(() => '')
+      }
+      if (window.label === 'B') {
+        evidence.bViewportFinal = await screenNow(window).catch(() => '')
+      }
+    }
+    console.log('--- witness evidence ---')
+    console.log(`witness session id: ${evidence.sessionId}`)
+    console.log(`witness text: ${evidence.witness}`)
+    console.log(`mock model: ${evidence.mockModel}`)
+    console.log(`witness state: ${JSON.stringify(evidence, null, 2)}`)
+    for (const window of windows) {
+      console.log(`raw stream ${window.label} (${window.output.length} bytes): ${JSON.stringify(window.output)}`)
+    }
+    const viewportB = evidence.bViewportTyped || evidence.bViewportResumed || evidence.bViewportFinal
+    if (typeof viewportB === 'string' && viewportB !== '') console.log(`viewport B (terminal grid):\n${viewportB}`)
+  }
 
   try {
-    // 1. Window A boots and the session answers a command.
+    // 1. Window A boots and completes a real turn against the loopback mock.
     const a = openWindow('A')
     await waitForOutput(a, text => text.includes('DeepSeek Harness'), 60_000, 'the boot banner')
     await waitForOutput(a, text => /空闲|idle/u.test(text), 60_000, 'the idle status line')
-    const beforeStatus = a.output.length
-    a.term.write('/status\r')
+    const beforeTurn = a.output.length
+    a.term.write('describe the deployment\r')
     try {
       await waitForOutput(
         a,
-        text => text.slice(beforeStatus).includes(createdSessionId),
-        30_000,
-        'the /status report naming the session',
+        text => plain(text.slice(beforeTurn)).includes(witness),
+        60_000,
+        'the scripted witness reply in window A',
       )
     } catch (error) {
       // A home with nothing configured boots the setup wizard, which owns the
-      // keyboard: `/status` cannot answer and there is no workspace to drop. That
-      // is the wizard's contract, and it has its own probe — see
+      // keyboard: the scripted turn cannot run and there is no workspace to
+      // drop. That is the wizard's contract, and it has its own probe — see
       // `probe-onboarding.mjs`. A *configured* home that cannot answer still
       // fails here, because the markers below are the wizard's own.
       if (!isFirstRun(plain(a.output))) throw error
       printFirstRunSkip('the drop/reattach contract')
-      // Drain before leaving. The launcher's ConPTY is being torn down and the
-      // Host is still writing its first frames; exiting inside that window
-      // crashed this probe on Windows (`0xC0000374`, heap corruption in the pty
-      // teardown). The normal path never exits this early — it has a whole
-      // scenario to play out first, and that is what drains the pty.
       try { a.term.kill() } catch { /* already gone */ }
       await delay(2_000)
       return 0
     }
-    const aShowsSession = plain(a.output).includes(createdSessionId)
-    check(aShowsSession, 'window A must show the session id in its transcript')
+    evidence.aReplyInOutput = plain(a.output.slice(beforeTurn)).includes(witness)
+    evidence.aReplyInViewport = await waitForScreen(a, text => text.includes(witness), 30_000)
+    evidence.aViewport = await screenNow(a)
+    check(evidence.aReplyInViewport, 'window A must paint the witnessed reply on screen')
 
-    // 2. The link drops: the terminal goes away under a launcher that is still
+    // 2. The durable log on disk carries that witness before any disconnect.
+    const historyBeforeDrop = await waitForHistory(home, createdSessionId, witness, 20_000)
+    evidence.aHistoryFiles = historyBeforeDrop.paths
+    evidence.aHistoryPersistedBeforeDrop = historyBeforeDrop.containsNeedle
+    evidence.aHistoryText = historyBeforeDrop.decoded.map(entry => entry.text).join('\n')
+    check(
+      evidence.aHistoryPersistedBeforeDrop,
+      'the unique witness reply must be persisted in the session history before the window is dropped',
+    )
+    console.log(`history before the drop: ${historyBeforeDrop.paths.join(', ')} (contains witness: ${historyBeforeDrop.containsNeedle})`)
+
+    // `/status` names the session id (identity only — not durable history).
+    const beforeStatusA = a.output.length
+    a.term.write('/status\r')
+    await waitForOutput(
+      a,
+      text => plain(text.slice(beforeStatusA)).includes(createdSessionId),
+      30_000,
+      'the /status report naming the session in window A',
+    )
+    evidence.aStatusSessionId = plain(a.output.slice(beforeStatusA)).includes(createdSessionId)
+    check(evidence.aStatusSessionId, 'window A must show the session id in its /status report')
+    await closeReportScreen(a)
+
+    // 3. The link drops: the terminal goes away under a launcher that is still
     //    running. SSH gives it the platform's hangup and nothing else — no
     //    goodbye, no chance to choose its exit. The Host has to survive it, and
     //    the launcher must not stay behind as a zombie holding a dead display.
@@ -295,24 +519,52 @@ async function runProbe({ sessionId, keep, home }) {
     // must come back — from the surviving Host, or by replaying its log — so
     // this is recorded, not asserted.
     const hostSurvived = (await readLock(createdSessionId, home)) !== undefined
-    console.log(`host after the drop: ${hostSurvived ? 'still running (lock held)' : 'exited (idle, no display)'}`)
+    evidence.hostAfterDrop = hostSurvived ? 'still running (lock held)' : 'exited (idle, no display)'
+    console.log(`host after the drop: ${evidence.hostAfterDrop}`)
+    const historyAfterDrop = await readSessionHistory(home, createdSessionId, witness)
+    evidence.historyStillHasWitnessAfterDrop = historyAfterDrop.containsNeedle
+    check(
+      evidence.historyStillHasWitnessAfterDrop,
+      'the idle Host exiting must leave the witnessed turn in the durable session history',
+    )
 
-    // 3. Window B resumes the same session: the transcript comes back.
+    // 4. Window B resumes the same session: the witnessed turn comes back.
     const b = openWindow('B')
     await waitForOutput(b, text => text.includes('DeepSeek Harness'), 60_000, 'the boot banner in window B')
     await waitForOutput(b, text => /空闲|idle/u.test(text), 60_000, 'the idle status line in window B')
     await waitForOutput(
       b,
-      text => plain(text).includes(createdSessionId),
-      15_000,
-      'the resumed transcript in window B',
+      text => plain(text).includes(witness),
+      30_000,
+      'the resumed witness turn in window B',
+    )
+    evidence.bWitnessInOutput = plain(b.output).includes(witness)
+    evidence.bWitnessInViewport = await waitForScreen(b, text => text.includes(witness), 30_000)
+    evidence.bViewportResumed = await screenNow(b)
+    check(
+      evidence.bWitnessInOutput,
+      'window B must repaint the witnessed turn the dropped window left in the durable log',
     )
     check(
-      plain(b.output).includes(createdSessionId),
-      'window B must be repainted with the transcript the dropped window left behind',
+      evidence.bWitnessInViewport,
+      'window B must show the witnessed turn in the visible terminal viewport',
     )
 
-    // 4. The prompt still reaches the Host, and the Host answers it.
+    // 5. Window B is attached to the same session id, and its composer works.
+    const beforeStatusB = b.output.length
+    b.term.write('/status\r')
+    await waitForOutput(
+      b,
+      text => plain(text.slice(beforeStatusB)).includes(createdSessionId),
+      30_000,
+      'the /status report naming the resumed session in window B',
+    )
+    evidence.bSameSessionIdInStatus = plain(b.output.slice(beforeStatusB)).includes(createdSessionId)
+    check(evidence.bSameSessionIdInStatus, 'window B must report the same session id after resume')
+    await closeReportScreen(b)
+    evidence.bComposerVisible = await waitForScreen(b, text => /[❯>]/u.test(text), 5_000)
+    check(evidence.bComposerVisible, 'window B must return to the workspace composer after the report closes')
+
     const beforeTyping = b.output.length
     b.term.write('hello drop probe')
     await waitForOutput(
@@ -321,16 +573,19 @@ async function runProbe({ sessionId, keep, home }) {
       15_000,
       'typed text on the prompt',
     )
+    evidence.bComposerTypedVisible = plain(b.output.slice(beforeTyping)).includes('hello drop probe')
+      && await waitForScreen(b, text => text.includes('hello drop probe'), 5_000)
+    evidence.bViewportTyped = await screenNow(b)
     check(
-      plain(b.output.slice(beforeTyping)).includes('hello drop probe'),
+      evidence.bComposerTypedVisible,
       'typing must reach the prompt after a drop',
     )
 
-    // 5. Neither window may have echoed a cursor reply as `[17;1R`.
+    // 6. Neither window may have echoed a cursor reply as `[17;1R`.
     const garbage = /\[17;1R/u.test(plain(a.output)) || /\[17;1R/u.test(plain(b.output))
     check(!garbage, 'a cursor reply must never be echoed into the prompt')
 
-    // 6. The Host itself dies while window B is attached. The launcher is
+    // 7. The Host itself dies while window B is attached. The launcher is
     //    supposed to absorb this on its own: `host-closed` lands inside the
     //    recovery window, so it starts a fresh Host and re-attaches. The user
     //    keeps the window and the transcript instead of being handed back to
@@ -339,7 +594,6 @@ async function runProbe({ sessionId, keep, home }) {
     //    The lock file alone cannot prove the Host is gone — a dead Host leaves
     //    one behind — so ask the pid, then wait for a *live* Host to answer:
     //    each `/status` typed below only comes back if a new Host is serving.
-    const beforeCrash = b.output.length
     await killHostByLock(createdSessionId, home)
     // One request in flight at a time, and a *per-attempt* signal. The old loop fired
     // `/status` every 2.5 s and decided from the whole slice since the crash, which
@@ -351,41 +605,25 @@ async function runProbe({ sessionId, keep, home }) {
     // Two state tests, both about *now* rather than everything that ever arrived:
     // `reportScreenUp` reads the grid (the Screen is up iff it is on screen), and
     // `arrived` looks only at what came back since this attempt's request.
-    // Leaving a report Screen is `inspectClosesOn`: Esc, Ctrl-C, Enter or `q`/`Q`.
-    // `q` is the one that survives ConPTY, and that is a property of the *byte*, not
-    // of the key: a bare control byte written to a ConPTY input pipe is held as the
-    // start of a sequence the parser still has to see the end of, so the Windows leg
-    // showed four `\x1b` — and then four `\r` — leaving the Screen up while
-    // `/exit`, written as text, reached it and was answered with the Screen's own
-    // "press Esc" hint. A printable key arrives as itself; `q` closes the Screen
-    // (`tui-probe.mjs` is where Esc's own promise is asserted).
-    const closeScreen = async () => {
-      for (let close = 0; close < 4 && await reportScreenUp(b); close += 1) {
-        b.term.write('q')
-        // The close has to come back as a frame before the next key is sent: wait
-        // for the grid to lose the report instead of for a fixed delay to pass.
-        await waitForScreen(b, text => !/全文 \d+–\s?\d+\/\d+/u.test(text), 2_000)
-      }
-    }
     let recovered = false
     for (let attempt = 0; attempt < 10 && !recovered; attempt += 1) {
       await delay(2_500)
       // Nothing may be typed while a Screen owns the keyboard: a command typed at one
       // is explained, not run. Close it and wait for the composer first.
-      await closeScreen()
+      await closeReportScreen(b)
       const mark = b.output.length
       b.term.write('/status\r')
       const deadline = Date.now() + 4_000
       while (Date.now() < deadline && !plain(b.output.slice(mark)).includes(createdSessionId)) await delay(100)
       recovered = plain(b.output.slice(mark)).includes(createdSessionId)
     }
+    evidence.crashRecovered = recovered
     check(recovered, 'a crashed Host must be replaced and re-attached automatically, not left to the user')
     // `/status` is a Screen since B2.1 (AD-7): it replaces the workspace and owns the
     // keyboard while it is up, so a key typed after it — including `/exit` — reaches
-    // the Screen, not the composer. Step 7 below types a command, so the Screen has to
-    // be dismissed first, and this is the assertion that was flaking: it is closed
-    // until the grid says it is gone, and the composer is waited for after that.
-    await closeScreen(b)
+    // the Screen, not the composer. Step 8 below types a command, so the Screen has to
+    // be dismissed first.
+    await closeReportScreen(b)
     // A *settle*, not one dismissal. `recovered` is satisfied by the session id
     // appearing anywhere in the output, not by the report having landed, so the
     // loop can stop while the last `/status` is still painting — and a check made
@@ -410,11 +648,11 @@ async function runProbe({ sessionId, keep, home }) {
       return false
     }
     // Positive state, not "enough time passed": the workspace is back when the
-    // report is off the grid *and* its composer row is on it. Step 7 types a
+    // report is off the grid *and* its composer row is on it. Step 8 types a
     // command, and a key typed at a Screen is explained, not run.
-    const workspaceBack = await settleWorkspace()
+    evidence.workspaceBack = await settleWorkspace()
     check(
-      workspaceBack,
+      evidence.workspaceBack,
       `the /status Screen must close on Esc and give the composer back: ${JSON.stringify(await screenNow(b))}`,
     )
     check(
@@ -423,7 +661,7 @@ async function runProbe({ sessionId, keep, home }) {
     )
     console.log(`host after the crash: ${recovered ? 'replaced and re-attached' : 'never came back'}`)
 
-    // 7. And the window itself still exits cleanly.
+    // 8. And the window itself still exits cleanly.
     const beforeExit = b.output.length
     b.term.write('\x15')
     b.term.write('/exit')
@@ -439,6 +677,7 @@ async function runProbe({ sessionId, keep, home }) {
     )
     b.term.write('\r')
     const exitCode = await waitForExit(b, 15_000)
+    evidence.exitCode = exitCode ?? null
     // A timeout here has two very different shapes — the key never reached the
     // command path, or the launcher stayed up — and the bare timeout cannot tell
     // them apart. The grid can: the composer still holding the text means the
@@ -455,9 +694,12 @@ async function runProbe({ sessionId, keep, home }) {
   } catch (error) {
     problems.push(String(error.message ?? error))
   } finally {
+    evidence.problems = [...problems]
+    await printEvidence().catch(error => console.log(`(witness evidence could not be printed: ${error?.message ?? error})`))
     for (const window of windows) {
       try { window.term.kill() } catch { /* already gone */ }
     }
+    await mock.close().catch(() => {})
     // Only clean up a session this probe created and named. `--session X`
     // resumes an existing session, so X is never removed here.
     if (!keep && sessionId === undefined) {
@@ -471,7 +713,7 @@ async function runProbe({ sessionId, keep, home }) {
     for (const problem of problems) console.error(`  - ${problem}`)
     return 1
   }
-  console.log('OK: the dropped window was resumed with its transcript, a working prompt, no garbage, and a crashed Host came back on its own')
+  console.log('OK: the dropped window was resumed with its witnessed turn, the same session id, a working prompt, no garbage, and a crashed Host came back on its own')
   return 0
 }
 
