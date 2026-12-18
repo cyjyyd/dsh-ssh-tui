@@ -14,8 +14,10 @@
 
 ## 0.9.2 — 发布候选（未冻结 / 未发布）
 
-> 仅开发分支 `dev/relay-0.9.2`；不创建 tag / GitHub Release / npm 版本，不越过待定的前一
-> 版本发布顺序。package identity 为 `0.9.2`（2026-12-18 由 `0.9.1-rc.3` 统一）。
+> 仅开发分支 `dev/relay-0.9.2`；`0.9.1` 已于 2026-12-15 发布为 Stable
+> （`latest` / `next` 均为 `0.9.1`），`0.9.1-rc.1` / `rc.2` / `rc.3` 为已发布预发布
+> 历史。本线不创建 tag / GitHub Release / npm 版本，不改 dist-tag。package identity 为
+> `0.9.2`（2026-12-18 由 `0.9.1-rc.3` 统一）。
 > 完整状态定义与 Host 验证边界见
 > [docs/session-recovery.md](docs/session-recovery.md)。
 
@@ -77,13 +79,50 @@
   提示词卡片折叠与恢复三态 PTY 实测），其余 Linux 线与全部 Windows ConPTY 明确标为待验证；
   不把 Linux/mock 结果算作真机 Windows。
 
-## 0.9.1-rc.3 — 发布候选（冻结于 2026-12-13）
+## 0.9.1 — 稳定版（2026-12-15）
+
+**`0.9.1` 于 2026-12-15 从已发布的 `0.9.1-rc.3` 转正**：源码基线与 rc.3 相同
+（`57b682267a64a7b6705df263bf4d87577329d3c8`），产品代码不变，只把 package/lock 根版本
+改为 `0.9.1` 并更新发版说明与状态文档；不包含 `0.9.2` 或任何产品运行时改动。正式 tag
+`v0.9.1`（tag object `d566d749c4e6b4a5ec68fdc4f56cfb7b7ecb7f3c`，peel 到
+`7133e6164f68f6d01f424321fb870c470b0a20bb`）、GitHub Release（release id `483055605`，
+2026-12-15T10:40:50Z，非 prerelease）与 npm `dsh-ssh-tui@0.9.1`
+（2026-12-15T10:45:36.308Z，shasum `fd502142165795b736dfdf214afe267930505a84`，
+integrity `sha512-Y6y9K9d5kzcl/4uDBsCCF7XImjQ9A3ZttCmfhVF02q45RDeTGkL8Vll+pPkLLcs0DjXLKaSwS53HUg4S/A35PQ==`）
+已发布；发布读回（2026-12-15）：`latest` = `0.9.1`，`next` = `0.9.1`。`0.9.0` 是上一
+Stable（九条 Host），`0.9.1-rc.1` / `rc.2` / `rc.3` 是已发布预发布历史；`0.9.2` 尚未
+发布。发布后独立 registry/asset 字节读回仍为 HOLD；执行层回单不是独立字节验证。
+
+### Changed
+
+- **版本身份**：`package.json` 与 lockfile 根版本从 `0.9.1-rc.3` 改为 `0.9.1`；
+  `dsh.compatibility.dsh`、根 peer 与 `dshReleases` 保持精确六 Host 并集不变：
+  `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` / `0.2.2-rc.4` / `0.2.2-rc.5` /
+  `0.3.0-rc.1`。
+- **已发布范围**：六条 Host 保留 qualified technical admission（`EVIDENCE_LIMITED`）。
+
+### Docs
+
+- `README.md` / `README.en.md` / `docs/windows.md`：当前已发布 Stable 更新为 `0.9.1`
+  （2026-12-15），`0.9.0` / `0.8.6` / `0.9.0-rc.1` 标为历史，`0.9.1-rc.1` / `rc.2` /
+  `rc.3` 标为已发布预发布历史，`0.9.2` 标为未发布候选；quickstart 固定
+  `dsh-ssh-tui@0.9.1`。
+- `docs/release.md`：记录 `0.9.1` 稳定转正与 `0.9.1-rc.3` 已发布，0.9.2 仍为未发布候选。
+
+## 0.9.1-rc.3 — 已发布预发布 / 历史（2026-12-13）
 
 发版说明：[docs/release-notes-0.9.1-rc.3.md](docs/release-notes-0.9.1-rc.3.md)。
 
 `0.9.1-rc.3` 是为兼容上游最新线而做的候选：声明窗口收到**六条精确 Host**，并新增
 `0.3.0-rc.1`。**冻结于 2026-12-13，冻结时尚未发布**；package identity 为 `0.9.1-rc.3`，
-预期通道为 GitHub prerelease 与 npm dist-tag `next`，`latest` 保持 `0.9.0`。
+发布通道为 GitHub Pre-release 与 npm dist-tag `next`，`latest` 保持 `0.9.0`。
+
+发布回执（读回）：`0.9.1-rc.3` 已于 2026-12-13 作为 GitHub Pre-release 发布，并作为
+npm `next`；tag `v0.9.1-rc.3`（tag object `c069ed5754789dc9890162f62a713194448ef31e`）
+peel 到 `57b682267a64a7b6705df263bf4d87577329d3c8`；npm shasum
+`dcbed25611a993b49122da05febd6f49efac3289`、integrity
+`sha512-l2qbNmbm1qBT4PbIpVVgI8FUWDb4cOrYTCfC0BL0JVVgm97mGqS9uX2HmRe5AJxiGVzKLrpQ2lk+Zdw/ofqx6A==`。
+以下冻结文本原样保留。
 
 ### Changed
 
@@ -197,13 +236,6 @@ Admission / launcher 根因仍为 `ROOT_CAUSE_OPEN`。
 - **Windows CI**：`test-windows (0.2.2-rc.2)` 在 run `47739481451` 已绿；本地隔离
   Win10 19045 复现结论为 `ORIGINAL_RED_NOT_REPRODUCED / ENV_COMPATIBILITY`，
   不声称已修复全部 Windows 兼容问题；Windows 红根因排查推迟到冻结期。
-
-## 0.9.1 — 开发中（未发布）
-
-`0.9.1` 是 0.9.0 发布后的维护开发线；本轮发布准备把 `0.9.1-rc.1` 作为首个候选，
-package identity 为 `0.9.1-rc.1`。`0.9.1` 本身尚未发布，不创建 `0.9.1` Git tag、
-GitHub Release 或 npm 版本，也不修改 dist-tags。本开发线除本轮候选的版本身份外，
-没有运行时或兼容窗口变更；发布材料以将来单独授权的 0.9.1 发版单为准。
 
 ## 0.9.0 — 稳定版（2026-11-26）
 

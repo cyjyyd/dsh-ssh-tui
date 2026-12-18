@@ -10,6 +10,9 @@
 - **tracked 开发线 package identity 是 `0.9.2`**（2026-12-18 由 `0.9.1-rc.3` 统一）；0.9.2
   尚未冻结、未打 tag、未创建 GitHub Release、未发布 npm、未改 dist-tag。候选 tarball 的
   SHA-256 与打包源提交记录在本次交付回执中（本文件不进包，也不自引用包哈希）。
+- 当前已发布 Stable 是 `0.9.1`（2026-12-15，六条精确 Host）；`0.9.0` 是上一 Stable
+  （2026-11-26，九条精确 Host，历史版本）；`0.9.1-rc.1` / `rc.2` / `rc.3` 是已发布
+  GitHub Pre-release / npm 历史版本。
 - 精确 Host：`@deepseek-ai/dsh@0.2.2-rc.5`；Node.js `>=24.9.0`。声明窗口现为八条精确 Host
   （2026-12-17 兼容补丁新增 `0.3.0-rc.3`；本卡的手工候选仍以默认线 `0.2.2-rc.5` 为精确目标）；
   不要用更新或未准入的 Host 替代（`NOT_ADMITTED`）。
@@ -206,14 +209,19 @@ node scripts/tui-mock-probe.mjs --busy
 
 ## 6. 0.9.1 正式版转正元数据检查（只检查/记录，不动发布树）
 
-检查时间：2026-12-15（本工作区只读核对）：
+检查时间：2026-12-19（本工作区只读复核；2026-12-15 首次检查时 0.9.1 尚未发布）：
 
-- `git tag --list 'v0.9.1*'` 只有 `v0.9.1-rc.1`、`v0.9.1-rc.2`、`v0.9.1-rc.3`，**没有 `v0.9.1` 正式 tag**。
-- `package.json` / `package-lock.json` 根版本仍为 `0.9.1-rc.3`；没有 `docs/release-notes-0.9.1.md`。
-- 结论：0.9.1 正式版尚未出现，本轮没有可对照的正式转正元数据可补齐；0.9.2 候选基线保持
-  `dev/relay-0.9.2` 基于 `0.9.1-rc.3` 的开发态，未冻结、未发布。未修改主仓
-  `/root/dsh-ssh-tui` 或任何正在发布的树。
-- 待 0.9.1 正式版发布后重新核对：正式 tag/包身份与 lock、release notes/CHANGELOG/README
-  发布状态、兼容窗口与 CI 矩阵是否变化；再按单独授权的发布单评估 0.9.2 的版本号、lock、
-  changelog、release notes 与文档转正元数据。本 Windows 测试 tarball 的 `0.9.2` 仅作候选标注，
-  不构成冻结、tag 或发布。
+- GitHub Release `v0.9.1` 已发布为 Stable（`prerelease=false`，release id `483055605`，
+  2026-12-15T10:40:50Z）；annotated tag `v0.9.1` 的 tag object 为
+  `d566d749c4e6b4a5ec68fdc4f56cfb7b7ecb7f3c`，peel 到
+  `7133e6164f68f6d01f424321fb870c470b0a20bb`。
+- npm `dsh-ssh-tui@0.9.1` 已发布（2026-12-15T10:45:36Z）；dist-tags 读回
+  `latest = 0.9.1`、`next = 0.9.1`。`0.9.1-rc.1`（2026-12-07）、`0.9.1-rc.2`
+  （2026-12-12）与 `0.9.1-rc.3`（2026-12-13）为已发布 GitHub Pre-release / npm
+  历史版本；无 `v0.9.2` tag、无 `v0.9.2` GitHub Release、npm versions 没有 `0.9.2`。
+- `v0.9.1` 发布时的 package identity 为 `0.9.1`（六条精确 Host）；本工作区
+  `dev/relay-0.9.2` 的 tracked package identity 为 `0.9.2`（2026-12-18 由
+  `0.9.1-rc.3` 统一），仍是未冻结、未发布的候选线。未修改主仓 `/root/dsh-ssh-tui`
+  或任何正在发布的树。
+- 后续发布仍按单独授权的发布单评估，不在此处创建 tag / Release / npm 版本或改
+  dist-tag；本 Windows 测试 tarball 的 `0.9.2` 仅作候选标注，不构成冻结、tag 或发布。
