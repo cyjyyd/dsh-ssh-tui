@@ -279,25 +279,90 @@ export function hostImageName(execPath = process.execPath): string {
  *    lock was written cannot be its owner.
  * An unverifiable process keeps the legacy best-effort answer (alive).
  */
-export function windowsProcessMatchesLock(
+export type HostIdentityStatus = 'verified' | 'mismatch' | 'unverifiable'
+export type HostHealthStatus = 'reachable' | 'unreachable' | 'unknown'
+
+/**
+ * The identity verdict for a Windows process probe.
+ *
+ * The boolean {@link windowsProcessMatchesLock} answer is kept for callers that
+ * only ask "may this pid still own the lock?". The picker needs the finer
+ * distinction: a proven mismatch is a replaced Host (history only), while an
+ * unverifiable probe is not proof either way and has to be confirmed.
+ */
+export function classifyWindowsProcessIdentity(
   lock: SessionLockInfo,
   identity: WindowsProcessIdentity | undefined,
   expectedName: string = hostImageName(),
   slackMs: number = PID_REUSE_SLACK_MS,
-): boolean {
-  if (identity === undefined) return true
+): HostIdentityStatus {
+  if (identity === undefined) return 'unverifiable'
   const lockStarted = Date.parse(lock.startedAt)
   if (identity.startedAt !== undefined && Number.isFinite(lockStarted)) {
     // The Host existed before it wrote the lock, so a process created after
     // that cannot be its owner. The timeline answers on its own, which also
     // covers a Host launched by a different runtime (bun vs node) or a renamed
     // executable: only a pid the OS recycled can post-date the lock.
-    return identity.startedAt <= lockStarted + slackMs
+    return identity.startedAt <= lockStarted + slackMs ? 'verified' : 'mismatch'
   }
   // No comparable timeline: the image name is the only signal left, and a
   // mismatch there is weak enough that "unverifiable" is the safer answer.
-  if (identity.name !== '' && expectedName !== '' && identity.name !== expectedName) return false
-  return true
+  if (identity.name !== '' && expectedName !== '' && identity.name !== expectedName) return 'mismatch'
+  return 'unverifiable'
+}
+
+export function windowsProcessMatchesLock(
+  lock: SessionLockInfo,
+  identity: WindowsProcessIdentity | undefined,
+  expectedName: string = hostImageName(),
+  slackMs: number = PID_REUSE_SLACK_MS,
+): boolean {
+  return classifyWindowsProcessIdentity(lock, identity, expectedName, slackMs) !== 'mismatch'
+}
+
+export interface LockOwnerIdentity {
+  /** The recorded owner can still be the process that wrote the lock. */
+  alive: boolean
+  /** Whether the process identity could be tied to the lock. */
+  identity: HostIdentityStatus
+}
+
+/**
+ * Check both liveness and identity of the process recorded in a lock.
+ *
+ * `alive` keeps the historical best-effort semantics (`kill(pid, 0)` and the
+ * Windows name probe fallback). `identity` reports whether the lock's own
+ * identity fields actually proved the process: `mismatch` is a recycled pid or
+ * a foreign lock, `unverifiable` is an alive process whose identity could not
+ * be checked (no procfs, old lock without identity, probe timeout).
+ */
+export async function classifyLockOwner(lock: SessionLockInfo): Promise<LockOwnerIdentity> {
+  const pid = lock.pid
+  if (!Number.isInteger(pid) || pid <= 0 || !processIsAlive(pid)) {
+    return { alive: false, identity: 'mismatch' }
+  }
+  if (usesProcessIdentity()) {
+    const verdict = classifyWindowsProcessIdentity(lock, await windowsProcessIdentity(lock))
+    return { alive: verdict !== 'mismatch', identity: verdict }
+  }
+  if (lock.bootId !== undefined && lock.pidStart !== undefined) {
+    const boot = readBootId()
+    const start = readProcStarttime(pid)
+    if (boot === undefined || start === undefined) {
+      // The identity fields are present but this environment cannot read the
+      // oracle right now. Treat the owner as alive-but-unverified rather than
+      // stealing a lock that may belong to a live Host.
+      return { alive: true, identity: 'unverifiable' }
+    }
+    if (boot !== lock.bootId || start !== lock.pidStart) {
+      return { alive: false, identity: 'mismatch' }
+    }
+    return { alive: true, identity: 'verified' }
+  }
+  const cmdline = readProcCmdline(pid)
+  if (cmdline === undefined) return { alive: true, identity: 'unverifiable' } // no /proc (darwin): legacy best-effort
+  if (!cmdline.includes(`--resume=${lock.sessionId}`)) return { alive: false, identity: 'mismatch' }
+  return { alive: true, identity: 'verified' }
 }
 
 /**
@@ -325,18 +390,7 @@ export function windowsProcessMatchesLock(
  * would freeze painting and keystrokes for the duration of the probe.
  */
 export async function lockOwnerIsAlive(lock: SessionLockInfo): Promise<boolean> {
-  const pid = lock.pid
-  if (!Number.isInteger(pid) || pid <= 0) return false
-  if (!processIsAlive(pid)) return false
-  if (usesProcessIdentity()) {
-    return windowsProcessMatchesLock(lock, await windowsProcessIdentity(lock))
-  }
-  if (lock.bootId !== undefined && lock.pidStart !== undefined) {
-    return readBootId() === lock.bootId && readProcStarttime(pid) === lock.pidStart
-  }
-  const cmdline = readProcCmdline(pid)
-  if (cmdline === undefined) return true // no /proc (darwin): legacy best-effort
-  return cmdline.includes(`--resume=${lock.sessionId}`)
+  return (await classifyLockOwner(lock)).alive
 }
 
 export function formatLockHeldMessage(lock: SessionLockInfo): string {
@@ -470,10 +524,21 @@ export async function releaseSessionLock(path: string, pid = process.pid): Promi
 
 export type LiveHostKind = 'attachable' | 'zombie'
 
+export interface LiveHostInspection {
+  kind: LiveHostKind
+  lock: SessionLockInfo
+  path: string
+  sock: string
+  /** Whether the lock's recorded process identity was actually verified. */
+  identity: HostIdentityStatus
+  /** Whether the display channel answered a real connect probe. */
+  health: HostHealthStatus
+}
+
 export async function inspectLiveHost(
   sessionId: string,
   dshHome = resolveDshHome(),
-): Promise<{ kind: LiveHostKind; lock: SessionLockInfo; path: string; sock: string } | undefined> {
+): Promise<LiveHostInspection | undefined> {
   const held = await readSessionLock(sessionId, dshHome)
   if (held === undefined) return undefined
   return inspectHeldLock(held.path, held.info, dshHome)
@@ -492,7 +557,7 @@ async function inspectHeldLock(
   path: string,
   info: SessionLockInfo,
   dshHome: string,
-): Promise<{ kind: LiveHostKind; lock: SessionLockInfo; path: string; sock: string } | undefined> {
+): Promise<LiveHostInspection | undefined> {
   const sock = await resolveLockSock(info, dshHome)
   // `displaySockExists` is a real connect probe on every platform (a leftover
   // file never answers), so an answering channel proves that a Host owns this
@@ -502,7 +567,8 @@ async function inspectHeldLock(
   // its lock and socket, and leave the next Host dying on the session write
   // handle ("already owned by an active write handle").
   const sockAnswers = await displaySockExists(sock)
-  const alive = sockAnswers || await lockOwnerIsAlive(info)
+  const owner = await classifyLockOwner(info)
+  const alive = sockAnswers || owner.alive
   if (!alive) {
     // Host is gone. A leftover unix socket is not attachable — steal the
     // lock so --resume can reopen from the session log, and remove the dead
@@ -523,21 +589,45 @@ async function inspectHeldLock(
     }
     return undefined
   }
-  if (!sockAnswers) return { kind: 'zombie', lock: info, path, sock }
-  return { kind: 'attachable', lock: info, path, sock }
+  if (!sockAnswers) {
+    return { kind: 'zombie', lock: info, path, sock, identity: owner.identity, health: 'unreachable' }
+  }
+  // An answering channel is live proof of a Host process, but it does not
+  // prove that the process is the one this lock names: the lock can be old or
+  // its pid recycled in another namespace. Preserve `kind: 'attachable'` for
+  // the direct launcher/`/diag` contract while reporting the identity verdict
+  // so the picker can require confirmation when it is not `verified`.
+  return { kind: 'attachable', lock: info, path, sock, identity: owner.identity, health: 'reachable' }
 }
 
-/** Every lock file under `$DSH_HOME/tui-locks` whose Host pid is still alive. */
-export async function listAttachableHosts(
+export interface RecoverableHost {
+  sessionId: string
+  lock: SessionLockInfo
+  sock: string
+  kind: LiveHostKind
+  identity: HostIdentityStatus
+  health: HostHealthStatus
+}
+
+/**
+ * Every lock with a live owner: attachable channels *and* zombie owners whose
+ * process is alive but whose display channel does not answer.
+ *
+ * The picker needs both. A zombie was previously omitted from the listing
+ * entirely, so its session looked like ordinary history and could be resumed
+ * into a second Host while the old process still held the write lock. The
+ * launcher-facing {@link listAttachableHosts} keeps its narrower contract.
+ */
+export async function listRecoverableHosts(
   dshHome = resolveDshHome(),
-): Promise<Array<{ sessionId: string; lock: SessionLockInfo; sock: string }>> {
+): Promise<RecoverableHost[]> {
   let names: string[] = []
   try {
     names = await readdir(join(dshHome, 'tui-locks'))
   } catch {
     return []
   }
-  const found: Array<{ sessionId: string; lock: SessionLockInfo; sock: string }> = []
+  const found: RecoverableHost[] = []
   for (const name of names) {
     if (!name.endsWith('.json')) continue
     const path = join(dshHome, 'tui-locks', name)
@@ -549,8 +639,24 @@ export async function listAttachableHosts(
     }
     if (info === undefined) continue
     const live = await inspectHeldLock(path, info, dshHome)
-    if (live?.kind !== 'attachable') continue
-    found.push({ sessionId: live.lock.sessionId, lock: live.lock, sock: live.sock })
+    if (live === undefined) continue
+    found.push({
+      sessionId: live.lock.sessionId,
+      lock: live.lock,
+      sock: live.sock,
+      kind: live.kind,
+      identity: live.identity,
+      health: live.health,
+    })
   }
   return found
+}
+
+/** Every lock file under `$DSH_HOME/tui-locks` whose Host pid is still alive. */
+export async function listAttachableHosts(
+  dshHome = resolveDshHome(),
+): Promise<Array<{ sessionId: string; lock: SessionLockInfo; sock: string }>> {
+  return (await listRecoverableHosts(dshHome))
+    .filter(host => host.kind === 'attachable')
+    .map(host => ({ sessionId: host.sessionId, lock: host.lock, sock: host.sock }))
 }

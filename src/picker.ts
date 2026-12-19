@@ -17,9 +17,11 @@ import {
   formatSessionTime,
   openResumableSessionPager,
   PICKER_PAGE_SIZE,
+  sessionRecovery,
   type ResumableSession,
   type ResumableSessionPage,
   type ResumableSessionPager,
+  type SessionRecovery,
 } from './session-list.js'
 import { composePaintOutput, isEscapePrefix, pickerWindowStart } from './paint.js'
 import { queryDisplayAttachment } from './display-sock.js'
@@ -67,6 +69,20 @@ export interface SessionPickerState {
    * instead of either refusing forever or silently stealing the session.
    */
   confirmTakeover?: { id: string; sock: string; pid: number }
+  /**
+   * A row whose Host identity or health could not be verified. Submitting it
+   * never guesses "reattachable" and never turns its history into a fresh
+   * active session: it asks once, and only an explicit confirmation may attach
+   * to the existing channel (when one is reachable). A zombie with no
+   * answering channel cannot be attached from here at all.
+   */
+  confirmPending?: {
+    id: string
+    pid?: number
+    sock?: string
+    reason: SessionRecovery['reason']
+    canAttach: boolean
+  }
 }
 
 /** One key / control action against {@link SessionPickerState}. */
@@ -156,6 +172,7 @@ export function pickerStateUnchanged(previous: SessionPickerState, next: Session
     && previous.loading === next.loading
     && previous.more === next.more
     && previous.confirmTakeover === next.confirmTakeover
+    && previous.confirmPending === next.confirmPending
 }
 
 /**
@@ -215,16 +232,35 @@ function resultFor(session: ResumableSession): SessionPickerResult {
 /**
  * What Enter / a digit shortcut does to one row.
  *
- * A session a window is attached to becomes a confirmation instead of a result:
- * the picker used to label it "paused" and attach straight away, which took the
- * session away from the window the user was still typing in. Everything else
- * submits as before — a Host left behind by a dropped link is meant to be
- * reattached with one keystroke.
+ * `reattach` reaches the same live Host (a window still on it asks the takeover
+ * question first). `history` starts from the durable log, never from a dead or
+ * replaced Host. `pending` has no default action at all: the picker asks once,
+ * and never guesses that an unverified Host is attachable or silently turns
+ * history into a new active session.
  */
 function submitSession(session: ResumableSession, state: SessionPickerState): SessionPickerStep {
   const attach = session.attach
-  if (attach !== undefined && sessionAttachedElsewhere(session)) {
-    return continueWith({ ...state, confirmTakeover: { id: session.id, sock: attach.sock, pid: attach.pid } })
+  const recovery = sessionRecovery(session)
+  if (recovery.kind === 'pending') {
+    return continueWith({
+      ...state,
+      confirmTakeover: undefined,
+      confirmPending: {
+        id: session.id,
+        ...(attach === undefined ? {} : { pid: attach.pid, sock: attach.sock }),
+        reason: recovery.reason,
+        canAttach: attach !== undefined
+          && attach.sock !== ''
+          && (attach.health ?? 'reachable') !== 'unreachable',
+      },
+    })
+  }
+  if (recovery.kind === 'reattach' && attach !== undefined && sessionAttachedElsewhere(session)) {
+    return continueWith({
+      ...state,
+      confirmPending: undefined,
+      confirmTakeover: { id: session.id, sock: attach.sock, pid: attach.pid },
+    })
   }
   return { kind: 'done', result: resultFor(session) }
 }
@@ -258,17 +294,30 @@ export function stepPicker(
 ): SessionPickerStep {
   const filtered = filterResumableSessions(state.sessions, state.query)
   const focused = filtered[state.cursor]
-  const pending = state.confirmTakeover
-  if (pending !== undefined) {
+  const pendingTakeover = state.confirmTakeover
+  if (pendingTakeover !== undefined) {
     // One keystroke decides. `y` and Enter take the session over; anything else
     // drops the question and leaves the window that holds it alone — including
     // a stray letter, which is the point: the confirmation must not be
     // something the user can pass through by typing.
     const confirmed = action.type === 'submit' || (action.type === 'type' && /^y$/iu.test(action.text))
     if (confirmed) {
-      return { kind: 'done', result: { kind: 'attach', id: pending.id, sock: pending.sock } }
+      return { kind: 'done', result: { kind: 'attach', id: pendingTakeover.id, sock: pendingTakeover.sock } }
     }
     return continueWith({ ...state, confirmTakeover: undefined })
+  }
+  const pendingRecovery = state.confirmPending
+  if (pendingRecovery !== undefined) {
+    const confirmed = action.type === 'submit' || (action.type === 'type' && /^y$/iu.test(action.text))
+    if (confirmed) {
+      if (pendingRecovery.canAttach && pendingRecovery.sock !== undefined) {
+        return { kind: 'done', result: { kind: 'attach', id: pendingRecovery.id, sock: pendingRecovery.sock } }
+      }
+      // A zombie (or any row with no answering channel) has nothing safe to
+      // attach to and must not be turned into a new Host from this picker.
+      return continueWith(state)
+    }
+    return continueWith({ ...state, confirmPending: undefined })
   }
   switch (action.type) {
     case 'move': {
@@ -570,22 +619,36 @@ export async function showSessionPicker(
         const key = quick ?? ' '
         const label = `${marker}${key}  ${session.label}`
         lines.push(style(truncateToWidth(label, width), focused ? themeExtraToken(activeTheme(), 'accent') : '1'))
-        const attachNote = session.attach === undefined
-          ? ''
-          // Two words, because that is the whole decision: a session a window
-          // holds (live, or held by a Host that cannot be asked) is 已占用, and
-          // everything else is 可接入 — a Host left behind by a dropped link, one
-          // the terminal has confirmed is gone, and a lock from before the state
-          // field existed all attach in one keystroke. The pid stays: it is what
-          // the takeover question names, and `/diag` reports the same number.
-          : sessionAttachedElsewhere(session)
-            ? t('picker.attachHeld', { pid: session.attach.pid })
-            : t('picker.attachFree', { pid: session.attach.pid })
+        const recovery = sessionRecovery(session)
+        const recoveryNote = recovery.kind === 'history'
+          // No live Host is left (it exited, restarted, was replaced, or its
+          // lock expired). Opening this row reads what history exists; it
+          // never attaches the old process.
+          ? t('picker.history')
+          : recovery.kind === 'pending'
+            // Identity or health was not verified. This is deliberately not
+            // "attachable": the user has to confirm before any attach, and a
+            // zombie is not turned into a new Host at all.
+            ? session.attach?.pid === undefined
+              ? t('picker.pendingNoPid', { reason: t(`picker.pendingReason.${recovery.reason}`) })
+              : t('picker.pending', {
+                  pid: session.attach.pid,
+                  reason: t(`picker.pendingReason.${recovery.reason}`),
+                })
+            // The same live Host. A window the terminal confirmed is gone (or
+            // one that never had a window) is reattachable in one keystroke; a
+            // window that is still there is occupied and asks for takeover.
+            : session.attach !== undefined && sessionAttachedElsewhere(session)
+              ? t('picker.attachHeld', { pid: session.attach.pid })
+              : t('picker.attachFree', { pid: session.attach?.pid ?? 0 })
         const meta = `${session.unreadable === true ? t('resume.unreadable') : ''}${formatSessionTime(session.updatedAt)} · ${session.cwd}`
-        if (attachNote !== '') {
-          lines.push(`   ${style(truncateToWidth(attachNote, Math.max(1, width - 3)), themeThresholdToken(activeTheme(), 'ok'))}`)
-        }
-        lines.push(`   ${style(truncateToWidth(meta, Math.max(1, width - 3)), themeToken(activeTheme(), 'system'))}`)
+        const detail = recoveryNote === '' ? meta : `${recoveryNote} · ${meta}`
+        const detailColor = recovery.kind === 'pending'
+          ? themeThresholdToken(activeTheme(), 'warn')
+          : recovery.kind === 'reattach'
+            ? themeThresholdToken(activeTheme(), 'ok')
+            : themeToken(activeTheme(), 'system')
+        lines.push(`   ${style(truncateToWidth(detail, Math.max(1, width - 3)), detailColor)}`)
       }
       if (end < filtered.length) {
         lines.push(style(truncateToWidth(t('picker.moreBelow', { count: filtered.length - end }), width), themeToken(activeTheme(), 'system')))
@@ -595,12 +658,25 @@ export async function showSessionPicker(
         lines.push(style(truncateToWidth(t('picker.loadMore', { count: more }), width), themeToken(activeTheme(), 'system')))
       }
     }
-    lines.push(state.confirmTakeover === undefined
+    const confirmLine = state.confirmTakeover !== undefined
+      ? t('picker.takeoverConfirm', { pid: state.confirmTakeover.pid })
+      : state.confirmPending !== undefined
+        ? state.confirmPending.canAttach
+          ? t('picker.pendingConfirm', {
+              pid: state.confirmPending.pid ?? '?',
+              reason: t(`picker.pendingReason.${state.confirmPending.reason}`),
+            })
+          : t('picker.pendingBlocked', {
+              pid: state.confirmPending.pid ?? '?',
+              reason: t(`picker.pendingReason.${state.confirmPending.reason}`),
+            })
+        : ''
+    lines.push(confirmLine === ''
       ? ''
       // The blank separator's line is reused on purpose: the picker's capacity
       // is computed from a fixed row count, and an extra line here would push
       // the hints off a short terminal.
-      : style(truncateToWidth(t('picker.takeoverConfirm', { pid: state.confirmTakeover.pid }), width), themeThresholdToken(activeTheme(), 'warn')))
+      : style(truncateToWidth(confirmLine, width), themeThresholdToken(activeTheme(), 'warn')))
     lines.push(style(truncateToWidth(filtering ? t('picker.hintFilter') : t('picker.hint'), width), themeExtraToken(activeTheme(), 'accent')))
     lines.push(filtering
       ? `${style('Esc', themeExtraToken(activeTheme(), 'accent'))}  ${t('picker.cancel')}`
@@ -780,12 +856,14 @@ export async function showSessionPicker(
      * does (TCP keepalive, which can be hours), so the window is gone while the
      * socket still answers. Only the terminal at the far end can settle it, so
      * each such row is asked — through its Host. A definite "detached" turns the
-     * row into 可接入, which is the ordinary reattach; anything else (a live
-     * terminal, a Host too old to know the question, an answer that never came)
-     * keeps 已占用 and with it the takeover question.
+     * row into 可重新接入, which is the ordinary reattach; a definite "attached"
+     * keeps 已占用 and with it the takeover question; no answer (a Host too old
+     * to know the question, a timed-out probe or a silent terminal) is health
+     * unverified and becomes 待确认 rather than being guessed either way.
      */
     const resolveAttachedRows = async (): Promise<void> => {
-      const rows = state.sessions.filter(session => session.attach?.state === 'attached')
+      const rows = state.sessions.filter(session =>
+        session.attach?.state === 'attached' && session.attach.health !== 'unreachable')
       if (rows.length === 0) return
       const answers = await Promise.all(rows.map(async session => ({
         session,
@@ -793,8 +871,20 @@ export async function showSessionPicker(
       })))
       for (const { session, verdict } of answers) {
         const attach = session.attach
-        if (verdict !== 'detached' || attach === undefined) continue
-        session.attach = { ...attach, state: 'stale' }
+        if (attach === undefined) continue
+        if (verdict === 'detached') {
+          // The terminal at the far end confirmed its window is gone; this is
+          // the ordinary one-keystroke reattach to the same live Host.
+          session.attach = { ...attach, state: 'stale', health: 'reachable' }
+        } else if (verdict === 'attached') {
+          session.attach = { ...attach, health: 'reachable' }
+        } else {
+          // No answer (older Host, timed-out probe or a silent terminal) is
+          // "cannot tell", never "free": keep the row pending, not occupied and
+          // not reattachable by guess.
+          session.attach = { ...attach, health: 'unknown' }
+        }
+        session.recovery = sessionRecovery(session)
       }
     }
 

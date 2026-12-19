@@ -506,6 +506,7 @@ import {
   compactionHeaderText,
   formatCompactCommandError,
   isPromptInjectionMessage,
+  isSystemReminderMessage,
   matchTranscriptRows,
   parseFindQuery,
   parsePlanTodos,
@@ -713,6 +714,7 @@ export {
   compactionHeaderText,
   formatCompactCommandError,
   isPromptInjectionMessage,
+  isSystemReminderMessage,
   matchTranscriptRows,
   parseFindQuery,
   parsePlanTodos,
@@ -8711,12 +8713,16 @@ export class SshTui {
               if (resumed !== undefined) resumed.nudged = true
             }
             if (!this.replaying) this.beginWait()
-          } else if (source.form === 'snapshot') {
+          } else if (source.form === 'snapshot' && !isSystemReminderMessage(sourceKind, text)) {
             // `form` is the ContextFormed discriminator every producer shares,
             // while `kind` is now per-producer (0.1.7 has no catch-all), so the
             // two content branches above key on the form: keying them on the
             // released `plugin` kind dropped a `time-context` snapshot — and
             // this plugin's own notices — into the raw-context row below.
+            // A snapshot that is a system reminder (runtime-context, time-context,
+            // latest-reminder, todo-reminder, legacy plugin logs) is classified
+            // by the branch below instead, so its body stays inside the collapsed
+            // prompt card rather than becoming an expanded system row.
             this.pushRow(represent('session-notice', { kind: 'system', text: text }))
           } else if (isPromptInjectionMessage(sourceKind, text, source.plugin)) {
             this.pushPromptInjection(text, source.plugin)

@@ -199,6 +199,35 @@ export function promptInjectionTitle(sources: readonly string[]): string {
   return sources.length === 0 ? t('prompt.inject') : t('prompt.injectWith', { sources: sources.join(' ') })
 }
 
+/**
+ * Producers whose durable user-role message is a host-injected system reminder
+ * yet carries `form: 'snapshot'`.
+ *
+ * 0.3.0-rc.2 wraps runtime-context, time-context, latest-reminder and
+ * todo-reminder in `<system-reminder>`; the snapshot form is shared with plain
+ * context snapshots (tmux-context), so `form` alone cannot decide the card.
+ * time-context snapshots on older Hosts carried no framing and must stay a
+ * context row, so only always-reminder kinds are listed here and the framing
+ * check below covers the rest (including legacy `plugin` wrappers).
+ */
+const SYSTEM_REMINDER_SOURCE_KINDS: ReadonlySet<string> = new Set([
+  'runtime-context',
+  'latest-reminder',
+  'todo-reminder',
+])
+
+/**
+ * Whether a durable user-role message is a host-injected system reminder.
+ *
+ * This classifies the message for presentation; it never edits or strips the
+ * text, which stays intact inside the collapsed prompt card.
+ */
+export function isSystemReminderMessage(sourceKind: string, text: string): boolean {
+  if (sourceKind === 'user') return false
+  if (SYSTEM_REMINDER_SOURCE_KINDS.has(sourceKind)) return true
+  return /<system-reminder\b/iu.test(text)
+}
+
 export function isPromptInjectionMessage(sourceKind: string, text: string, plugin?: string): boolean {
   if (sourceKind === 'user') return false
   if (sourceKind === 'plugin') return true

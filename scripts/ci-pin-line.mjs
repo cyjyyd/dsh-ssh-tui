@@ -48,10 +48,11 @@ const RC022_LINE_ROOTS = {
   '@deepseek-ai/cordis-plugin-group': '1.1.0',
 }
 /**
- * The 0.3.0 rc.1 line's Cordis 4.2 / plugin 1.2 roots, read from the published
- * peers (`dsh-app-boot@0.3.0-rc.1` asks `~4.2.0` / `~1.2.0` for group, loader and
- * include; `dsh-hmr@0.3.0-rc.1` asks `~1.3.0` for the timer). `dsh@0.3.0-rc.1`
- * also moved `schemastery` to `~3.20.0`, so the line carries its own pin below.
+ * The 0.3.0 rc.1 / rc.2 line's Cordis 4.2 / plugin 1.2 roots, read from the
+ * published peers (`dsh-app-boot@0.3.0-rc.1` and rc.2 ask `~4.2.0` / `~1.2.0` for
+ * group, loader and include; `dsh-hmr@0.3.0-rc.1` and rc.2 ask `~1.3.0` for the
+ * timer). `dsh@0.3.0-rc.1` and rc.2 also moved `schemastery` to `~3.20.0`, so the
+ * line carries its own pin below.
  */
 const RC030_LINE_ROOTS = {
   '@deepseek-ai/cordis': '4.2.0',
@@ -59,6 +60,20 @@ const RC030_LINE_ROOTS = {
   '@deepseek-ai/cordis-plugin-loader': '1.2.0',
   '@deepseek-ai/cordis-plugin-timer': '1.3.0',
   '@deepseek-ai/cordis-plugin-group': '1.2.0',
+}
+/**
+ * rc.3's roots, read from its own published peers rather than copied from rc.2:
+ * `dsh-app-boot@0.3.0-rc.3` asks `~4.2.1` / `~1.2.1` for group, loader and
+ * include, `dsh-hmr@0.3.0-rc.3` asks `~1.3.1` for the timer, and the CLI moved
+ * `schemastery` to `~3.20.1`. The patch-line rewrite has to pin the floor the
+ * new Host itself requires; `4.2.0` / `1.2.0` / `1.3.0` would fight its peers.
+ */
+const RC030_RC3_LINE_ROOTS = {
+  '@deepseek-ai/cordis': '4.2.1',
+  '@deepseek-ai/cordis-plugin-include': '1.2.1',
+  '@deepseek-ai/cordis-plugin-loader': '1.2.1',
+  '@deepseek-ai/cordis-plugin-timer': '1.3.1',
+  '@deepseek-ai/cordis-plugin-group': '1.2.1',
 }
 /** The presets split: the plural has no release on this line at all. */
 const NEW_LINE_PRESETS = ['@deepseek-ai/dsh-agent-preset', '@deepseek-ai/dsh-agent-preset-registry']
@@ -123,6 +138,25 @@ export const LINES = {
     presets: NEW_LINE_PRESETS,
     overrides: true,
     schemastery: '3.20.0',
+    dropDev: ['@deepseek-ai/dsh-invariants'],
+  },
+  // rc.2 keeps the same published peers and root pins as rc.1; checked against
+  // its published `dsh-app-boot` / `dsh-hmr` package metadata rather than copied
+  // from the previous rc.
+  '0.3.0-rc.2': {
+    roots: RC030_LINE_ROOTS,
+    presets: NEW_LINE_PRESETS,
+    overrides: true,
+    schemastery: '3.20.0',
+    dropDev: ['@deepseek-ai/dsh-invariants'],
+  },
+  // rc.3 keeps the 0.3.0 family shape but moves every Cordis root patch. Its
+  // published `dsh-app-boot` / `dsh-hmr` peers are the source of these values.
+  '0.3.0-rc.3': {
+    roots: RC030_RC3_LINE_ROOTS,
+    presets: NEW_LINE_PRESETS,
+    overrides: true,
+    schemastery: '3.20.1',
     dropDev: ['@deepseek-ai/dsh-invariants'],
   },
 }

@@ -13,17 +13,17 @@
 node --version                    # 需要 >= 24.9.0；Host 0.2.2-rc.5 的 engines 也是 >=24.9.0
 npm i -g @deepseek-ai/dsh@0.2.2-rc.5
 dsh --version                     # 应输出 0.2.2-rc.5
-dsh plugin --profile tui add dsh-ssh-tui@0.9.0
+dsh plugin --profile tui add dsh-ssh-tui@0.9.1
 dsh --profile tui
 ```
 
-`0.9.0` 是 2026-11-26 发布的当前 Stable；`0.2.2-rc.5` + `0.9.0` 是一个已知的精确组合。不要省略 Host 版本：更新的 0.2.3 alpha 或九条 pin 之外的 Host 是 **NOT_ADMITTED**，不要用 `--force` / `--legacy-peer-deps` 绕过 peer 解析。`0.9.1` 尚未发布，开发期间包身份仍是 `0.9.0`。
+`0.9.1` 是 2026-12-15 发布的当前 Stable（六条精确 Host）；`0.2.2-rc.5` + `0.9.1` 是一个已知的精确组合。不要省略 Host 版本：更新的 0.2.3 alpha 或六条 pin 之外的 Host 是 **NOT_ADMITTED**，不要用 `--force` / `--legacy-peer-deps` 绕过 peer 解析。`0.9.0` 是上一 Stable（九条 Host，历史版本）；`0.9.1-rc.1` / `rc.2` / `rc.3` 是已发布预发布历史；`0.9.2` 尚未发布（当前开发线声明八条精确 Host，候选 tarball 见 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)）。
 
-精确回退示例（仍留在 0.9.0 的九条已准入 Host 内）：
+精确回退示例（仍留在 0.9.1 的六条已准入 Host 内）：
 
 ```powershell
 npm i -g @deepseek-ai/dsh@0.2.2-rc.3
-dsh plugin --profile tui add dsh-ssh-tui@0.9.0
+dsh plugin --profile tui add dsh-ssh-tui@0.9.1
 dsh --profile tui
 ```
 
@@ -52,7 +52,7 @@ node scripts/verify.mjs           # 检查组合是否生效
 |---|---|---|
 | `both stdin and stdout must be TTYs` | 没有分配到终端 | 在 Windows Terminal / PowerShell 窗口里启动，不要用管道或后台任务 |
 | `'dsh' not found on PATH` | CLI 没装上 | `npm i -g @deepseek-ai/dsh@0.2.2-rc.5`，新开一个窗口再试 |
-| `host display socket did not appear` | 显示通道没建起来 | 先升级：`dsh plugin --profile tui add dsh-ssh-tui@0.9.0`。仍失败就贴 `/diag` 提 issue |
+| `host display socket did not appear` | 显示通道没建起来 | 先升级：`dsh plugin --profile tui add dsh-ssh-tui@0.9.1`。仍失败就贴 `/diag` 提 issue |
 | 应用内更新报 `spawn dsh ENOENT` | 旧版本直接 `spawn dsh`，而 Windows 上装的是 `dsh.cmd` 垫片 | 在命令行跑一次同样的升级，之后应用内更新就正常 |
 | 完全没有颜色，只有黑白 | 旧版本把「没设 TERM」当成没有终端 | `set DSH_TUI_COLOR_DEPTH=8`（或 `256` / `truecolor`），`/diag` 的「配色」一行能看到判定 |
 | 框线、圆点变成乱码 | 控制台代码页不是 UTF-8 | `chcp 65001`，或改用 Windows Terminal。详见下面「字符」一节 |
@@ -100,7 +100,7 @@ profile 补丁：C:\Users\you\.dsh\profiles\tui\cordis.patch.yml
 - **dsh 版本不在声明表内**：宿主版本超出本插件声明的范围，先升级宿主或插件里较旧的那个。
 - **发现多份 `@deepseek-ai/dsh-scope`**：插件和宿主各解析到一份，preset 会拒绝组合。常见于
   profile 里用软链指向一份 checkout、而 CLI 装在另一处。改成
-  `dsh plugin --profile tui add dsh-ssh-tui@0.9.0`，让两边用同一份。
+  `dsh plugin --profile tui add dsh-ssh-tui@0.9.1`，让两边用同一份。
 - **路由自洽性**：默认提供商、模型、子代理模型对不上。`/provider`、`/model`、`/submodel` 里改。
 
 底栏里一个可点击的 `⚠` 打开的就是 `/doctor`。
@@ -156,6 +156,20 @@ Host 的 stderr 记在 `%USERPROFILE%\.dsh\tui-socks\`，锁在 `%USERPROFILE%\.
 2. **输出流不是插件写出去的那份。** ConPTY 把每一帧重新发成以换行分隔的批次，还会自己写清屏和回车：
    同一次 boot 加 `/diag`，`ESC[<row>;1H` 在 ConPTY 上是 3 个、在管道上是 95 个。所以"逐行寻址""不许
    清屏"这类检查在 ConPTY 上会打印 `SKIP:`（不是通过，也不是失败），详见 [release.md](release.md)。
+
+## 会话恢复状态（含 Windows 待验证项）
+
+- **可重新接入**：同一仍存活的 Host，身份与健康都已核实；直接接入。
+- **仅可回读历史**：Host 已退出、重启或被更换，锁过期或身份不符且通道不再应答；从持久化
+  日志恢复。
+- **待确认**：身份或健康状态未核实；不猜成可接回，也不自动新起活动会话。Windows 上
+  PowerShell 身份探针不可用时按此状态处理，通道可达也必须由用户明确确认后才接入。
+
+Windows ConPTY 下的恢复状态尚未在本任务中做真机实测（**NOT_MEASURED**）；Linux/mock 结果
+不能代替 Windows 实测。完整状态表、八条精确 Host 的 Linux/Windows 验证边界见
+[session-recovery.md](session-recovery.md)。0.9.2 Windows 测试候选 tarball 的安装与三种场景
+手工验收步骤（同 Host 重连 / Host 重启仅回读历史 / 身份不明待确认）见
+[windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)；该候选的 Windows 结果仍全部**待验证**。
 
 ## CI 证明不了、需要你自己看一眼的
 
