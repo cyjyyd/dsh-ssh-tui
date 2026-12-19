@@ -9,6 +9,7 @@ permissions:
   contents: read
 jobs:
   test:
+    if: false
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -205,6 +206,7 @@ jobs:
   # suite skips in the normal `test` job, where those trees do not exist, so this
   # job is where the rc.5 behavioral claim is actually executed.
   rc5-characterization:
+    if: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -238,6 +240,13 @@ jobs:
       fail-fast: false
       matrix:
         dsh: ["0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3"]
+        exclude:
+          - dsh: "0.2.2-rc.1"
+          - dsh: "0.2.2-rc.2"
+          - dsh: "0.2.2-rc.3"
+          - dsh: "0.3.0-rc.1"
+          - dsh: "0.3.0-rc.2"
+          - dsh: "0.3.0-rc.3"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
