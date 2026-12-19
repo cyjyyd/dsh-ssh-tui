@@ -12,14 +12,16 @@
 
 ---
 
-## 0.9.2 — 发布候选（未冻结 / 未发布）
+## 0.9.2-rc.1 — 发布候选（未冻结 / 未发布）
 
-> 仅开发分支 `dev/relay-0.9.2`；`0.9.1` 已于 2026-12-15 发布为 Stable
-> （`latest` / `next` 均为 `0.9.1`），`0.9.1-rc.1` / `rc.2` / `rc.3` 为已发布预发布
-> 历史。本线不创建 tag / GitHub Release / npm 版本，不改 dist-tag。package identity 为
-> `0.9.2`（2026-12-18 由 `0.9.1-rc.3` 统一）。
-> 完整状态定义与 Host 验证边界见
-> [docs/session-recovery.md](docs/session-recovery.md)。
+> 仅开发分支 `dev/relay-0.9.2`；现行 Stable 是 `0.9.1`（2026-12-15 发布，
+> `latest` / `next` 均为 `0.9.1`），`0.9.0` 是上一 Stable，`0.9.1-rc.1` / `rc.2` / `rc.3`
+> 为已发布预发布历史。当前未发布 RC 的 tracked package identity 为 `0.9.2-rc.1`
+> （2026-12-20 由未发布开发候选 `0.9.2` 统一；`0.9.2` 从未发布）。
+> 本线不创建 tag / GitHub Release / npm 版本，不改 dist-tag；拟在获批后只发布到 npm
+> `next`，`latest` 保持 `0.9.1`。完整状态定义与 Host 验证边界见
+> [docs/session-recovery.md](docs/session-recovery.md)；发版草稿见
+> [docs/release-notes-0.9.2-rc.1.md](docs/release-notes-0.9.2-rc.1.md)。
 
 ### Added
 
@@ -59,6 +61,12 @@
 
 ### Changed
 
+- **版本身份**：`package.json` 与 lockfile 根版本统一为 `0.9.2-rc.1`（2026-12-18 的
+  `0.9.2` 是未发布开发候选，从未发布）；不改 `dsh.compatibility` / `dshReleases` / peer
+  范围 / CI matrix / 产品运行时代码。这是版本与发布材料准备，不是冻结或发布。
+- **发布材料（未发布）**：新增 `docs/release-notes-0.9.2-rc.1.md` 与 `docs/release.md`
+  顶部待发布条目，写明拟用 npm `next`、发布/读回/回退步骤和剩余门槛；未创建 tag /
+  GitHub Release / npm 版本，未改 dist-tag。
 - **Host 覆盖（2026-12-17 兼容补丁）**：声明窗口扩为**八条精确 Host**，新增
   `@deepseek-ai/dsh@0.3.0-rc.3`（上游 tag `dsh-v0.3.0-rc.3`，Node `^24.22.3 || >=26.13.1`）；
   该 RC 把根依赖补丁位抬到 Cordis 4.2.1 / plugin 1.2.1 / timer 1.3.1 / `schemastery` 3.20.1。
@@ -90,8 +98,9 @@
 （2026-12-15T10:45:36.308Z，shasum `fd502142165795b736dfdf214afe267930505a84`，
 integrity `sha512-Y6y9K9d5kzcl/4uDBsCCF7XImjQ9A3ZttCmfhVF02q45RDeTGkL8Vll+pPkLLcs0DjXLKaSwS53HUg4S/A35PQ==`）
 已发布；发布读回（2026-12-15）：`latest` = `0.9.1`，`next` = `0.9.1`。`0.9.0` 是上一
-Stable（九条 Host），`0.9.1-rc.1` / `rc.2` / `rc.3` 是已发布预发布历史；`0.9.2` 尚未
-发布。发布后独立 registry/asset 字节读回仍为 HOLD；执行层回单不是独立字节验证。
+Stable（九条 Host），`0.9.1-rc.1` / `rc.2` / `rc.3` 是已发布预发布历史；当前未发布
+RC 为 `0.9.2-rc.1`（此前未发布开发候选 `0.9.2` 从未发布）。发布后独立 registry/asset
+字节读回仍为 HOLD；执行层回单不是独立字节验证。
 
 ### Changed
 
@@ -105,9 +114,10 @@ Stable（九条 Host），`0.9.1-rc.1` / `rc.2` / `rc.3` 是已发布预发布�
 
 - `README.md` / `README.en.md` / `docs/windows.md`：当前已发布 Stable 更新为 `0.9.1`
   （2026-12-15），`0.9.0` / `0.8.6` / `0.9.0-rc.1` 标为历史，`0.9.1-rc.1` / `rc.2` /
-  `rc.3` 标为已发布预发布历史，`0.9.2` 标为未发布候选；quickstart 固定
-  `dsh-ssh-tui@0.9.1`。
-- `docs/release.md`：记录 `0.9.1` 稳定转正与 `0.9.1-rc.3` 已发布，0.9.2 仍为未发布候选。
+  `rc.3` 标为已发布预发布历史，当前未发布 RC `0.9.2-rc.1` 标为未发布候选；quickstart
+  固定 `dsh-ssh-tui@0.9.1`。
+- `docs/release.md`：记录 `0.9.1` 稳定转正与 `0.9.1-rc.3` 已发布，当前未发布 RC 为
+  `0.9.2-rc.1`。
 
 ## 0.9.1-rc.3 — 已发布预发布 / 历史（2026-12-13）
 

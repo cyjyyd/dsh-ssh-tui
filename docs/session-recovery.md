@@ -1,12 +1,15 @@
-# 会话恢复状态（0.9.2 开发线）
+# 会话恢复状态（0.9.2-rc.1 候选线）
 
 本文档说明 0.9.2 开发线（`dev/relay-0.9.2`）在 Picker 与恢复启动状态中引入的会话恢复
 分类。它只改变**恢复体验与提示**：不改变锁协议、idle-exit、Host 生命周期、诊断格式或
-Host 兼容窗口。本仓库跟踪的 package identity 是尚未发布的 `0.9.2`（2026-12-18 由
-`0.9.1-rc.3` 统一）；`0.9.2` 仍是未冻结、未发布候选，不创建 tag / GitHub Release /
-npm 版本，不改 dist-tag（`0.9.1` 已于 2026-12-15 发布为 Stable）。另行为 Windows 真机手工验收打包的独立候选
-tarball 也可以 `0.9.2` 标注用于区分（见
-[windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)），它不是冻结或发布产物。
+Host 兼容窗口。本仓库跟踪的 package identity 是尚未发布的 `0.9.2-rc.1`（2026-12-20
+由未发布开发候选 `0.9.2` 统一；`0.9.2` 从未发布）；`0.9.2-rc.1` 仍是未冻结、未发布 RC，
+不创建 tag / GitHub Release / npm 版本，不改 dist-tag（`0.9.1` 已于 2026-12-15 发布为
+现行 Stable，npm `latest` = `next` = `0.9.1`；`0.9.0` 与 `0.9.1-rc.1` / `rc.2` / `rc.3`
+是已发布历史）。旧 Windows 真机手工验收候选 tarball 的 `0.9.2` 标注是历史本地候选，
+不是本 RC 产物，也未改名/重打为 RC（见
+[windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)）；本 RC 的 Windows 结果仍待
+验证，本轮不重测 Windows。
 
 ## 1. 四种 Picker 状态
 
@@ -68,8 +71,8 @@ tarball 也可以 `0.9.2` 标注用于区分（见
 | `0.2.2-rc.4` | 待验证（同上） | **待验证 / NOT_MEASURED** |
 | `0.2.2-rc.5` | **已实测**（默认开发线：构建、类型检查、恢复相关测试、全量回归除下述环境路径项外通过） | **待验证 / NOT_MEASURED** |
 | `0.3.0-rc.1` | 待验证（本工作区未安装该线） | **待验证 / NOT_MEASURED** |
-| `0.3.0-rc.2` | **已实测**（2026-12-16，Linux：`dsh@0.3.0-rc.2` + Node v24.24.0 安装 0.9.2 tarball，PTY 驱动 Picker 三态见 §5） | **待验证 / NOT_MEASURED** |
-| `0.3.0-rc.3` | **已实测**（2026-12-17，Linux：`dsh@0.3.0-rc.3` + Node v24.24.0 安装 0.9.2 tarball，PTY 验证卡片折叠与恢复三态见 §5） | **待验证 / NOT_MEASURED** |
+| `0.3.0-rc.2` | **已实测**（2026-12-16，Linux：`dsh@0.3.0-rc.2` + Node v24.24.0 安装当时开发候选 0.9.2 tarball，PTY 驱动 Picker 三态见 §5） | **待验证 / NOT_MEASURED** |
+| `0.3.0-rc.3` | **已实测**（2026-12-17，Linux：`dsh@0.3.0-rc.3` + Node v24.24.0 安装当时开发候选 0.9.2 tarball，PTY 验证卡片折叠与恢复三态见 §5） | **待验证 / NOT_MEASURED** |
 
 Windows ConPTY 的恢复行为（尤其是 PowerShell 身份探针不可用时的 **待确认** 路径、命名
 管道与 ConPTY 拆窗后的重连）**不能用 Linux PTY、mock 或本文件替代实测**；本地结果不构成
@@ -111,10 +114,12 @@ Windows leg 更新为实测证据。既有 `EVIDENCE_LIMITED` 边界不变。
   历史文件文本与状态证据。`tui-mock-probe --busy` 仍作为独立 busy 步骤（不与 idle 混在
   一个断言），并新增“第二窗口接回同一存活 Host pid、锁状态 attached”的断言。Linux 本机
   两条探针均为 **OK**；Windows ConPTY 逐 leg 结果见本轮交付回执与 PR CI run。
-- 打包冒烟（本目录内，独立 Windows 测试候选）：
-  - 工作区内 staged `npm pack`（tarball 版本标注 `0.9.2`，tracked package identity 不变）：
+- 打包冒烟（本目录内，历史本地 Windows 测试候选）：
+  - 工作区内 staged `npm pack`（历史本地候选标注 `0.9.2`，当时 tracked package identity
+    不变；不是 `0.9.2-rc.1` RC，未改名/重打）：
     `dsh-ssh-tui-0.9.2.tgz`，SHA-256 见 `.dispatch/windows-0.9.2-candidate.sha256` 与交付回执。
-  - 未做 npm publish、未打 tag、未创建 GitHub Release、未改 dist-tag、未冻结 0.9.2。
+  - 未做 npm publish、未打 tag、未创建 GitHub Release、未改 dist-tag、未冻结该历史候选；
+    该旧 tarball 留存在 `.freeze/relay-0.9.2-20261219/`，原样未动。
 - Windows 真机验收：**待 Owner 在私人 Windows 上实测（NOT_MEASURED）**；安装卡与三种场景
   步骤见 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)。Linux/mock 结果不构成
   Windows 通过结论；Windows 上的 PowerShell 身份探针不可用、健康无回答/zombie 与 ConPTY

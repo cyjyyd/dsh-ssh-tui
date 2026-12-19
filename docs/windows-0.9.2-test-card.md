@@ -1,18 +1,25 @@
-# 0.9.2 Windows 手工测试候选安装卡
+# 0.9.2-rc.1 Windows 手工测试候选安装卡
+
+> 文件名沿用历史 `windows-0.9.2-test-card.md`；内容已对应当前未发布 RC `0.9.2-rc.1`，
+> 旧 `0.9.2` 手工测试候选 tarball 保持历史，不改名/重打为 RC。
 
 > **当前状态：待 Owner 在真实 Windows 上实测（NOT_MEASURED / 待验证）。**
 > 本文件只是安装与手工验收步骤，不是通过结论；Linux、mock、CI 模拟或本文件都不能替代
-> 真实 Windows + ConPTY 结果。在本轮执行中，三种恢复场景的 Windows 结果都**尚未实测**。
+> 真实 Windows + ConPTY 结果。在本轮执行中，三种恢复场景的 Windows 结果都**尚未实测**；
+> 2026-12-20 的发布准备单不重测 Windows，也不要求 Owner 为准备单重测。
 
 ## 1. 候选包身份与边界
 
-- 候选 tarball：`dsh-ssh-tui-0.9.2.tgz`（开发目标标注 `0.9.2`，仅用于区分 Windows 手工测试候选）。
-- **tracked 开发线 package identity 是 `0.9.2`**（2026-12-18 由 `0.9.1-rc.3` 统一）；0.9.2
-  尚未冻结、未打 tag、未创建 GitHub Release、未发布 npm、未改 dist-tag。候选 tarball 的
-  SHA-256 与打包源提交记录在本次交付回执中（本文件不进包，也不自引用包哈希）。
-- 当前已发布 Stable 是 `0.9.1`（2026-12-15，六条精确 Host）；`0.9.0` 是上一 Stable
-  （2026-11-26，九条精确 Host，历史版本）；`0.9.1-rc.1` / `rc.2` / `rc.3` 是已发布
-  GitHub Pre-release / npm 历史版本。
+- 候选 tarball：`dsh-ssh-tui-0.9.2-rc.1.tgz`（当前未发布 RC；Windows 结果仍为待验证，本卡不是通过结论）。
+- **tracked package identity 是 `0.9.2-rc.1`**（2026-12-20 由未发布开发候选 `0.9.2`
+  统一；`0.9.2` 从未发布）。旧 Windows 手工测试候选 tarball `dsh-ssh-tui-0.9.2.tgz`
+  留存在 `.freeze/relay-0.9.2-20261219/`，仅作历史证据，未被改名/重打为 RC。
+  `0.9.2-rc.1` 当前未冻结、未打 tag、未创建 GitHub Release、未发布 npm、未改 dist-tag；
+  拟在获批后只发布到 npm `next`，`latest` 保持 `0.9.1`。候选 tarball 的 SHA-256 与打包源
+  提交记录在本次交付回执/任务日志中（本文件不进包，也不自引用包哈希）。
+- 当前已发布 Stable 是 `0.9.1`（2026-12-15，六条精确 Host；npm `latest` = `next` =
+  `0.9.1`）；`0.9.0` 是上一 Stable（2026-11-26，九条精确 Host，历史版本）；`0.9.1-rc.1` /
+  `rc.2` / `rc.3` 是已发布 GitHub Pre-release / npm 历史版本。
 - 精确 Host：`@deepseek-ai/dsh@0.2.2-rc.5`；Node.js `>=24.9.0`。声明窗口现为八条精确 Host
   （2026-12-17 兼容补丁新增 `0.3.0-rc.3`；本卡的手工候选仍以默认线 `0.2.2-rc.5` 为精确目标）；
   不要用更新或未准入的 Host 替代（`NOT_ADMITTED`）。
@@ -29,14 +36,14 @@ npm i -g @deepseek-ai/dsh@0.2.2-rc.5
 dsh --version                     # 应输出 0.2.2-rc.5
 
 # 安装前核对 SHA-256，必须与交付回执一致
-Get-FileHash .\dsh-ssh-tui-0.9.2.tgz -Algorithm SHA256
+Get-FileHash .\dsh-ssh-tui-0.9.2-rc.1.tgz -Algorithm SHA256
 
 # 可选但推荐：用隔离的测试 home，避免碰真实会话；若使用，每个新窗口都要先设置同一行
-$env:DSH_HOME = "$env:USERPROFILE\.dsh-092-win-test"
+$env:DSH_HOME = "$env:USERPROFILE\.dsh-092-rc1-win-test"
 
-dsh plugin --profile tui add "C:\path\to\dsh-ssh-tui-0.9.2.tgz"
+dsh plugin --profile tui add "C:\path\to\dsh-ssh-tui-0.9.2-rc.1.tgz"
 
-# 确认装的是 tarball 产物而不是 checkout 链接，且版本为 0.9.2
+# 确认装的是 tarball 产物而不是 checkout 链接，且版本为 0.9.2-rc.1
 $dshHome = if ($env:DSH_HOME) { $env:DSH_HOME } else { "$env:USERPROFILE\.dsh" }
 Get-Content "$dshHome\profiles\tui\node_modules\dsh-ssh-tui\package.json" |
   Select-String '"version"'
@@ -207,9 +214,10 @@ node scripts/tui-mock-probe.mjs --busy
   `Remove-Item -Recurse -Force .tmp\drop-probe-win`；不要删除真实 `%USERPROFILE%\.dsh`。
 - 若探针把证据写到 `.ci-diagnostics/`（CI 失败时上传），本地检查后可一并删除该目录。
 
-## 6. 0.9.1 正式版转正元数据检查（只检查/记录，不动发布树）
+## 6. 0.9.1 正式版元数据检查与 0.9.2-rc.1 待发布前置检查（只检查/记录，不动发布树）
 
-检查时间：2026-12-19（本工作区只读复核；2026-12-15 首次检查时 0.9.1 尚未发布）：
+检查时间：2026-12-20 北京（UTC 2026-12-19；本工作区只读复核；2026-12-15 首次检查时
+0.9.1 尚未发布）：
 
 - GitHub Release `v0.9.1` 已发布为 Stable（`prerelease=false`，release id `483055605`，
   2026-12-15T10:40:50Z）；annotated tag `v0.9.1` 的 tag object 为
@@ -218,10 +226,17 @@ node scripts/tui-mock-probe.mjs --busy
 - npm `dsh-ssh-tui@0.9.1` 已发布（2026-12-15T10:45:36Z）；dist-tags 读回
   `latest = 0.9.1`、`next = 0.9.1`。`0.9.1-rc.1`（2026-12-07）、`0.9.1-rc.2`
   （2026-12-12）与 `0.9.1-rc.3`（2026-12-13）为已发布 GitHub Pre-release / npm
-  历史版本；无 `v0.9.2` tag、无 `v0.9.2` GitHub Release、npm versions 没有 `0.9.2`。
+  历史版本；`0.9.0` 是上一 Stable（2026-11-26）历史版本。
+- 2026-12-20 北京待发布前置只读复核：`git ls-remote --tags ... 'v0.9.2*'` 为空（无
+  `v0.9.2` / `v0.9.2-rc.1` tag）；`gh api repos/cyjyyd/dsh-ssh-tui/releases/tags/v0.9.2-rc.1`
+  404；`npm view dsh-ssh-tui dist-tags` 为 `latest=0.9.1`、`next=0.9.1`；
+  `dsh-ssh-tui@0.9.2-rc.1` 为 404；旧留存包
+  `.freeze/relay-0.9.2-20261219/dsh-ssh-tui-0.9.2.tgz` SHA-256 仍为
+  `2290bbaaecd68759a15d2035546df29b22b1913746692787f84a5769fe305884`，未改动。
 - `v0.9.1` 发布时的 package identity 为 `0.9.1`（六条精确 Host）；本工作区
-  `dev/relay-0.9.2` 的 tracked package identity 为 `0.9.2`（2026-12-18 由
-  `0.9.1-rc.3` 统一），仍是未冻结、未发布的候选线。未修改主仓 `/root/dsh-ssh-tui`
-  或任何正在发布的树。
+  `dev/relay-0.9.2` 的 tracked package identity 现为未发布 RC `0.9.2-rc.1`
+  （2026-12-20 由未发布开发候选 `0.9.2` 统一；`0.9.2` 从未发布），仍未冻结、未发布。
+  未修改主仓 `/root/dsh-ssh-tui` 或任何正在发布的树。
 - 后续发布仍按单独授权的发布单评估，不在此处创建 tag / Release / npm 版本或改
-  dist-tag；本 Windows 测试 tarball 的 `0.9.2` 仅作候选标注，不构成冻结、tag 或发布。
+  dist-tag；旧 Windows 测试 tarball 的 `0.9.2` 仅作历史候选标注，不构成冻结、tag、
+  Release 或发布，且未被改名/重打为 RC。

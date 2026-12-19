@@ -2,6 +2,45 @@
 
 > 本文件是**规则**，不是建议。任何自动化助手、脚本或维护者在发版前都必须先读它。
 
+> **0.9.2-rc.1 发布候选（2026-12-20，待发布 / NOT_RELEASE / NOT_FROZEN）**：Owner
+> 批准准备 Relay 0.9.2-rc.1 发布流程，只做到待发布。tracked package identity 为
+> `0.9.2-rc.1`；现行 Stable 仍是 `0.9.1`（2026-12-15 发布，npm `latest` = `next` =
+> `0.9.1`），`0.9.0` 与 `0.9.1-rc.1` / `rc.2` / `rc.3` 是已发布历史；此前 `0.9.2` 是
+> 未发布开发候选身份，从未发布，旧 `0.9.2` 留存包保持原样、不改名/重打为 RC。发版说明
+> 草稿见 [release-notes-0.9.2-rc.1.md](release-notes-0.9.2-rc.1.md)。
+>
+> **状态**：未冻结、未打 tag、未创建 GitHub Release、未执行 `npm publish`、未改
+> dist-tag、未合并 PR；等待 Owner 批准。
+>
+> **拟用 npm 预发布渠道**：只建议 `next`（`latest` 保持 `0.9.1`；正式版才上 `latest`）。
+> **剩余门槛**：Owner 明确批准 → 精确候选 SHA 的完整 CI 17/17 success（Linux 8 条 +
+> Windows 8 条 + `rc5-characterization`）→ 打 annotated tag `v0.9.2-rc.1` 并推送 →
+> 创建 GitHub Pre-release（`--prerelease`）→ `npm publish --tag next` → 读回校验 →
+> 更新发布回执。任一 CI 红项保留证据并停，不自动 rerun。
+>
+> **发布 / 读回 / 回退步骤（只写在案，本准备单不执行）**：
+> 1. 发布：在 Owner 批准且精确 SHA 的 CI 全绿后，
+>    `git tag -a v0.9.2-rc.1 -m "Relay 0.9.2-rc.1" <精确 SHA>` 并
+>    `git push origin v0.9.2-rc.1`（推 tag 不触发 CI；复用该 SHA 的 PR #129 run）；
+>    `gh release create v0.9.2-rc.1 --prerelease --title "v0.9.2-rc.1" --notes-file docs/release-notes-0.9.2-rc.1.md`
+>    → `npm publish --tag next`（从干净精确 SHA 树或本准备单归档 tarball 发布；不改
+>    `latest`）。
+> 2. 读回：`npm view dsh-ssh-tui dist-tags --registry https://registry.npmjs.org/ --json`
+>    应为 `latest` = `0.9.1`、`next` = `0.9.2-rc.1`；
+>    `npm view dsh-ssh-tui@0.9.2-rc.1 version dist.shasum dist.integrity --json` 应与本地
+>    tarball 记录一致；重新下载 registry tarball 与本地
+>    `.freeze/relay-0.9.2-rc.1-20261220/dsh-ssh-tui-0.9.2-rc.1.tgz` 逐字节比较。独立
+>    registry/asset 字节读回完成前保持 HOLD。
+> 3. 回退：`latest` 始终未被 RC 修改；需要撤销 `next` 指向时执行
+>    `npm dist-tag add dsh-ssh-tui@0.9.1 next`（回滚锚点 = 已发布 `0.9.1`），不删历史
+>    预发布；GitHub Pre-release/tag 保留证据；`npm unpublish` 只可在 Owner 另行明确批准
+>    后使用（同版本 24 小时内不可重用）。不得把 `latest` 指向 RC。
+>
+> **验证边界**：本地 typecheck / 测试 / `npm pack` / 隔离 DSH `0.3.0-rc.3` 安装、启动与
+> 恢复三态烟测结果见本准备单交付回报与任务日志；完整 CI 由精确 RC SHA 的 PR #129 run
+> 记录。真实 Windows / ConPTY 手工验收仍为**待验证 / NOT_MEASURED**（本轮不重测 Windows）；
+> Linux/mock 结果不构成 Windows 通过结论。
+
 > **0.9.1 稳定版发布（2026-12-15）**：从已发布的 `0.9.1-rc.3` 转正。包版本改为
 > `0.9.1`，产品代码不变（不包含 `0.9.2` 或任何运行时改动）；正式 tag `v0.9.1`（tag
 > object `d566d749c4e6b4a5ec68fdc4f56cfb7b7ecb7f3c`，peel 到
@@ -10,17 +49,19 @@
 > （2026-12-15T10:45:36Z）已创建。发布读回：`latest` = `0.9.1`、`next` = `0.9.1`；
 > `0.9.1-rc.1` / `rc.2` / `rc.3` 的版本与工件保留为历史，不覆盖、不 unpublish。
 
-> **0.9.2 候选身份统一（2026-12-18，未发布）**：Owner 批准修复并准备新的 Relay 0.9.2
-> 候选；tracked package identity 由 `0.9.1-rc.3` 统一为 `0.9.2`（`package.json` 与
-> `package-lock.json` 根版本，README/CHANGELOG 同步）。仍不创建 tag / GitHub Release /
-> npm 版本，不改 dist-tag；发布事务由单独授权的发布单执行。
+> **0.9.2 候选身份统一（2026-12-18，历史准备记录；未发布）**：Owner 批准修复并准备新的
+> Relay 0.9.2 候选；当时 tracked package identity 由 `0.9.1-rc.3` 统一为 `0.9.2`
+> （`package.json` 与 `package-lock.json` 根版本，README/CHANGELOG 同步）。`0.9.2` 是
+> 未发布开发候选，从未发布；2026-12-20 起统一为未发布 RC `0.9.2-rc.1`（见顶部）。仍不
+> 创建 tag / GitHub Release / npm 版本，不改 dist-tag；发布事务由单独授权的发布单执行。
 
-> **0.9.2 开发线（`dev/relay-0.9.2`，未发布）**：只做会话恢复体验修复，不创建 tag /
-> GitHub Release / npm 版本，不改 dist-tag。`0.9.1` 已于 2026-12-15 发布为 Stable
-> （`latest` / `next` 均为 `0.9.1`），`0.9.1-rc.1` / `rc.2` / `rc.3` 为已发布预发布
-> 历史；tracked package identity 为 `0.9.2`（见上段）。行为与 Host 验证边界见
-> [session-recovery.md](session-recovery.md)；独立 Windows 手工测试候选 tarball 可按 `0.9.2`
-> 标注区分（仅用于验收，不是冻结/发布）见
+> **0.9.2 开发线（`dev/relay-0.9.2`，当前未发布 RC `0.9.2-rc.1`）**：只做会话恢复体验
+> 修复，不创建 tag / GitHub Release / npm 版本，不改 dist-tag。`0.9.1` 已于 2026-12-15
+> 发布为 Stable（`latest` / `next` 均为 `0.9.1`），`0.9.0` 为上一 Stable，`0.9.1-rc.1` /
+> `rc.2` / `rc.3` 为已发布预发布历史；tracked package identity 为未发布 RC
+> `0.9.2-rc.1`（见顶部）。行为与 Host 验证边界见
+> [session-recovery.md](session-recovery.md)；旧 Windows 手工测试候选 tarball 以历史
+> `0.9.2` 标注，仅用于旧验收，不是本 RC，见
 > [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)。
 
 > **0.9.2 rc.3 兼容补丁（2026-12-17，未发布）**：新增精确 Host
@@ -36,8 +77,8 @@
 > packed-artifact smoke 覆盖默认线、`0.3.0-rc.1` / `rc.2` / `rc.3`。声明兼容不等于所有平台
 > 已实测：本地 Linux 安装/启动与恢复记录、以及尚未验证的 Windows ConPTY 项见
 > [session-recovery.md](session-recovery.md)。不创建 tag / GitHub Release / npm 版本，不改
-> dist-tag；该补丁当时的 tracked package identity 为 `0.9.1-rc.3`（2026-12-18 统一为
-> `0.9.2`）。
+> dist-tag；该补丁当时的 tracked package identity 为 `0.9.1-rc.3`（后于 2026-12-18
+> 统一为 `0.9.2`、2026-12-20 统一为 `0.9.2-rc.1`）。
 
 > **0.9.2 兼容补丁（2026-12-16，未发布）**：新增精确 Host
 > `@deepseek-ai/dsh@0.3.0-rc.2`（上游 tag `dsh-v0.3.0-rc.2`；该 Host 自身要求 Node
@@ -50,8 +91,8 @@
 > packed-artifact smoke 覆盖默认线、`0.3.0-rc.1` 与 `0.3.0-rc.2`。声明兼容不等于所有平台已实测：
 > 本地 Linux 安装/启动与恢复三态记录、以及尚未验证的 Windows ConPTY 项见
 > [session-recovery.md](session-recovery.md)。不创建 tag / GitHub Release / npm 版本，不改
-> dist-tag；该补丁当时的 tracked package identity 为 `0.9.1-rc.3`（2026-12-18 统一为
-> `0.9.2`）。
+> dist-tag；该补丁当时的 tracked package identity 为 `0.9.1-rc.3`（后于 2026-12-18
+> 统一为 `0.9.2`、2026-12-20 统一为 `0.9.2-rc.1`）。
 
 > **0.9.1-rc.3 已发布（2026-12-13，只上 `next`，候选版）**：Host 窗口收到**六条精确并集**
 > （`0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1`），
@@ -59,7 +100,7 @@
 > **`0.2.2-rc.5`**（上游 `latest`），因此在下面这些历史段落里凡是「默认腿
 > `test (0.2.1-rc.2)`」「四条腿」「`>=0.2.0-rc.1 <0.2.1 || >=0.2.1-rc.2 <0.2.2`」的表述，
 > 指的都是**当时**的矩阵，不是当前矩阵。该候选当时的矩阵是 Linux 六条 + Windows ConPTY 六条；
-> 0.9.2 开发线现为 **Linux 八条 + Windows ConPTY 八条 + `rc5-characterization`**，阻塞门
+> 未发布 RC `0.9.2-rc.1` 现为 **Linux 八条 + Windows ConPTY 八条 + `rc5-characterization`**，阻塞门
 > （首启向导、粘贴探针、发布产物冒烟）照旧，其中冒烟跑 **默认线与 `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3`**。
 > tag `v0.9.1-rc.3`（tag object `c069ed5754789dc9890162f62a713194448ef31e`）peel 到
 > `57b682267a64a7b6705df263bf4d87577329d3c8`；GitHub Pre-release 与 npm `next` 于

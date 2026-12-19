@@ -3,7 +3,8 @@
 // 0.9.0 was published on 2026-11-26; 0.9.1-rc.1 (2026-12-07), 0.9.1-rc.2
 // (2026-12-12) and 0.9.1-rc.3 (2026-12-13) were published as GitHub
 // Pre-releases. 0.9.1 was published stable on 2026-12-15 (GitHub Release + npm;
-// latest = next = 0.9.1); 0.9.2 is the current unreleased candidate. The old
+// latest = next = 0.9.1); 0.9.2-rc.1 is the current unreleased RC (the earlier
+// 0.9.2 development candidate identity was never published). The old
 // contract in this file pinned 0.8.6/0.9.0 as current stable and called later
 // releases unpublished; that state is historical. The oracle below is
 // deterministic: it reads repository files and compares them with fixed
@@ -12,7 +13,7 @@
 // the result of a test run.
 //
 // The release-claim matcher uses full version identities. A prefix match would
-// either reject the published `0.9.1-rc.3` or accept an unpublished `0.9.2`
+// either reject the published `0.9.1-rc.3` or accept an unpublished `0.9.2-rc.1`
 // stable claim; the positive/negative controls pin both directions.
 
 import test from 'node:test';
@@ -29,7 +30,7 @@ const RELEASE = Object.freeze({
   date: '2026-12-15',
   previousStable: '0.9.0',
   historicalPrerelease: '0.9.0-rc.1',
-  futureVersion: '0.9.2',
+  futureVersion: '0.9.2-rc.1',
   githubReleaseId: '483055605',
   tag: 'v0.9.1',
   tagObject: 'd566d749c4e6b4a5ec68fdc4f56cfb7b7ecb7f3c',
@@ -54,8 +55,8 @@ const RELEASE = Object.freeze({
   nodeFloor: '24.9.0',
 });
 
-// 0.9.2 declares eight Hosts: 0.9.1-rc.3 dropped the 0.2.0 and 0.2.1 lines and
-// added upstream's 0.3.0-rc.1 line; 0.9.2 adds 0.3.0-rc.2 / rc.3.
+// 0.9.2-rc.1 declares eight Hosts: 0.9.1-rc.3 dropped the 0.2.0 and 0.2.1 lines
+// and added upstream's 0.3.0-rc.1 line; the 0.9.2 line adds 0.3.0-rc.2 / rc.3.
 const HOSTS = Object.freeze([
   '0.2.2-rc.1',
   '0.2.2-rc.2',
@@ -75,15 +76,15 @@ function firstFence(text) {
 }
 
 // Full identities only. `(?![\w.-])` keeps `v0.9.2` from matching a longer
-// prerelease, while the rc.4 / 0.9.2 rules reject claims that no authorized
+// prerelease, while the rc.4 / 0.9.2 / 0.9.2-rc.1 rules reject claims that no authorized
 // publication supports: rc.1, rc.2, rc.3 and the 0.9.1 stable are published.
 const UNAUTHORIZED_RELEASE_CLAIMS = Object.freeze([
   /releases\/tag\/v0\.9\.1-rc\.4(?![\w.-])/u,
   /dsh-ssh-tui@0\.9\.1-rc\.4(?![\w.-])/u,
   /(?<![\w.-])v0\.9\.1-rc\.4(?![\w.-])/u,
-  /releases\/tag\/v0\.9\.2(?![\w.-])/u,
-  /dsh-ssh-tui@0\.9\.2(?![\w.-])/u,
-  /(?<![\w.-])v0\.9\.2(?![\w.-])/u,
+  /releases\/tag\/v0\.9\.2(?:-rc\.1)?(?![\w.-])/u,
+  /dsh-ssh-tui@0\.9\.2(?:-rc\.1)?(?![\w.-])/u,
+  /(?<![\w.-])v0\.9\.2(?:-rc\.1)?(?![\w.-])/u,
 ]);
 
 function assertNoUnauthorizedReleaseClaims(name, text) {
@@ -194,13 +195,13 @@ function assertPublishedStateZh(text) {
   );
   assert.match(
     text,
-    /`0\.9\.2`[^\n]{0,100}(?:尚未发布|未发布)/,
-    'README.md must mark 0.9.2 as unreleased',
+    /`0\.9\.2-rc\.1`[^\n]{0,100}(?:尚未发布|未发布)/,
+    'README.md must mark 0.9.2-rc.1 as unreleased',
   );
   assert.match(
     text,
-    /package identity[^\n]{0,40}`0\.9\.2`/,
-    'README.md must name 0.9.2 as the current candidate package identity',
+    /package identity[^\n]{0,40}`0\.9\.2-rc\.1`/,
+    'README.md must name 0.9.2-rc.1 as the current candidate package identity',
   );
   assert.match(
     text,
@@ -309,13 +310,13 @@ function assertPublishedStateEn(text) {
   );
   assert.match(
     text,
-    /`0\.9\.2`[^\n]{0,120}(?:unreleased|not yet published|future)/i,
-    'README.en.md must mark 0.9.2 unreleased',
+    /`0\.9\.2-rc\.1`[^\n]{0,120}(?:unreleased|not yet published|future)/i,
+    'README.en.md must mark 0.9.2-rc.1 unreleased',
   );
   assert.match(
     text,
-    /package identity[^\n]{0,50}`0\.9\.2`/i,
-    'README.en.md must name 0.9.2 as the current candidate package identity',
+    /package identity[^\n]{0,50}`0\.9\.2-rc\.1`/i,
+    'README.en.md must name 0.9.2-rc.1 as the current candidate package identity',
   );
   assert.match(
     text,
@@ -477,7 +478,7 @@ test('READMEs publish 0.9.1 as current stable and keep 0.9.0 / 0.8.6 / rc.1 hist
   assert.equal(RELEASE.date, '2026-12-15');
   assert.equal(RELEASE.previousStable, '0.9.0');
   assert.equal(RELEASE.historicalPrerelease, '0.9.0-rc.1');
-  assert.equal(RELEASE.futureVersion, '0.9.2');
+  assert.equal(RELEASE.futureVersion, '0.9.2-rc.1');
   assert.equal(RELEASE.tag, 'v0.9.1');
   assert.equal(RELEASE.commit, '7133e6164f68f6d01f424321fb870c470b0a20bb');
   assert.equal(RELEASE.publishedPrerelease, '0.9.1-rc.3');
@@ -487,12 +488,12 @@ test('READMEs publish 0.9.1 as current stable and keep 0.9.0 / 0.8.6 / rc.1 hist
   );
 });
 
-test('READMEs distinguish the immutable 0.9.1 release from unreleased 0.9.2 development', () => {
+test('READMEs distinguish the immutable 0.9.1 release from the unreleased 0.9.2-rc.1 candidate', () => {
   const failures = [];
   for (const name of ['README.md', 'README.en.md']) {
     const text = read(name);
     try {
-      assert.ok(text.includes(RELEASE.futureVersion), `${name} must name the unreleased 0.9.2 line`);
+      assert.ok(text.includes(RELEASE.futureVersion), `${name} must name the unreleased 0.9.2-rc.1 candidate`);
       assert.ok(
         text.includes(`\`${RELEASE.version}\``),
         `${name} must keep the immutable 0.9.1 identity`,
@@ -525,6 +526,9 @@ test('release-claim oracle accepts the published RCs and rejects unpublished ver
     ['next-line-tag', 'see releases/tag/v0.9.2'],
     ['next-line-short-tag', 'see v0.9.2'],
     ['next-line-install', 'install dsh-ssh-tui@0.9.2'],
+    ['rc1-tag', 'see releases/tag/v0.9.2-rc.1'],
+    ['rc1-short-tag', 'see v0.9.2-rc.1'],
+    ['rc1-install', 'install dsh-ssh-tui@0.9.2-rc.1'],
   ]) {
     assert.throws(
       () => assertNoUnauthorizedReleaseClaims(`${label}-fixture`, fixture),

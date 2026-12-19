@@ -17,7 +17,7 @@ dsh plugin --profile tui add dsh-ssh-tui@0.9.1
 dsh --profile tui
 ```
 
-`0.9.1` 是 2026-12-15 发布的当前 Stable（六条精确 Host）；`0.2.2-rc.5` + `0.9.1` 是一个已知的精确组合。不要省略 Host 版本：更新的 0.2.3 alpha 或六条 pin 之外的 Host 是 **NOT_ADMITTED**，不要用 `--force` / `--legacy-peer-deps` 绕过 peer 解析。`0.9.0` 是上一 Stable（九条 Host，历史版本）；`0.9.1-rc.1` / `rc.2` / `rc.3` 是已发布预发布历史；`0.9.2` 尚未发布（当前开发线声明八条精确 Host，候选 tarball 见 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)）。
+`0.9.1` 是 2026-12-15 发布的当前 Stable（六条精确 Host）；`0.2.2-rc.5` + `0.9.1` 是一个已知的精确组合。不要省略 Host 版本：更新的 0.2.3 alpha 或六条 pin 之外的 Host 是 **NOT_ADMITTED**，不要用 `--force` / `--legacy-peer-deps` 绕过 peer 解析。`0.9.0` 是上一 Stable（九条 Host，历史版本）；`0.9.1-rc.1` / `rc.2` / `rc.3` 是已发布预发布历史；当前未发布 RC 是 `0.9.2-rc.1`（package identity `0.9.2-rc.1`；尚未打 tag / 创建 GitHub Release / 发布 npm，拟在获批后只上 `next`，`latest` 保持 `0.9.1`）；此前未发布的开发候选 `0.9.2` 从未发布，旧 Windows 手工测试候选 tarball 保持历史。当前 RC 声明八条精确 Host，Windows 手工安装卡见 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)（Windows 结果待验证，本轮不重测）。
 
 精确回退示例（仍留在 0.9.1 的六条已准入 Host 内）：
 
@@ -167,9 +167,10 @@ Host 的 stderr 记在 `%USERPROFILE%\.dsh\tui-socks\`，锁在 `%USERPROFILE%\.
 
 Windows ConPTY 下的恢复状态尚未在本任务中做真机实测（**NOT_MEASURED**）；Linux/mock 结果
 不能代替 Windows 实测。完整状态表、八条精确 Host 的 Linux/Windows 验证边界见
-[session-recovery.md](session-recovery.md)。0.9.2 Windows 测试候选 tarball 的安装与三种场景
-手工验收步骤（同 Host 重连 / Host 重启仅回读历史 / 身份不明待确认）见
-[windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)；该候选的 Windows 结果仍全部**待验证**。
+[session-recovery.md](session-recovery.md)。当前未发布 RC `0.9.2-rc.1` 的 Windows 手工验收卡（文件名沿用历史
+`windows-0.9.2-test-card.md`；其中旧 `0.9.2` 手工 tarball 是历史候选，未改名/重打为 RC）
+含同 Host 重连 / Host 重启仅回读历史 / 身份不明待确认步骤；Windows 结果仍全部**待验证 /
+NOT_MEASURED**，本轮不重测 Windows。
 
 ## CI 证明不了、需要你自己看一眼的
 
