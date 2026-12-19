@@ -249,9 +249,40 @@ jobs:
           Remove-Item package-lock.json -Force
       - run: npm install --no-audit --no-fund
       - run: npx tsc -p tsconfig.json --noEmit
+      # Two Windows legs isolate timing-sensitive test files into a serial step:
+      # the rc.4 identity-probe group (real PowerShell process-lock probes) and
+      # the rc.5 slow-write group (ten contenders racing a bounded admission
+      # window). The serial step runs first and writes the TAP stream the
+      # failure annotator reads; when it passes, the parallel batch below
+      # overwrites the stream with its own. The target files appear only in the
+      # serial step for their leg and are excluded from that leg's parallel batch.
+      - name: Identity-probe group (Windows rc.4, serial)
+        if: matrix.dsh == '0.2.2-rc.4'
+        run: node --test --test-concurrency=1 --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout tests/session-recovery.test.mjs tests/session-lock.test.mjs
+      - name: Slow-write group (Windows rc.5, serial)
+        if: matrix.dsh == '0.2.2-rc.5'
+        run: node --test --test-concurrency=1 --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout tests/diagnostics-spool-bounds.test.mjs
       # Node expands the quoted glob itself: PowerShell does not glob for
       # native commands, and this keeps the step identical on both shells.
-      - run: node --test --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout "tests/*.test.mjs"
+      - name: Unit suite (Windows other lines, parallel batch)
+        if: matrix.dsh != '0.2.2-rc.4' && matrix.dsh != '0.2.2-rc.5'
+        run: node --test --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout "tests/*.test.mjs"
+      - name: Unit suite (Windows rc.4, parallel batch without identity-probe group)
+        if: matrix.dsh == '0.2.2-rc.4'
+        run: |
+          $excluded = @('session-recovery.test.mjs', 'session-lock.test.mjs')
+          $files = Get-ChildItem -Path tests -File |
+            Where-Object { $_.Name -like '*.test.mjs' -and $excluded -notcontains $_.Name } |
+            ForEach-Object { "tests/$($_.Name)" }
+          node --test --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout @files
+      - name: Unit suite (Windows rc.5, parallel batch without slow-write file)
+        if: matrix.dsh == '0.2.2-rc.5'
+        run: |
+          $excluded = @('diagnostics-spool-bounds.test.mjs')
+          $files = Get-ChildItem -Path tests -File |
+            Where-Object { $_.Name -like '*.test.mjs' -and $excluded -notcontains $_.Name } |
+            ForEach-Object { "tests/$($_.Name)" }
+          node --test --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout @files
       - name: Annotate the failing tests
         if: failure()
         run: node scripts/ci-annotate-failures.mjs test-output.txt
