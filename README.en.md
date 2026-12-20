@@ -1092,4 +1092,4 @@ rotation and rollback.
 
 ## License
 
-MIT
+[MITNC-1.0](LICENSE) applies to work the project copyright holder is entitled to relicense. Previously issued MIT licenses and third-party terms are unchanged.

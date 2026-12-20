@@ -681,4 +681,4 @@ Compatibility-tested.
 
 ## License
 
-MIT
+本项目有权重新授权的内容采用 [MITNC-1.0](LICENSE)。此前授予的 MIT 许可及第三方条款不变。
