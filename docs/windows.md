@@ -13,17 +13,17 @@
 node --version                    # 需要 >= 24.9.0；Host 0.2.2-rc.5 的 engines 也是 >=24.9.0
 npm i -g @deepseek-ai/dsh@0.2.2-rc.5
 dsh --version                     # 应输出 0.2.2-rc.5
-dsh plugin --profile tui add dsh-ssh-tui@0.9.1
+dsh plugin --profile tui add dsh-ssh-tui@0.9.2
 dsh --profile tui
 ```
 
-`0.9.1` 是 2026-12-15 发布的当前 Stable（六条精确 Host）；`0.2.2-rc.5` + `0.9.1` 是一个已知的精确组合。不要省略 Host 版本：更新的 0.2.3 alpha 或六条 pin 之外的 Host 是 **NOT_ADMITTED**，不要用 `--force` / `--legacy-peer-deps` 绕过 peer 解析。`0.9.0` 是上一 Stable（九条 Host，历史版本）；`0.9.1-rc.1` / `rc.2` / `rc.3` 是已发布预发布历史；当前未发布 RC 是 `0.9.2-rc.1`（package identity `0.9.2-rc.1`；尚未打 tag / 创建 GitHub Release / 发布 npm，拟在获批后只上 `next`，`latest` 保持 `0.9.1`）；此前未发布的开发候选 `0.9.2` 从未发布，旧 Windows 手工测试候选 tarball 保持历史。当前 RC 声明八条精确 Host，Windows 手工安装卡见 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)（Windows 结果待验证，本轮不重测）。
+`0.9.2` 是 2026-12-21 发布的当前 Stable（八条精确 Host）；`0.2.2-rc.5` + `0.9.2` 是一个已知的精确组合。不要省略 Host 版本：更新的 0.2.3 alpha 或八条 pin 之外的 Host 是 **NOT_ADMITTED**，不要用 `--force` / `--legacy-peer-deps` 绕过 peer 解析。`0.9.1` 是上一 Stable（2026-12-15，六条精确 Host，历史版本），`0.9.0` 是更早 Stable（九条 Host，历史版本）；`0.9.1-rc.1` / `rc.2` / `rc.3` 与 `0.9.2-rc.1` 是已发布预发布历史（`0.9.2-rc.1` 于 2026-12-20 发布为 GitHub Pre-release + npm `next`；`latest` 为 `0.9.2`、`next` 保留 `0.9.2-rc.1`）；此前未发布的开发候选 `0.9.2` 身份从未发布，旧 Windows 手工测试候选 tarball 保持历史。当前 Stable 声明八条精确 Host，Windows 手工安装卡见 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)（Windows 结果待验证，本轮不重测）。
 
-精确回退示例（仍留在 0.9.1 的六条已准入 Host 内）：
+精确回退示例（仍留在 0.9.2 的八条已准入 Host 内）：
 
 ```powershell
 npm i -g @deepseek-ai/dsh@0.2.2-rc.3
-dsh plugin --profile tui add dsh-ssh-tui@0.9.1
+dsh plugin --profile tui add dsh-ssh-tui@0.9.2
 dsh --profile tui
 ```
 
@@ -52,7 +52,7 @@ node scripts/verify.mjs           # 检查组合是否生效
 |---|---|---|
 | `both stdin and stdout must be TTYs` | 没有分配到终端 | 在 Windows Terminal / PowerShell 窗口里启动，不要用管道或后台任务 |
 | `'dsh' not found on PATH` | CLI 没装上 | `npm i -g @deepseek-ai/dsh@0.2.2-rc.5`，新开一个窗口再试 |
-| `host display socket did not appear` | 显示通道没建起来 | 先升级：`dsh plugin --profile tui add dsh-ssh-tui@0.9.1`。仍失败就贴 `/diag` 提 issue |
+| `host display socket did not appear` | 显示通道没建起来 | 先升级：`dsh plugin --profile tui add dsh-ssh-tui@0.9.2`。仍失败就贴 `/diag` 提 issue |
 | 应用内更新报 `spawn dsh ENOENT` | 旧版本直接 `spawn dsh`，而 Windows 上装的是 `dsh.cmd` 垫片 | 在命令行跑一次同样的升级，之后应用内更新就正常 |
 | 完全没有颜色，只有黑白 | 旧版本把「没设 TERM」当成没有终端 | `set DSH_TUI_COLOR_DEPTH=8`（或 `256` / `truecolor`），`/diag` 的「配色」一行能看到判定 |
 | 框线、圆点变成乱码 | 控制台代码页不是 UTF-8 | `chcp 65001`，或改用 Windows Terminal。详见下面「字符」一节 |
@@ -100,7 +100,7 @@ profile 补丁：C:\Users\you\.dsh\profiles\tui\cordis.patch.yml
 - **dsh 版本不在声明表内**：宿主版本超出本插件声明的范围，先升级宿主或插件里较旧的那个。
 - **发现多份 `@deepseek-ai/dsh-scope`**：插件和宿主各解析到一份，preset 会拒绝组合。常见于
   profile 里用软链指向一份 checkout、而 CLI 装在另一处。改成
-  `dsh plugin --profile tui add dsh-ssh-tui@0.9.1`，让两边用同一份。
+  `dsh plugin --profile tui add dsh-ssh-tui@0.9.2`，让两边用同一份。
 - **路由自洽性**：默认提供商、模型、子代理模型对不上。`/provider`、`/model`、`/submodel` 里改。
 
 底栏里一个可点击的 `⚠` 打开的就是 `/doctor`。
@@ -167,8 +167,8 @@ Host 的 stderr 记在 `%USERPROFILE%\.dsh\tui-socks\`，锁在 `%USERPROFILE%\.
 
 Windows ConPTY 下的恢复状态尚未在本任务中做真机实测（**NOT_MEASURED**）；Linux/mock 结果
 不能代替 Windows 实测。完整状态表、八条精确 Host 的 Linux/Windows 验证边界见
-[session-recovery.md](session-recovery.md)。当前未发布 RC `0.9.2-rc.1` 的 Windows 手工验收卡（文件名沿用历史
-`windows-0.9.2-test-card.md`；其中旧 `0.9.2` 手工 tarball 是历史候选，未改名/重打为 RC）
+[session-recovery.md](session-recovery.md)。已发布预发布 `0.9.2-rc.1` 的 Windows 手工验收卡（文件名沿用历史
+`windows-0.9.2-test-card.md`；其中旧 `0.9.2` 手工 tarball 是历史候选，未改名/重打）
 含同 Host 重连 / Host 重启仅回读历史 / 身份不明待确认步骤；Windows 结果仍全部**待验证 /
 NOT_MEASURED**，本轮不重测 Windows。
 

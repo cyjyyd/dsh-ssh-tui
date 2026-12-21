@@ -2,44 +2,35 @@
 
 > 本文件是**规则**，不是建议。任何自动化助手、脚本或维护者在发版前都必须先读它。
 
-> **0.9.2-rc.1 发布候选（2026-12-20，待发布 / NOT_RELEASE / NOT_FROZEN）**：Owner
-> 批准准备 Relay 0.9.2-rc.1 发布流程，只做到待发布。tracked package identity 为
-> `0.9.2-rc.1`；现行 Stable 仍是 `0.9.1`（2026-12-15 发布，npm `latest` = `next` =
-> `0.9.1`），`0.9.0` 与 `0.9.1-rc.1` / `rc.2` / `rc.3` 是已发布历史；此前 `0.9.2` 是
-> 未发布开发候选身份，从未发布，旧 `0.9.2` 留存包保持原样、不改名/重打为 RC。发版说明
-> 草稿见 [release-notes-0.9.2-rc.1.md](release-notes-0.9.2-rc.1.md)。
+> **0.9.2 稳定版发布（2026-12-21）**：从已发布的 `0.9.2-rc.1` 转正，Stable 来源是
+> `release/relay-0.9.2-stable` 的冻结功能树（基线
+> `ab32a81ae7aba3296e8f346df8dc1720e7ca7aac`，即已发布 RC 的提交），不是 `main`。包版本
+> 改为 `0.9.2`，许可继承 `main` 的 MITNC-1.0（#131/#132：`LICENSE` 逐字节取
+> `origin/main:LICENSE`，`package.json` 与 `package-lock.json` 根 `license` 为
+> `SEE LICENSE IN LICENSE`，README 双语 License 段同步），产品代码、依赖、兼容窗口与 CI
+> 矩阵不变。发版说明见 [release-notes-0.9.2.md](release-notes-0.9.2.md)。
 >
-> **状态**：未冻结、未打 tag、未创建 GitHub Release、未执行 `npm publish`、未改
-> dist-tag、未合并 PR；等待 Owner 批准。
+> **发布门槛与顺序**：精确稳定 SHA 的完整 CI **17/17**（Linux 8 条 + Windows 8 条 +
+> `rc5-characterization`）全绿 → 单次打包且只发布已验的 `dsh-ssh-tui-0.9.2.tgz` 到 npm
+> `latest` → annotated tag `v0.9.2` 并推送 → GitHub 正式 Release（非 prerelease）附同一
+> tgz → 读回校验。任一红项保留证据并停，不自动 rerun、不发布、不重复 publish；不合并
+> PR #129 或新稳定 PR。
 >
-> **拟用 npm 预发布渠道**：只建议 `next`（`latest` 保持 `0.9.1`；正式版才上 `latest`）。
-> **剩余门槛**：Owner 明确批准 → 精确候选 SHA 的完整 CI 17/17 success（Linux 8 条 +
-> Windows 8 条 + `rc5-characterization`）→ 打 annotated tag `v0.9.2-rc.1` 并推送 →
-> 创建 GitHub Pre-release（`--prerelease`）→ `npm publish --tag next` → 读回校验 →
-> 更新发布回执。任一 CI 红项保留证据并停，不自动 rerun。
+> **发布后通道（读回）**：`latest` = `0.9.2`，`next` 保留 `0.9.2-rc.1`；已发布预发布
+> 历史 `0.9.1-rc.1` / `rc.2` / `rc.3` 与 `0.9.2-rc.1` 保留，不被重打/覆盖。独立
+> registry/asset 字节读回结果与工件哈希见交付回执与最终报告；完成前保持 HOLD，不把
+> 执行层回单当作独立字节验证。
 >
-> **发布 / 读回 / 回退步骤（只写在案，本准备单不执行）**：
-> 1. 发布：在 Owner 批准且精确 SHA 的 CI 全绿后，
->    `git tag -a v0.9.2-rc.1 -m "Relay 0.9.2-rc.1" <精确 SHA>` 并
->    `git push origin v0.9.2-rc.1`（推 tag 不触发 CI；复用该 SHA 的 PR #129 run）；
->    `gh release create v0.9.2-rc.1 --prerelease --title "v0.9.2-rc.1" --notes-file docs/release-notes-0.9.2-rc.1.md`
->    → `npm publish --tag next`（从干净精确 SHA 树或本准备单归档 tarball 发布；不改
->    `latest`）。
-> 2. 读回：`npm view dsh-ssh-tui dist-tags --registry https://registry.npmjs.org/ --json`
->    应为 `latest` = `0.9.1`、`next` = `0.9.2-rc.1`；
->    `npm view dsh-ssh-tui@0.9.2-rc.1 version dist.shasum dist.integrity --json` 应与本地
->    tarball 记录一致；重新下载 registry tarball 与本地
->    `.freeze/relay-0.9.2-rc.1-20261220/dsh-ssh-tui-0.9.2-rc.1.tgz` 逐字节比较。独立
->    registry/asset 字节读回完成前保持 HOLD。
-> 3. 回退：`latest` 始终未被 RC 修改；需要撤销 `next` 指向时执行
->    `npm dist-tag add dsh-ssh-tui@0.9.1 next`（回滚锚点 = 已发布 `0.9.1`），不删历史
->    预发布；GitHub Pre-release/tag 保留证据；`npm unpublish` 只可在 Owner 另行明确批准
->    后使用（同版本 24 小时内不可重用）。不得把 `latest` 指向 RC。
+> **历史准备记录（2026-12-20，已发布为预发布历史）**：`0.9.2-rc.1` 于 2026-12-20 发布为
+> GitHub Pre-release 与 npm `next`（`latest` 当时保持 `0.9.1`），发版准备说明见
+> [release-notes-0.9.2-rc.1.md](release-notes-0.9.2-rc.1.md)。当时记录的回退锚点为
+> `npm dist-tag add dsh-ssh-tui@0.9.1 next`，已发布 RC 的 tag/包/Release 与
+> `next` 历史保留、不覆盖、不 unpublish。
 >
 > **验证边界**：本地 typecheck / 测试 / `npm pack` / 隔离 DSH `0.3.0-rc.3` 安装、启动与
-> 恢复三态烟测结果见本准备单交付回报与任务日志；完整 CI 由精确 RC SHA 的 PR #129 run
-> 记录。真实 Windows / ConPTY 手工验收仍为**待验证 / NOT_MEASURED**（本轮不重测 Windows）；
-> Linux/mock 结果不构成 Windows 通过结论。
+> 恢复三态烟测结果见交付回报与任务日志；完整 CI 由精确稳定 SHA 的新 DO NOT MERGE PR
+> run 记录。真实 Windows / ConPTY 手工验收仍为**待验证 / NOT_MEASURED**（本轮不重测
+> Windows）；Linux/mock 结果不构成 Windows 通过结论。
 
 > **0.9.1 稳定版发布（2026-12-15）**：从已发布的 `0.9.1-rc.3` 转正。包版本改为
 > `0.9.1`，产品代码不变（不包含 `0.9.2` 或任何运行时改动）；正式 tag `v0.9.1`（tag
@@ -55,7 +46,7 @@
 > 未发布开发候选，从未发布；2026-12-20 起统一为未发布 RC `0.9.2-rc.1`（见顶部）。仍不
 > 创建 tag / GitHub Release / npm 版本，不改 dist-tag；发布事务由单独授权的发布单执行。
 
-> **0.9.2 开发线（`dev/relay-0.9.2`，当前未发布 RC `0.9.2-rc.1`）**：只做会话恢复体验
+> **0.9.2 开发线（`dev/relay-0.9.2`，当时未发布 RC `0.9.2-rc.1`；后于 2026-12-20 发布为预发布历史）**：只做会话恢复体验
 > 修复，不创建 tag / GitHub Release / npm 版本，不改 dist-tag。`0.9.1` 已于 2026-12-15
 > 发布为 Stable（`latest` / `next` 均为 `0.9.1`），`0.9.0` 为上一 Stable，`0.9.1-rc.1` /
 > `rc.2` / `rc.3` 为已发布预发布历史；tracked package identity 为未发布 RC

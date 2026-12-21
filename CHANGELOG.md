@@ -12,16 +12,42 @@
 
 ---
 
-## 0.9.2-rc.1 — 发布候选（未冻结 / 未发布）
+## 0.9.2 — 稳定版（2026-12-21）
 
-> 仅开发分支 `dev/relay-0.9.2`；现行 Stable 是 `0.9.1`（2026-12-15 发布，
-> `latest` / `next` 均为 `0.9.1`），`0.9.0` 是上一 Stable，`0.9.1-rc.1` / `rc.2` / `rc.3`
-> 为已发布预发布历史。当前未发布 RC 的 tracked package identity 为 `0.9.2-rc.1`
-> （2026-12-20 由未发布开发候选 `0.9.2` 统一；`0.9.2` 从未发布）。
-> 本线不创建 tag / GitHub Release / npm 版本，不改 dist-tag；拟在获批后只发布到 npm
-> `next`，`latest` 保持 `0.9.1`。完整状态定义与 Host 验证边界见
-> [docs/session-recovery.md](docs/session-recovery.md)；发版草稿见
-> [docs/release-notes-0.9.2-rc.1.md](docs/release-notes-0.9.2-rc.1.md)。
+发版说明：[docs/release-notes-0.9.2.md](docs/release-notes-0.9.2.md)。
+
+`0.9.2` 于 2026-12-21 从已发布的 `0.9.2-rc.1` 转正，Stable 来源为
+`release/relay-0.9.2-stable`（冻结功能树基线 `ab32a81ae7aba3296e8f346df8dc1720e7ca7aac`，
+不是 `main`）。产品运行时代码、依赖、兼容窗口（八条精确 Host）与 CI 矩阵不变；只改版本、
+MITNC-1.0 许可与发布材料。发布门槛为精确稳定 SHA 的完整 CI 17/17（Linux 8 + Windows 8 + `rc5-characterization`）全绿；通过后仅发布已验 tgz 到 npm `latest`，建 annotated tag
+`v0.9.2` 与 GitHub 正式 Release（附同一 tgz）。发布读回与独立字节校验见交付回执与
+`.dispatch/RELAY-092-STABLE-RESUME-REPORT.md`，独立字节读回完成前保持 HOLD。
+
+### Changed
+
+- **版本身份**：`package.json` 与 `package-lock.json` 根版本 `0.9.2-rc.1` → `0.9.2`；
+  `dsh.compatibility.dsh`、根 peer 与 `dshReleases` 保持八条精确 Host 并集不变，不新增
+  Host（窗口之外的未准入版本一律 `NOT_ADMITTED`）。
+- **许可继承 MITNC-1.0**：`LICENSE` 逐字节替换为 `origin/main:LICENSE`（#131 / #132）；
+  `package.json` / `package-lock.json` 根 `license` → `SEE LICENSE IN LICENSE`；README
+  双语 License 段同步，保留此前授予的 MIT 与第三方条款。
+- **发布材料**：新增 `docs/release-notes-0.9.2.md`；`docs/release.md` 顶部记录稳定版发布；
+  README 双语与 `docs/windows.md` / `docs/session-recovery.md` 更新当前 Stable=`0.9.2`、
+  `0.9.2-rc.1` 为已发布预发布历史、`latest` = `0.9.2` 且 `next` 保留 `0.9.2-rc.1`；
+  quickstart 固定 `dsh-ssh-tui@0.9.2`。
+
+### Docs
+
+- `0.9.2-rc.1` 于 2026-12-20 已发布为 GitHub Pre-release 与 npm `next`（`latest` 当时保持
+  `0.9.1`），保留为已发布预发布历史，不重打/覆盖；旧 `0.9.2` 开发候选留存包保持原样。
+
+## 0.9.2-rc.1 — 已发布预发布 / 历史（2026-12-20）
+
+> `0.9.2-rc.1` 于 2026-12-20 发布为 GitHub Pre-release 与 npm dist-tag `next`（`latest`
+> 当时保持 `0.9.1`），随后由 2026-12-21 的 `0.9.2` Stable 转正。以下保留 RC 准备阶段
+> 记录（当时时间点的未发布/拟上 `next` 描述为历史）；已发布工件、tag 与 Release 不改写。
+> 完整状态定义与 Host 验证边界见 [docs/session-recovery.md](docs/session-recovery.md)；
+> RC 发版准备说明见 [docs/release-notes-0.9.2-rc.1.md](docs/release-notes-0.9.2-rc.1.md)。
 
 ### Added
 

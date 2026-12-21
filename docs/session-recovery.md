@@ -1,15 +1,16 @@
-# 会话恢复状态（0.9.2-rc.1 候选线）
+# 会话恢复状态（0.9.2 稳定版线）
 
-本文档说明 0.9.2 开发线（`dev/relay-0.9.2`）在 Picker 与恢复启动状态中引入的会话恢复
-分类。它只改变**恢复体验与提示**：不改变锁协议、idle-exit、Host 生命周期、诊断格式或
-Host 兼容窗口。本仓库跟踪的 package identity 是尚未发布的 `0.9.2-rc.1`（2026-12-20
-由未发布开发候选 `0.9.2` 统一；`0.9.2` 从未发布）；`0.9.2-rc.1` 仍是未冻结、未发布 RC，
-不创建 tag / GitHub Release / npm 版本，不改 dist-tag（`0.9.1` 已于 2026-12-15 发布为
-现行 Stable，npm `latest` = `next` = `0.9.1`；`0.9.0` 与 `0.9.1-rc.1` / `rc.2` / `rc.3`
-是已发布历史）。旧 Windows 真机手工验收候选 tarball 的 `0.9.2` 标注是历史本地候选，
-不是本 RC 产物，也未改名/重打为 RC（见
-[windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)）；本 RC 的 Windows 结果仍待
-验证，本轮不重测 Windows。
+本文档说明 0.9.2 线在 Picker 与恢复启动状态中引入的会话恢复分类。它只改变**恢复体验
+与提示**：不改变锁协议、idle-exit、Host 生命周期、诊断格式或 Host 兼容窗口。本仓库
+tracked package identity 已于 2026-12-21 随 `0.9.2` 稳定版转正为 `0.9.2`（来源是
+`release/relay-0.9.2-stable`，从已发布预发布 `0.9.2-rc.1` 转正；`0.9.2-rc.1` 于
+2026-12-20 发布为 GitHub Pre-release 与 npm `next`，是已发布预发布历史；此前 `0.9.2`
+开发候选身份从未发布）。当前已发布 Stable 是 `0.9.2`（2026-12-21，`latest` = `0.9.2`，
+`next` 保留 `0.9.2-rc.1`）；`0.9.1` 是上一 Stable（2026-12-15，六条精确 Host），
+`0.9.0` 与 `0.9.1-rc.1` / `rc.2` / `rc.3` 是已发布历史。旧 Windows 真机手工验收候选
+tarball 的 `0.9.2` 标注是历史本地候选，不是本版产物，也未改名/重打（见
+[windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)）；Windows 结果仍待验证，本轮
+不重测 Windows。
 
 ## 1. 四种 Picker 状态
 

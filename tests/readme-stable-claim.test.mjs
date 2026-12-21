@@ -1,20 +1,21 @@
 // DEV091-INSTALL.I1: the published-state and pinned-quickstart contract.
 //
 // 0.9.0 was published on 2026-11-26; 0.9.1-rc.1 (2026-12-07), 0.9.1-rc.2
-// (2026-12-12) and 0.9.1-rc.3 (2026-12-13) were published as GitHub
-// Pre-releases. 0.9.1 was published stable on 2026-12-15 (GitHub Release + npm;
-// latest = next = 0.9.1); 0.9.2-rc.1 is the current unreleased RC (the earlier
-// 0.9.2 development candidate identity was never published). The old
-// contract in this file pinned 0.8.6/0.9.0 as current stable and called later
-// releases unpublished; that state is historical. The oracle below is
+// (2026-12-12), 0.9.1-rc.3 (2026-12-13) and 0.9.2-rc.1 (2026-12-20) were
+// published as GitHub Pre-releases. 0.9.1 was published stable on 2026-12-15
+// (GitHub Release + npm; latest = next = 0.9.1). 0.9.2 was published stable on
+// 2026-12-21 (latest = 0.9.2; next remains 0.9.2-rc.1); the earlier 0.9.2
+// development candidate identity was never published. The old contract in
+// this file pinned 0.8.6/0.9.0 (and later 0.9.1) as current stable and called
+// later releases unpublished; that state is historical. The oracle below is
 // deterministic: it reads repository files and compares them with fixed
 // release fixtures captured from official readbacks. It never performs a
 // network request, so a mutable npm dist-tag or GitHub response cannot change
 // the result of a test run.
 //
 // The release-claim matcher uses full version identities. A prefix match would
-// either reject the published `0.9.1-rc.3` or accept an unpublished `0.9.2-rc.1`
-// stable claim; the positive/negative controls pin both directions.
+// either reject the published `0.9.2-rc.1` or accept an unpublished
+// `0.9.2-rc.2` / `0.9.3` claim; the positive/negative controls pin both directions.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -22,31 +23,29 @@ import { readFileSync } from 'node:fs';
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
 
-// Fixed release evidence read back from GitHub/npm on 2026-12-19:
-// 0.9.1 stable (2026-12-15, GitHub Release id 483055605; npm published
-// 2026-12-15T10:45:36Z) and the published prerelease history.
+// Fixed release evidence: 0.9.2 stable (2026-12-21; latest = 0.9.2,
+// next = 0.9.2-rc.1), published prerelease 0.9.2-rc.1 (2026-12-20), and the
+// immutable 0.9.1 stable / older readback history.
 const RELEASE = Object.freeze({
-  version: '0.9.1',
-  date: '2026-12-15',
-  previousStable: '0.9.0',
+  version: '0.9.2',
+  date: '2026-12-21',
+  previousStable: '0.9.1',
+  olderStable: '0.9.0',
   historicalPrerelease: '0.9.0-rc.1',
-  futureVersion: '0.9.2-rc.1',
-  githubReleaseId: '483055605',
-  tag: 'v0.9.1',
-  tagObject: 'd566d749c4e6b4a5ec68fdc4f56cfb7b7ecb7f3c',
-  commit: '7133e6164f68f6d01f424321fb870c470b0a20bb',
-  githubPublishedAt: '2026-12-15T10:40:50Z',
-  npmPublishedAt: '2026-12-15T10:45:36.308Z',
-  npmShasum: 'fd502142165795b736dfdf214afe267930505a84',
-  npmIntegrity:
-    'sha512-Y6y9K9d5kzcl/4uDBsCCF7XImjQ9A3ZttCmfhVF02q45RDeTGkL8Vll+pPkLLcs0DjXLKaSwS53HUg4S/A35PQ==',
-  latestAtReadback: '0.9.1',
-  nextAtReadback: '0.9.1',
-  publishedPrereleases: Object.freeze(['0.9.1-rc.1', '0.9.1-rc.2', '0.9.1-rc.3']),
-  publishedPrerelease: '0.9.1-rc.3',
-  prereleaseDate: '2026-12-13',
-  latestAtPrereleaseReadback: '0.9.0',
-  nextAtPrereleaseReadback: '0.9.1-rc.3',
+  currentPrerelease: '0.9.2-rc.1',
+  latestAtReadback: '0.9.2',
+  nextAtReadback: '0.9.2-rc.1',
+  publishedPrereleases: Object.freeze(['0.9.1-rc.1', '0.9.1-rc.2', '0.9.1-rc.3', '0.9.2-rc.1']),
+  publishedPrerelease: '0.9.2-rc.1',
+  prereleaseDate: '2026-12-20',
+  latestAtPrereleaseReadback: '0.9.1',
+  nextAtPrereleaseReadback: '0.9.2-rc.1',
+  historicalStableDate: '2026-12-15',
+  latestAtHistoricalStableReadback: '0.9.1',
+  nextAtHistoricalStableReadback: '0.9.1',
+  historicalPrereleaseDate: '2026-12-13',
+  latestAtHistoricalPrereleaseReadback: '0.9.0',
+  nextAtHistoricalPrereleaseReadback: '0.9.1-rc.3',
   rc1Date: '2026-12-07',
   latestAtRc1Readback: '0.9.0',
   nextAtRc1Readback: '0.9.1-rc.1',
@@ -55,8 +54,9 @@ const RELEASE = Object.freeze({
   nodeFloor: '24.9.0',
 });
 
-// 0.9.2-rc.1 declares eight Hosts: 0.9.1-rc.3 dropped the 0.2.0 and 0.2.1 lines
-// and added upstream's 0.3.0-rc.1 line; the 0.9.2 line adds 0.3.0-rc.2 / rc.3.
+// 0.9.2 declares the same eight Hosts as 0.9.2-rc.1: 0.9.1-rc.3 dropped the
+// 0.2.0 and 0.2.1 lines and added upstream's 0.3.0-rc.1 line; the 0.9.2 line
+// adds 0.3.0-rc.2 / rc.3.
 const HOSTS = Object.freeze([
   '0.2.2-rc.1',
   '0.2.2-rc.2',
@@ -76,15 +76,19 @@ function firstFence(text) {
 }
 
 // Full identities only. `(?![\w.-])` keeps `v0.9.2` from matching a longer
-// prerelease, while the rc.4 / 0.9.2 / 0.9.2-rc.1 rules reject claims that no authorized
-// publication supports: rc.1, rc.2, rc.3 and the 0.9.1 stable are published.
+// prerelease, while the rc.4 / rc.2 / 0.9.3 rules reject claims that no
+// authorized publication supports: 0.9.2 stable, 0.9.2-rc.1 and the prior
+// published identities are real.
 const UNAUTHORIZED_RELEASE_CLAIMS = Object.freeze([
   /releases\/tag\/v0\.9\.1-rc\.4(?![\w.-])/u,
   /dsh-ssh-tui@0\.9\.1-rc\.4(?![\w.-])/u,
   /(?<![\w.-])v0\.9\.1-rc\.4(?![\w.-])/u,
-  /releases\/tag\/v0\.9\.2(?:-rc\.1)?(?![\w.-])/u,
-  /dsh-ssh-tui@0\.9\.2(?:-rc\.1)?(?![\w.-])/u,
-  /(?<![\w.-])v0\.9\.2(?:-rc\.1)?(?![\w.-])/u,
+  /releases\/tag\/v0\.9\.2-rc\.2(?![\w.-])/u,
+  /dsh-ssh-tui@0\.9\.2-rc\.2(?![\w.-])/u,
+  /(?<![\w.-])v0\.9\.2-rc\.2(?![\w.-])/u,
+  /releases\/tag\/v0\.9\.3(?:-rc\.\d+)?(?![\w.-])/u,
+  /dsh-ssh-tui@0\.9\.3(?:-rc\.\d+)?(?![\w.-])/u,
+  /(?<![\w.-])v0\.9\.3(?:-rc\.\d+)?(?![\w.-])/u,
 ]);
 
 function assertNoUnauthorizedReleaseClaims(name, text) {
@@ -162,8 +166,13 @@ function assertReadbackStatus(name, text, expected) {
 function assertPublishedStateZh(text) {
   assert.match(
     text,
-    /当前已发布的稳定版是 `0\.9\.1`（2026-12-15）/,
-    'README.md must name 0.9.1 (2026-12-15) as the current published stable',
+    /当前已发布的稳定版是 `0\.9\.2`（2026-12-21）/,
+    'README.md must name 0.9.2 (2026-12-21) as the current published stable',
+  );
+  assert.match(
+    text,
+    /`0\.9\.1`（2026-12-15[^\n]{0,80}(?:历史|historical)/,
+    'README.md must mark 0.9.1 (2026-12-15) as historical, not current',
   );
   assert.match(
     text,
@@ -195,13 +204,33 @@ function assertPublishedStateZh(text) {
   );
   assert.match(
     text,
-    /`0\.9\.2-rc\.1`[^\n]{0,100}(?:尚未发布|未发布)/,
-    'README.md must mark 0.9.2-rc.1 as unreleased',
+    /`0\.9\.2-rc\.1`[^\n]{0,100}已发布/,
+    'README.md must mark 0.9.2-rc.1 as published prerelease history',
+  );
+  assert.match(
+    text,
+    /releases\/tag\/v0\.9\.2(?![\w.-])/u,
+    'README.md must link the published v0.9.2 stable release',
+  );
+  assert.match(
+    text,
+    /releases\/tag\/v0\.9\.2-rc\.1(?![\w.-])/u,
+    'README.md must link the published v0.9.2-rc.1 prerelease',
   );
   assert.match(
     text,
     /package identity[^\n]{0,40}`0\.9\.2-rc\.1`/,
-    'README.md must name 0.9.2-rc.1 as the current candidate package identity',
+    'README.md must name 0.9.2-rc.1 as the published prerelease package identity',
+  );
+  assert.match(
+    text,
+    /`0\.9\.2` Stable 的 package identity 为 `0\.9\.2`/,
+    'README.md must name 0.9.2 as the current stable package identity',
+  );
+  assert.match(
+    text,
+    /已发布 `0\.9\.2-rc\.1` 的 package identity 保持 `0\.9\.2-rc\.1`/,
+    'README.md must say the published 0.9.2-rc.1 package identity stays 0.9.2-rc.1',
   );
   assert.match(
     text,
@@ -217,6 +246,16 @@ function assertPublishedStateZh(text) {
     date: RELEASE.prereleaseDate,
     latest: RELEASE.latestAtPrereleaseReadback,
     next: RELEASE.nextAtPrereleaseReadback,
+  });
+  assertReadbackStatus('README.md', text, {
+    date: RELEASE.historicalStableDate,
+    latest: RELEASE.latestAtHistoricalStableReadback,
+    next: RELEASE.nextAtHistoricalStableReadback,
+  });
+  assertReadbackStatus('README.md', text, {
+    date: RELEASE.historicalPrereleaseDate,
+    latest: RELEASE.latestAtHistoricalPrereleaseReadback,
+    next: RELEASE.nextAtHistoricalPrereleaseReadback,
   });
   assertReadbackStatus('README.md', text, {
     date: RELEASE.rc1Date,
@@ -245,6 +284,16 @@ function assertPublishedStateZh(text) {
     text,
     /当前已发布的稳定版是 `0\.9\.0`/,
     'README.md still calls 0.9.0 the current published stable',
+  );
+  assert.doesNotMatch(
+    text,
+    /当前已发布的稳定版是 `0\.9\.1`/,
+    'README.md still calls 0.9.1 the current published stable',
+  );
+  assert.doesNotMatch(
+    text,
+    /`0\.9\.2-rc\.1`[^\n]{0,100}(?:尚未发布|未发布)/,
+    'README.md still marks 0.9.2-rc.1 unreleased',
   );
   assert.doesNotMatch(
     text,
@@ -277,8 +326,13 @@ function assertPublishedStateZh(text) {
 function assertPublishedStateEn(text) {
   assert.match(
     text,
-    /current published stable release is `0\.9\.1` \(2026-12-15[,)]/i,
-    'README.en.md must name 0.9.1 (2026-12-15) as the current published stable',
+    /current published stable release is `0\.9\.2` \(2026-12-21[,)]/i,
+    'README.en.md must name 0.9.2 (2026-12-21) as the current published stable',
+  );
+  assert.match(
+    text,
+    /`0\.9\.1`[^\n]{0,80}(?:historical|previous stable)/i,
+    'README.en.md must mark 0.9.1 (2026-12-15) as historical, not current',
   );
   assert.match(
     text,
@@ -305,18 +359,38 @@ function assertPublishedStateEn(text) {
   }
   assert.match(
     text,
-    /`0\.9\.1-rc\.3`[^\n]{0,60}were published/i,
+    /`0\.9\.1-rc\.3`[^\n]{0,80}were published/i,
     'README.en.md must mark the 0.9.1-rc.3 prerelease as published',
   );
   assert.match(
     text,
-    /`0\.9\.2-rc\.1`[^\n]{0,120}(?:unreleased|not yet published|future)/i,
-    'README.en.md must mark 0.9.2-rc.1 unreleased',
+    /`0\.9\.2-rc\.1`[^\n]{0,120}(?:were published|published)/i,
+    'README.en.md must mark 0.9.2-rc.1 as published prerelease history',
+  );
+  assert.match(
+    text,
+    /releases\/tag\/v0\.9\.2(?![\w.-])/u,
+    'README.en.md must link the published v0.9.2 stable release',
+  );
+  assert.match(
+    text,
+    /releases\/tag\/v0\.9\.2-rc\.1(?![\w.-])/u,
+    'README.en.md must link the published v0.9.2-rc.1 prerelease',
   );
   assert.match(
     text,
     /package identity[^\n]{0,50}`0\.9\.2-rc\.1`/i,
-    'README.en.md must name 0.9.2-rc.1 as the current candidate package identity',
+    'README.en.md must name 0.9.2-rc.1 as the published prerelease package identity',
+  );
+  assert.match(
+    text,
+    /`0\.9\.2` stable package identity is `0\.9\.2`/i,
+    'README.en.md must name 0.9.2 as the current stable package identity',
+  );
+  assert.match(
+    text,
+    /published `0\.9\.2-rc\.1` package identity stays `0\.9\.2-rc\.1`/i,
+    'README.en.md must say the published 0.9.2-rc.1 package identity stays 0.9.2-rc.1',
   );
   assert.match(
     text,
@@ -332,6 +406,16 @@ function assertPublishedStateEn(text) {
     date: RELEASE.prereleaseDate,
     latest: RELEASE.latestAtPrereleaseReadback,
     next: RELEASE.nextAtPrereleaseReadback,
+  });
+  assertReadbackStatus('README.en.md', text, {
+    date: RELEASE.historicalStableDate,
+    latest: RELEASE.latestAtHistoricalStableReadback,
+    next: RELEASE.nextAtHistoricalStableReadback,
+  });
+  assertReadbackStatus('README.en.md', text, {
+    date: RELEASE.historicalPrereleaseDate,
+    latest: RELEASE.latestAtHistoricalPrereleaseReadback,
+    next: RELEASE.nextAtHistoricalPrereleaseReadback,
   });
   assertReadbackStatus('README.en.md', text, {
     date: RELEASE.rc1Date,
@@ -359,6 +443,16 @@ function assertPublishedStateEn(text) {
     text,
     /current published stable release is `0\.9\.0`/i,
     'README.en.md still calls 0.9.0 the current published stable',
+  );
+  assert.doesNotMatch(
+    text,
+    /current published stable release is `0\.9\.1`/i,
+    'README.en.md still calls 0.9.1 the current published stable',
+  );
+  assert.doesNotMatch(
+    text,
+    /`0\.9\.2-rc\.1`[^\n]{0,120}(?:unreleased|not yet published|future)/i,
+    'README.en.md still marks 0.9.2-rc.1 unreleased',
   );
   assert.doesNotMatch(
     text,
@@ -453,7 +547,7 @@ function assertPinnedQuickstart(name, text) {
   }
 }
 
-test('READMEs publish 0.9.1 as current stable and keep 0.9.0 / 0.8.6 / rc.1 historical', () => {
+test('READMEs publish 0.9.2 as current stable and keep 0.9.1 / 0.9.0 / 0.8.6 / rc.1 historical', () => {
   const zh = read('README.md');
   const en = read('README.en.md');
 
@@ -474,29 +568,42 @@ test('READMEs publish 0.9.1 as current stable and keep 0.9.0 / 0.8.6 / rc.1 hist
 
   // The fixture itself is the release identity, not whatever the package under
   // test happens to contain: a local version bump cannot make the docs "right".
-  assert.equal(RELEASE.version, '0.9.1');
-  assert.equal(RELEASE.date, '2026-12-15');
-  assert.equal(RELEASE.previousStable, '0.9.0');
+  assert.equal(RELEASE.version, '0.9.2');
+  assert.equal(RELEASE.date, '2026-12-21');
+  assert.equal(RELEASE.previousStable, '0.9.1');
+  assert.equal(RELEASE.olderStable, '0.9.0');
   assert.equal(RELEASE.historicalPrerelease, '0.9.0-rc.1');
-  assert.equal(RELEASE.futureVersion, '0.9.2-rc.1');
-  assert.equal(RELEASE.tag, 'v0.9.1');
-  assert.equal(RELEASE.commit, '7133e6164f68f6d01f424321fb870c470b0a20bb');
-  assert.equal(RELEASE.publishedPrerelease, '0.9.1-rc.3');
+  assert.equal(RELEASE.currentPrerelease, '0.9.2-rc.1');
+  assert.equal(RELEASE.latestAtReadback, '0.9.2');
+  assert.equal(RELEASE.nextAtReadback, '0.9.2-rc.1');
+  assert.equal(RELEASE.publishedPrerelease, '0.9.2-rc.1');
+  assert.equal(RELEASE.prereleaseDate, '2026-12-20');
+  assert.equal(RELEASE.latestAtPrereleaseReadback, '0.9.1');
+  assert.equal(RELEASE.nextAtPrereleaseReadback, '0.9.2-rc.1');
   assert.deepEqual(
     [...RELEASE.publishedPrereleases],
-    ['0.9.1-rc.1', '0.9.1-rc.2', '0.9.1-rc.3'],
+    ['0.9.1-rc.1', '0.9.1-rc.2', '0.9.1-rc.3', '0.9.2-rc.1'],
   );
 });
 
-test('READMEs distinguish the immutable 0.9.1 release from the unreleased 0.9.2-rc.1 candidate', () => {
+test('READMEs distinguish the published 0.9.2 stable from the published 0.9.2-rc.1 prerelease and historical 0.9.1', () => {
   const failures = [];
   for (const name of ['README.md', 'README.en.md']) {
     const text = read(name);
     try {
-      assert.ok(text.includes(RELEASE.futureVersion), `${name} must name the unreleased 0.9.2-rc.1 candidate`);
+      assert.ok(text.includes(RELEASE.currentPrerelease), `${name} must name the published 0.9.2-rc.1 prerelease`);
+      assert.ok(
+        text.includes(`\`${RELEASE.previousStable}\``),
+        `${name} must keep the historical 0.9.1 identity`,
+      );
       assert.ok(
         text.includes(`\`${RELEASE.version}\``),
-        `${name} must keep the immutable 0.9.1 identity`,
+        `${name} must keep the current 0.9.2 identity`,
+      );
+      assert.match(
+        text,
+        /releases\/tag\/v0\.9\.2(?![\w.-])/u,
+        `${name} must link the published v0.9.2 stable release`,
       );
       for (const rc of RELEASE.publishedPrereleases) {
         assert.ok(text.includes(rc), `${name} must record the published ${rc} prerelease`);
@@ -511,9 +618,11 @@ test('READMEs distinguish the immutable 0.9.1 release from the unreleased 0.9.2-
 
 test('release-claim oracle accepts the published RCs and rejects unpublished versions by full identity', () => {
   const published = [
-    'Published RCs: [v0.9.1-rc.1](https://example.invalid/releases/tag/v0.9.1-rc.1) / [v0.9.1-rc.2](https://example.invalid/releases/tag/v0.9.1-rc.2) / [v0.9.1-rc.3](https://example.invalid/releases/tag/v0.9.1-rc.3).',
+    'Published RCs: [v0.9.1-rc.1](https://example.invalid/releases/tag/v0.9.1-rc.1) / [v0.9.1-rc.2](https://example.invalid/releases/tag/v0.9.1-rc.2) / [v0.9.1-rc.3](https://example.invalid/releases/tag/v0.9.1-rc.3) / [v0.9.2-rc.1](https://example.invalid/releases/tag/v0.9.2-rc.1).',
     'Install dsh-ssh-tui@0.9.1-rc.3 from next; latest stays 0.9.0.',
     'Published stable: [v0.9.1](https://example.invalid/releases/tag/v0.9.1); latest = next = 0.9.1.',
+    'Install dsh-ssh-tui@0.9.2-rc.1 from next; latest = 0.9.2.',
+    'Published stable: [v0.9.2](https://example.invalid/releases/tag/v0.9.2); latest = 0.9.2, next = 0.9.2-rc.1.',
   ].join('\n');
   assert.doesNotThrow(
     () => assertNoUnauthorizedReleaseClaims('published-rcs-fixture', published),
@@ -523,12 +632,12 @@ test('release-claim oracle accepts the published RCs and rejects unpublished ver
   for (const [label, fixture] of [
     ['rc4-tag', 'see releases/tag/v0.9.1-rc.4'],
     ['rc4-install', 'install dsh-ssh-tui@0.9.1-rc.4'],
-    ['next-line-tag', 'see releases/tag/v0.9.2'],
-    ['next-line-short-tag', 'see v0.9.2'],
-    ['next-line-install', 'install dsh-ssh-tui@0.9.2'],
-    ['rc1-tag', 'see releases/tag/v0.9.2-rc.1'],
-    ['rc1-short-tag', 'see v0.9.2-rc.1'],
-    ['rc1-install', 'install dsh-ssh-tui@0.9.2-rc.1'],
+    ['rc2-tag', 'see releases/tag/v0.9.2-rc.2'],
+    ['rc2-short-tag', 'see v0.9.2-rc.2'],
+    ['rc2-install', 'install dsh-ssh-tui@0.9.2-rc.2'],
+    ['next-line-tag', 'see releases/tag/v0.9.3'],
+    ['next-line-short-tag', 'see v0.9.3'],
+    ['next-line-install', 'install dsh-ssh-tui@0.9.3'],
   ]) {
     assert.throws(
       () => assertNoUnauthorizedReleaseClaims(`${label}-fixture`, fixture),
@@ -546,6 +655,16 @@ test('release-claim oracle accepts the published RCs and rejects unpublished ver
     'readback-shared',
     '2026-12-15 readback: latest / next both 0.9.1',
     { date: '2026-12-15', latest: '0.9.1', next: '0.9.1' },
+  ));
+  assert.doesNotThrow(() => assertReadbackStatus(
+    'readback-stable-092',
+    '2026-12-21 readback: latest = 0.9.2, next = 0.9.2-rc.1',
+    { date: '2026-12-21', latest: '0.9.2', next: '0.9.2-rc.1' },
+  ));
+  assert.doesNotThrow(() => assertReadbackStatus(
+    'readback-rc1-092',
+    '2026-12-20 readback: latest stays 0.9.1, next points at 0.9.2-rc.1',
+    { date: '2026-12-20', latest: '0.9.1', next: '0.9.2-rc.1' },
   ));
 
   // Independent RED 1: latest and next are swapped.
@@ -577,6 +696,25 @@ test('release-claim oracle accepts the published RCs and rejects unpublished ver
     ),
     /must bind next to 0\.9\.1-rc\.3/,
     'a correct value in a note must not rescue a wrong next',
+  );
+  // Independent RED 4: the stable 0.9.2 and the prerelease 0.9.2-rc.1 are not interchangeable.
+  assert.throws(
+    () => assertReadbackStatus(
+      'readback-092-swapped',
+      '2026-12-21 readback: latest 0.9.2-rc.1, next 0.9.2',
+      { date: '2026-12-21', latest: '0.9.2', next: '0.9.2-rc.1' },
+    ),
+    /must bind latest to 0\.9\.2/,
+    'a swapped latest/next pair for 0.9.2 must be rejected',
+  );
+  assert.throws(
+    () => assertReadbackStatus(
+      'readback-092-rc10',
+      '2026-12-21 readback: latest 0.9.2, next 0.9.2-rc.10',
+      { date: '2026-12-21', latest: '0.9.2', next: '0.9.2-rc.1' },
+    ),
+    /must bind next to 0\.9\.2-rc\.1/,
+    'a longer 0.9.2-rc.10 must not satisfy 0.9.2-rc.1',
   );
 });
 
@@ -626,11 +764,11 @@ test('the published-state oracle rejects old current-stable and unreleased-line 
 
   assert.throws(
     () => assertPublishedStateZh(oldZh),
-    /must name 0\.9\.1 \(2026-12-15\) as the current published stable/,
+    /must name 0\.9\.2 \(2026-12-21\) as the current published stable/,
   );
   assert.throws(
     () => assertPublishedStateEn(oldEn),
-    /must name 0\.9\.1 \(2026-12-15\) as the current published stable/,
+    /must name 0\.9\.2 \(2026-12-21\) as the current published stable/,
   );
 
   const staleZh = [
@@ -643,11 +781,22 @@ test('the published-state oracle rejects old current-stable and unreleased-line 
   ].join('\n');
   assert.throws(
     () => assertPublishedStateZh(staleZh),
-    /must name 0\.9\.1 \(2026-12-15\) as the current published stable/,
+    /must name 0\.9\.2 \(2026-12-21\) as the current published stable/,
   );
   assert.throws(
     () => assertPublishedStateEn(staleEn),
-    /must name 0\.9\.1 \(2026-12-15\) as the current published stable/,
+    /must name 0\.9\.2 \(2026-12-21\) as the current published stable/,
+  );
+
+  const stale091Zh = '当前已发布的稳定版是 `0.9.1`（2026-12-15），覆盖六条精确 Host。';
+  const stale091En = 'The current published stable release is `0.9.1` (2026-12-15), covering six exact Hosts.';
+  assert.throws(
+    () => assertPublishedStateZh(stale091Zh),
+    /must name 0\.9\.2 \(2026-12-21\) as the current published stable/,
+  );
+  assert.throws(
+    () => assertPublishedStateEn(stale091En),
+    /must name 0\.9\.2 \(2026-12-21\) as the current published stable/,
   );
 });
 
@@ -657,7 +806,7 @@ test('the quickstart oracle rejects an unpinned Host and forced peer bypass', ()
     'node --version                    # >= 24.9.0',
     'npm i -g @deepseek-ai/dsh',
     'dsh --version',
-    'dsh plugin --profile tui add dsh-ssh-tui@0.9.1',
+    'dsh plugin --profile tui add dsh-ssh-tui@0.9.2',
     'dsh --profile tui',
     '```',
     'Any newer Host is NOT_ADMITTED.',
@@ -667,7 +816,7 @@ test('the quickstart oracle rejects an unpinned Host and forced peer bypass', ()
     'node --version                    # >= 24.9.0',
     'npm i -g @deepseek-ai/dsh@0.2.2-rc.5',
     'dsh --version',
-    'dsh plugin --profile tui add dsh-ssh-tui@0.9.1 --force',
+    'dsh plugin --profile tui add dsh-ssh-tui@0.9.2 --force',
     'dsh --profile tui',
     '```',
     'Any newer Host is NOT_ADMITTED.',
