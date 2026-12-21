@@ -43,6 +43,13 @@ jobs:
         dsh: ["0.2.2-rc.5", "0.2.2-rc.4", "0.2.2-rc.3", "0.2.2-rc.2", "0.2.2-rc.1", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 9bd47595e77ed1f1000fc025c08b67f5e26837b7
+      - name: Verify pinned checkout SHA
+        run: |
+          actual=$(git rev-parse HEAD)
+          echo "PINNED_CHECKOUT_HEAD=$actual"
+          test "$actual" = "9bd47595e77ed1f1000fc025c08b67f5e26837b7"
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -208,6 +215,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 9bd47595e77ed1f1000fc025c08b67f5e26837b7
+      - name: Verify pinned checkout SHA
+        run: |
+          actual=$(git rev-parse HEAD)
+          echo "PINNED_CHECKOUT_HEAD=$actual"
+          test "$actual" = "9bd47595e77ed1f1000fc025c08b67f5e26837b7"
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -240,6 +254,14 @@ jobs:
         dsh: ["0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 9bd47595e77ed1f1000fc025c08b67f5e26837b7
+      - name: Verify pinned checkout SHA
+        shell: pwsh
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          Write-Host "PINNED_CHECKOUT_HEAD=$actual"
+          if ($actual -ne "9bd47595e77ed1f1000fc025c08b67f5e26837b7") { exit 1 }
       - uses: actions/setup-node@v4
         with:
           node-version: 24
