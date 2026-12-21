@@ -1102,4 +1102,10 @@ rotation and rollback.
 
 ## License
 
-MIT
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
+[MIT + No Claude (MITNC-1.0)](LICENSE) applies to original material the project copyright holder is entitled to relicense. It is a source-available license, not an OSI-approved open-source license. Others retain permission to use, modify and distribute the material under its terms, except for the parties defined in Section 2.
+
+Section 2 excludes Anthropic, its affiliates, and people and systems acting for it as defined in the license. It reserves rights against those parties, including text and data mining. Independent third parties may still choose their own tools for their own non-Anthropic purposes; that does not give Anthropic any rights in the work.
+
+Previously granted MIT licenses and third-party terms are unchanged. The license is not a technical access block. See the [upstream MITNC guide](https://github.com/the-shop/mitnc).

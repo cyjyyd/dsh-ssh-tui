@@ -75,7 +75,7 @@
     "CHANGELOG.md",
     "docs/release-notes-*.md"
   ],
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

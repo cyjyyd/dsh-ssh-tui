@@ -689,4 +689,10 @@ Compatibility-tested.
 
 ## License
 
-MIT
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
+本项目有权重新授权的原创内容采用 [MIT + No Claude（MITNC-1.0）](LICENSE)。这是一份源码公开许可证，不是 OSI 认可的开源许可证。除 `LICENSE` 第 2 节列明的对象外，其他使用者仍可依条款使用、修改和分发。
+
+第 2 节排除 Anthropic、其关联方及代表其行事的人员和系统（具体以许可正文为准），并对这些对象保留文本和数据挖掘等权利。独立第三方为自身非 Anthropic 目的使用自己选择的工具，不因此成为排除对象，也不会替 Anthropic 取得授权。
+
+此前授予的 MIT 许可及第三方条款不变。此许可不等于技术访问封锁。参见 [MITNC 上游说明](https://github.com/the-shop/mitnc)。
