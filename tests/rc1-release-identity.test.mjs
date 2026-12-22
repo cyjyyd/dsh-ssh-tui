@@ -4,8 +4,9 @@
 // published on 2026-12-07 as a GitHub Pre-release and npm `next`. The 0.9.1-rc.2
 // preparation moves the candidate identity without losing the historical facts
 // this test protects:
-//   - package/lock identity 0.9.1-rc.3 and the exact six-Host union (0.9.1-rc.3
-//     dropped the 0.2.0 and 0.2.1 lines and added 0.3.0-rc.1);
+//   - package/lock identity 0.9.1-rc.3 and the exact eight-Host union (0.9.1-rc.3
+//     dropped the 0.2.0 and 0.2.1 lines and added 0.3.0-rc.1; this branch adds
+//     0.3.0-rc.2 / rc.3);
 //   - the immutable published 0.9.0 release, its exact GitHub/npm readback
 //     evidence, and the still-open independent byte readback HOLD;
 //   - 0.8.6 and 0.9.0-rc.1 as historical, never current;
@@ -27,7 +28,8 @@ import { existsSync, readFileSync } from 'node:fs';
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
 
 // 0.9.1-rc.3 dropped the 0.2.0 and 0.2.1 lines (their `dshReleases` verdicts stay
-// explicit) and added upstream's newest line, 0.3.0-rc.1.
+// explicit) and added upstream's newest line, 0.3.0-rc.1; this branch adds
+// rc.2 / rc.3.
 const HOSTS = [
   '0.2.2-rc.1',
   '0.2.2-rc.2',
@@ -35,12 +37,14 @@ const HOSTS = [
   '0.2.2-rc.4',
   '0.2.2-rc.5',
   '0.3.0-rc.1',
+  '0.3.0-rc.2',
+  '0.3.0-rc.3',
 ];
 const DROPPED_HOSTS = ['0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.5'];
 const UNION = HOSTS.join(' || ');
 // The nine Hosts the earlier candidates declared. Their release notes are history:
 // they listed all nine at the time, so the historical-note checks read this set,
-// not the six-version window this candidate declares.
+// not the eight-version window this candidate declares.
 const HISTORICAL_HOSTS = [...DROPPED_HOSTS, ...HOSTS.filter(host => host.startsWith('0.2.2'))];
 const RELEASE = '0.9.1-rc.3';
 const PREVIOUS_STABLE = '0.9.0';
@@ -105,7 +109,7 @@ const ZH_RC1_DISCLOSURE =
 const EN_RC1_DISCLOSURE =
   'Windows Server family (including Server 2025) is outside the supported scope of 0.9.0-rc.1. The historical Windows Server 2025 question-wait double-newline CI RED remains, with root cause unknown; Server compatibility is not guaranteed.';
 
-test('package identity is the 0.9.1-rc.3 release candidate with six Hosts; 0.9.2 stays future', () => {
+test('package identity is the 0.9.1-rc.3 release candidate with eight Hosts; 0.9.2 stays future', () => {
   const pkg = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
 
@@ -123,7 +127,7 @@ test('package identity is the 0.9.1-rc.3 release candidate with six Hosts; 0.9.2
   assert.equal(
     compat.dsh,
     UNION,
-    'dsh.compatibility.dsh must stay the exact six-Host union, with no declared Host dropped',
+    'dsh.compatibility.dsh must stay the exact eight-Host union, with no declared Host dropped',
   );
   assert.equal(
     pkg.peerDependencies['@deepseek-ai/dsh-agent'],
@@ -139,7 +143,7 @@ test('package identity is the 0.9.1-rc.3 release candidate with six Hosts; 0.9.2
     );
     assert.ok(
       UNION.split(' || ').includes(host),
-      `${host} must be in the declared six-Host union`,
+      `${host} must be in the declared eight-Host union`,
     );
   }
   // The dropped lines keep an explicit refusal rather than disappearing: a store
@@ -154,13 +158,13 @@ test('package identity is the 0.9.1-rc.3 release candidate with six Hosts; 0.9.2
     assert.equal(
       UNION.split(' || ').includes(dropped),
       false,
-      `${dropped} must not be in the declared six-Host union`,
+      `${dropped} must not be in the declared eight-Host union`,
     );
   }
   assert.equal(
     Object.values(compat.dshReleases).filter((state) => state === 'compatible').length,
-    6,
-    `exactly six Host releases are compatible for the ${RELEASE} release candidate`,
+    8,
+    `exactly eight Host releases are compatible for the ${RELEASE} release candidate`,
   );
 });
 

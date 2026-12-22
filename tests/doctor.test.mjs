@@ -453,12 +453,14 @@ test('collectDoctor reads the real patch, manifest, and bundle rows', async () =
     assert.equal(snapshot.pluginVersion, JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version)
     // Dropped lines keep an explicit verdict (a user on one reads "incompatible,
     // upgrade") while the declared window says compatible. 0.9.1-rc.3 dropped
-    // 0.2.0/0.2.1 and added 0.3.0-rc.1.
+    // 0.2.0/0.2.1 and added 0.3.0-rc.1; this branch adds 0.3.0-rc.2 / rc.3.
     assert.equal(snapshot.compatibility.releases['0.1.5-rc.1'], 'incompatible')
     assert.equal(snapshot.compatibility.releases['0.2.0-rc.2'], 'incompatible')
     assert.equal(snapshot.compatibility.releases['0.2.1-rc.2'], 'incompatible')
     assert.equal(snapshot.compatibility.releases['0.2.2-rc.5'], 'compatible')
     assert.equal(snapshot.compatibility.releases['0.3.0-rc.1'], 'compatible')
+    assert.equal(snapshot.compatibility.releases['0.3.0-rc.2'], 'compatible')
+    assert.equal(snapshot.compatibility.releases['0.3.0-rc.3'], 'compatible')
     // The shipped bundle patch is read from the package root, next to lib/.
     assert.ok(Array.isArray(snapshot.bundleRows))
     const checks = doctorChecks(snapshot)
