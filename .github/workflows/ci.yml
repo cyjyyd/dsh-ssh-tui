@@ -254,6 +254,10 @@ jobs:
         dsh: ["0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3"]
     steps:
       - uses: actions/checkout@v4
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
         with:
           ref: 9bd47595e77ed1f1000fc025c08b67f5e26837b7
       - name: Verify pinned checkout SHA
@@ -262,6 +266,13 @@ jobs:
           $actual = (git rev-parse HEAD).Trim()
           Write-Host "PINNED_CHECKOUT_HEAD=$actual"
           if ($actual -ne "9bd47595e77ed1f1000fc025c08b67f5e26837b7") { exit 1 }
+      - name: Record Windows LICENSE eol and SHA-256
+        shell: pwsh
+        run: |
+          git ls-files --eol -- LICENSE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash -Algorithm SHA256 -Path LICENSE).Hash.ToLower()
+          Write-Host "LICENSE_SHA256=$hash"
       - uses: actions/setup-node@v4
         with:
           node-version: 24
