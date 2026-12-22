@@ -52,11 +52,14 @@
   Picker 发送 Enter，断言实际选择并接回同一 Host 身份（同 pid、lock attached、workspace
   与重连通知）；用仅诊断用的 `DSH_TUI_PICKER_TRACE` 区分首键未送达与进程收到未处理，
   仅在真实 Picker 仍可交互时受控重注入并保留首次结果。CI Linux/Windows 隔离探针均运行。
+  Launcher 侧新增 `keepRawForHandoff`：Picker → relay 交接不再在 Windows ConPTY 上
+  做一次 cooked/raw 往返（规避 libuv 控制台读取取消触发的 `setRawMode EPIPE`），退出路径
+  仍负责还原终端；默认调用方保持原有恢复契约。
 - `tests/diagnostics-spool-lifecycle.test.mjs` 并发 reclaim 夹具改为受控双 barrier：先等
   所有 contender 到达 admission 调用，再在 winner 持锁于 go 时等其余 contender 留下
   durable refusal；并用真实 `acquire:linked` / `release:owner-checked` 时间窗口断言
   不重叠进入（不降原有互斥/安全断言）。
-- 本地默认线 `npm test`：**2202 tests / 2187 pass / 0 fail / 15 skipped**（exit 0）；
+- 本地默认线 `npm test`：**2203 tests / 2188 pass / 0 fail / 15 skipped**（exit 0）；
   `npm run typecheck`、`npm run freeze`、`node scripts/tui-mock-probe.mjs --busy` 与
   `--picker-enter` exit 0。Windows ConPTY 真机/CI 结论仍以精确 SHA 的 CI 结果为准
   （本地不冒充 Windows 通过）。

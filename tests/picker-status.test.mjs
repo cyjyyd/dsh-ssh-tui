@@ -287,6 +287,45 @@ test('same live Host stays busy-detached across a disconnect and reports running
   again.destroy()
 })
 
+test('the launcher handoff keeps raw mode for attach results and restores it by default', async t => {
+  const home = await makeHome(t)
+  const id = 'main-session-raw-handoff'
+  const sock = sessionSockPath(id, home)
+  await listenHost(t, sock, attached => payload(id, { displayAttached: attached }))
+  const makeRows = () => [{
+    id,
+    label: 'raw handoff row',
+    updatedAt: 6,
+    cwd: '/root/live',
+    attach: { pid: process.pid, sock, state: 'paused', identity: 'verified', health: 'reachable' },
+  }]
+  for (const keepRawForHandoff of [true, false]) {
+    const io = pickerStreams(72, 14)
+    const rawCalls = []
+    const pauses = []
+    io.stdin.setRawMode = value => { rawCalls.push(value) }
+    io.stdin.pause = () => { pauses.push(true) }
+    const { ctx, openPager } = listingContext(makeRows())
+    const settled = showSessionPicker(ctx, false, undefined, {
+      ...io,
+      openPager,
+      terminalCaps: fullTerminal(),
+      keepRawForHandoff,
+    })
+    await waitFor(() => io.writes.join('').includes('raw handoff row'), 'the handoff row')
+    io.type('\r')
+    assert.deepEqual(await settled, { kind: 'attach', id, sock })
+    assert.deepEqual(
+      rawCalls,
+      keepRawForHandoff ? [true] : [true, false],
+      keepRawForHandoff
+        ? 'the picker -> relay handoff must not toggle Windows ConPTY raw mode'
+        : 'a default caller still gets the picker restore-before-resolving contract',
+    )
+    assert.equal(pauses.length, 1, 'the picker always pauses stdin on cleanup')
+  }
+})
+
 function stepPickerForRow(row) {
   // Reuse the real picker state machine rather than re-implementing the rule.
   return stepPicker({ sessions: [row], query: '', cursor: 0, filterActive: false }, { type: 'submit' })

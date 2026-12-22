@@ -570,6 +570,18 @@ export interface SessionPickerOptions {
   openPager?: typeof openResumableSessionPager
   /** The terminal to act on; defaults to reading the environment (tests inject). */
   terminalCaps?: TerminalCapabilities
+  /**
+   * The caller is about to become the display relay (or otherwise hand the
+   * TTY to the launcher) and wants the picker to leave stdin in raw mode.
+   *
+   * Switching Windows ConPTY stdin back to cooked mode here and then to raw
+   * again in the relay races libuv's console-read cancellation
+   * (`setRawMode EPIPE`, observed by `tui-mock-probe --picker-enter`), so the
+   * production launcher keeps raw mode across the handoff. The caller still
+   * restores the terminal on exit; default callers keep the historical
+   * restore-before-resolving contract.
+   */
+  keepRawForHandoff?: boolean
 }
 
 export async function showSessionPicker(
@@ -770,13 +782,19 @@ export async function showSessionPicker(
       stdin.removeListener('data', onData)
       stdout.removeListener('resize', onResize)
       trace('cleanup-listeners-removed')
-      try {
-        stdin.setRawMode(false)
-      } catch {
-        // The stream may already be closed during shutdown; restoring is best-effort.
+      if (options.keepRawForHandoff !== true) {
+        try {
+          stdin.setRawMode(false)
+        } catch {
+          // The stream may already be closed during shutdown; restoring is best-effort.
+        }
+        trace('cleanup-raw-off')
       }
-      trace('cleanup-raw-off')
-      stdin.pause()
+      try {
+        stdin.pause()
+      } catch {
+        // A dying stream cannot be paused.
+      }
       trace('cleanup-paused')
       try {
         // Unconditional for the same reason as the TUI teardown: a leave that is

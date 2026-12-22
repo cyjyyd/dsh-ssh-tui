@@ -780,7 +780,13 @@ export function apply(ctx: Context, config: Config): void {
     const boot = async (): Promise<void> => {
       if (config.resumePicker === true) {
         traceLaunch('boot-picker-start')
-        const picked = await showSessionPicker(ctx, config.color !== false, pickerAbort.signal)
+        const picked = await showSessionPicker(ctx, config.color !== false, pickerAbort.signal, {
+          // Keep Windows ConPTY stdin raw across picker -> relay handoff: the
+          // cooked/raw round trip races libuv's console-read cancellation
+          // (`setRawMode EPIPE`). Every continuation restores the terminal on
+          // exit; see SessionPickerOptions.keepRawForHandoff.
+          keepRawForHandoff: true,
+        })
         traceLaunch('picker-resolved', picked === null ? 'null' : JSON.stringify(picked))
         if (disposed) return
         if (picked === null) {

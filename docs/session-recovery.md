@@ -302,7 +302,9 @@ Windows 通过结论。CI 声明矩阵在本开发分支为 Linux 九条 + Windo
     Host pid。另有独立短场景 `node scripts/tui-mock-probe.mjs --picker-enter`：关窗后
     向真实 Picker 发送 Enter 触发实际选择，再断言接回同一 Host 身份（同 pid、lock
     attached、workspace 与重连通知）；诊断 trace 记录首键是否到达/被处理，仅当 Picker
-    仍可交互时受控重注入并保留首次结果。
+    仍可交互时受控重注入并保留首次结果。生产 launcher 在 Picker → relay 交接时保留
+    raw mode（`keepRawForHandoff`），避免 Windows ConPTY 上 cooked/raw 往返与 libuv
+    控制台读取取消的竞态；退出路径仍还原终端。
 - **F3 `/status` 详情**：`/status` 复用 F1 本地 `hostStatusPayload()` /
   `snapshotFromHostPayload`（不读全量 transcript、不另起判定），在既有报告后追加双语
   段：状态判定、任务、回合（含编号/outcome）、回合开始时间、回合耗时、最近活动、
@@ -316,7 +318,7 @@ Windows 通过结论。CI 声明矩阵在本开发分支为 Linux 九条 + Windo
     `tests/away-state.test.mjs`、`tests/question-wait.test.mjs` 与全量测试覆盖 reminder
     折叠、通知/提问与既有 Screen 行为。
 - **本地实测（Linux，默认线 `0.2.2-rc.5`）**：`npm run typecheck` exit 0；全量
-  `npm test` **2202 tests / 2187 pass / 0 fail / 15 skipped**；`npm run freeze` exit 0；
+  `npm test` **2203 tests / 2188 pass / 0 fail / 15 skipped**；`npm run freeze` exit 0；
   `node scripts/tui-mock-probe.mjs --busy` exit 0。慢链路/不测量探针与 rc.4 严格安装/
   packed smoke/19-leg CI 结果见最终交付报告与精确候选 SHA 的 CI run。
 - **Windows ConPTY**：本机无 Windows；Linux PTY 与单元测试不构成 Windows 通过结论，
