@@ -390,7 +390,7 @@ test('55k/250k synthetic reads stay O(1), copy no events, and keep the payload s
 })
 
 test('the new command code contains no forbidden read path', () => {
-  const source = name => readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8')
+  const source = name => readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8').replace(/\r\n/gu, '\n')
   const forbidden = [
     /\bsessionProjections\b/u,
     /\btokenMeter\b/u,

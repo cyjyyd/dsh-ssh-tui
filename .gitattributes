@@ -1,0 +1,33 @@
+# Keep text files LF in every checkout. Windows Git otherwise rewrites LF to
+# CRLF (`core.autocrlf`), which changes LICENSE bytes and breaks identity hashes.
+* text=auto eol=lf
+
+LICENSE text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.ts text eol=lf
+*.mjs text eol=lf
+*.js text eol=lf
+*.cjs text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.svg text eol=lf
+*.txt text eol=lf
+*.toml text eol=lf
+
+*.png binary
+*.gif binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.webp binary
+*.woff binary
+*.woff2 binary
+*.gz binary
+*.tgz binary
+*.zip binary
+*.7z binary
+*.pdf binary
+*.wasm binary

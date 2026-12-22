@@ -43,6 +43,10 @@ jobs:
         dsh: ["0.2.2-rc.5", "0.2.2-rc.4", "0.2.2-rc.3", "0.2.2-rc.2", "0.2.2-rc.1", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3"]
     steps:
       - uses: actions/checkout@v4
+      - name: Record checkout LICENSE raw bytes
+        run: |
+          git ls-files --eol LICENSE
+          node -e "const {createHash}=require('node:crypto'); const {readFileSync}=require('node:fs'); const raw=readFileSync('LICENSE'); if (raw.includes(0x0d)) { console.error('LICENSE checkout contains CR bytes'); process.exit(1) } console.log('LICENSE checkout sha256', createHash('sha256').update(raw).digest('hex'))"
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -112,6 +116,9 @@ jobs:
       - name: Packed-artifact smoke (npm pack → install → probes)
         if: matrix.dsh == '0.2.2-rc.5' || matrix.dsh == '0.3.0-rc.1' || matrix.dsh == '0.3.0-rc.2' || matrix.dsh == '0.3.0-rc.3'
         run: node scripts/artifact-smoke.mjs
+      - name: Unmodified pack against this Host Cordis graph
+        if: matrix.dsh == '0.3.0-rc.3'
+        run: node scripts/packed-unmodified-host.mjs
       - name: Terminal-capability probe
         run: node scripts/probe-home.mjs --probe --script tui-term-probe.mjs
       # The desktop shape: no PTY anywhere. A parent that puts bytes on a pipe (a
@@ -240,9 +247,21 @@ jobs:
         dsh: ["0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3"]
     steps:
       - uses: actions/checkout@v4
+        env:
+          # Auxiliary to `.gitattributes`: keep the Windows working tree on LF
+          # even if a future attributes rule is missed. Identity tests still
+          # hash LF-normalized LICENSE bytes, so this is not the only defense.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Record checkout LICENSE raw bytes
+        shell: bash
+        run: |
+          git ls-files --eol LICENSE
+          node -e "const {createHash}=require('node:crypto'); const {readFileSync}=require('node:fs'); const raw=readFileSync('LICENSE'); if (raw.includes(0x0d)) { console.error('LICENSE checkout contains CR bytes'); process.exit(1) } console.log('LICENSE checkout sha256', createHash('sha256').update(raw).digest('hex'))"
       - name: Pin the tree to the dsh ${{ matrix.dsh }} line
         run: |
           node scripts/ci-pin-line.mjs ${{ matrix.dsh }}
@@ -313,6 +332,9 @@ jobs:
       # this repository — see `classifyInstallFailure` in the script.
       - name: Packed-artifact smoke (ConPTY)
         run: node scripts/artifact-smoke.mjs
+      - name: Unmodified pack against this Host Cordis graph
+        if: matrix.dsh == '0.3.0-rc.3'
+        run: node scripts/packed-unmodified-host.mjs
       # The same paste contract on ConPTY, where the terminal's own bracketed-paste
       # handling differs from a POSIX pty's. The frame-shape checks stand down
       # there; "the composer keeps the paste", "a pasted newline does not submit"

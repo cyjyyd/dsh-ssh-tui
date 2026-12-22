@@ -597,7 +597,7 @@ test('the FI1 verdict is the attached launcher, not a retained frame or a surviv
 test('the stage timeline is allowlisted, monotonic and first-occurrence only', async () => {
   const { createTimeline, recordStage, timelineDocument, TIMELINE_STAGES } = await import('../scripts/probe-diagnostics.mjs')
   assert.deepEqual([...TIMELINE_STAGES], [
-    'spawn', 'attach', 'save-request', 'row-insert', 'backup', 'confirmation', 'current-frame', 'launcher-exit',
+    'spawn', 'attach', 'save-request', 'row-insert', 'backup', 'confirmation', 'current-frame', 'relay-settle', 'recovery', 'host-dispose', 'launcher-exit',
   ])
   const timeline = createTimeline('resumed-save', 1_000)
   assert.equal(recordStage(timeline, 'spawn', 1_000).elapsedMs, 0)

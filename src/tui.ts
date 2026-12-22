@@ -1804,6 +1804,10 @@ export class SshTui {
   private disposed = false
   private exiting = false
   private hangingUp = false
+  /** True while the first-run save still owns the HMR transaction. */
+  private saveInTransaction = false
+  /** The in-flight wait for the saved workspace frame to leave the display. */
+  private saveFlush: Promise<void> | undefined
   /** How long the last frame took to compose, for the resize pacing below. */
   private lastPaintCostMs = 0
   private resizeLastEventAt = 0
@@ -3534,9 +3538,39 @@ export class SshTui {
     this.displayDetached = true
   }
 
-  /** Restore the terminal and drop event wiring. Does not flush or exit. */
+  private probeNote(message: string): void {
+    if (process.env.DSH_TUI_DEBUG !== '1' && (process.env.PROBE_HOME ?? '') === '') return
+    try {
+      process.stderr.write(`dsh-ssh-tui: ${message}\n`)
+    } catch {
+      // a closed diagnostic pipe must not take dispose down with it
+    }
+  }
+
+  /**
+   * Wait until the last painted frame has left the display socket (or local
+   * stdout). Paint returning only means the bytes were queued; HMR must not
+   * tear the channel down while those bytes are still in `pendingBytes`.
+   */
+  private async flushSavedDisplay(timeoutMs = 2_000): Promise<void> {
+    // A headless Host with no relay has nowhere to drain: the frame is already
+    // owned by the display socket once `sendStdout` returns, or there is no
+    // display at all. Waiting on local stdout here would stall dispose.
+    if (this.headlessDisplay && this.displayHost?.attached !== true) return
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      const pending = this.pendingBytes()
+      if (pending === undefined || pending <= 0) return
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+  }
+
+  /** Restore the terminal and drop event wiring. Waits for a saved frame to leave, then closes. */
   async dispose(): Promise<void> {
     if (this.disposed) return
+    this.probeNote(`host dispose inSave=${this.saveInTransaction}`)
+    if (this.saveFlush !== undefined) await this.saveFlush.catch(() => {})
+    else if (this.saveInTransaction) await this.flushSavedDisplay()
     this.disposed = true
     this.exiting = true
     this.clearDetachedIdleTimer()
@@ -15201,7 +15235,25 @@ export class SshTui {
     // See `runInHmrTransaction` for why the earlier per-service transactions
     // could invert that order on Windows.
     const hmr = this.ctx.get('hmr') as HmrTransactions | undefined
-    await runInHmrTransaction(hmr, () => this.saveOnboardingWithinTransaction())
+    this.saveInTransaction = true
+    try {
+      await runInHmrTransaction(hmr, async () => {
+        await this.saveOnboardingWithinTransaction()
+        // A failed save keeps the wizard on screen. A successful one has already
+        // painted the confirmation; this second paint is the workspace frame the
+        // save's finally block queued after onboardDone. Both must leave the
+        // relay before HMR is released.
+        if (this.onboarding === undefined) {
+          this.paint()
+          this.saveFlush = this.flushSavedDisplay()
+          await this.saveFlush
+          this.probeNote('save flush')
+        }
+      })
+    } finally {
+      this.saveInTransaction = false
+      this.saveFlush = undefined
+    }
   }
 
   private async saveOnboardingWithinTransaction(): Promise<void> {
@@ -15509,6 +15561,9 @@ export class SshTui {
       this.onboarding = undefined
       this.closeScreen()
       this.paint()
+      this.saveFlush = this.flushSavedDisplay()
+      await this.saveFlush
+      this.probeNote('save flush')
     }
     const hmr = this.ctx.get('hmr') as { runExclusive?: (run: () => Promise<void>) => Promise<void> } | undefined
     if (hmr?.runExclusive === undefined) {

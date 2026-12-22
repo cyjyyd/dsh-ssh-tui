@@ -24,6 +24,7 @@ import {
   type DiagnosticsConfig,
   type PreparedBundle,
   type RemoteLocator,
+  type SpoolFailReason,
 } from './types.js'
 import { canonicalJson, sha256Hex } from './crypto.js'
 
@@ -149,7 +150,7 @@ export async function writeAtomic(path: string, data: Buffer | string, mode = FI
   } catch (error) {
     if (handle !== undefined) await handle.close().catch(() => {})
     await unlink(tmp).catch(() => {})
-    throw error instanceof DiagnosticsError ? error : new DiagnosticsError('SPOOL_FAILED', { cause: error })
+    throw error instanceof DiagnosticsError ? error : spoolError('io-error', { cause: error })
   }
 }
 
@@ -253,22 +254,73 @@ export interface LockObservation {
   proc: LockProcObservation
 }
 
-type AdmissionLockProbePoint = 'release:owner-checked' | 'reclaim:owner-checked'
+type AdmissionLockProbePoint = 'release:owner-checked' | 'reclaim:owner-checked' | 'acquire:linked'
 type AdmissionLockProbe = (point: AdmissionLockProbePoint) => void | Promise<void>
 
-let admissionLockProbe: AdmissionLockProbe | undefined
+let admissionLockProbe: { probe: AdmissionLockProbe; path?: string } | undefined
 
 /**
  * Deterministic test observation point between an owner check and a
  * destructive rename. Production code never installs a probe; lifecycle tests
  * use it to inject an external replacement at the exact non-atomic interval.
+ *
+ * `path` scopes the hook to one canonical lock. An omitted path keeps the
+ * historical process-wide hook so older tests still fire.
  */
-export function setAdmissionLockProbeForTest(probe: AdmissionLockProbe | undefined): void {
-  admissionLockProbe = probe
+export function setAdmissionLockProbeForTest(
+  probe: AdmissionLockProbe | undefined,
+  path?: string,
+): void {
+  admissionLockProbe = probe === undefined ? undefined : { probe, path }
 }
 
-async function runLockProbe(point: AdmissionLockProbePoint): Promise<void> {
-  if (admissionLockProbe !== undefined) await admissionLockProbe(point)
+async function runLockProbe(point: AdmissionLockProbePoint, path: string): Promise<void> {
+  if (admissionLockProbe === undefined) return
+  if (admissionLockProbe.path !== undefined && admissionLockProbe.path !== path) return
+  await admissionLockProbe.probe(point)
+}
+
+const INSPECT_RETRY_ATTEMPTS = 4
+const INSPECT_RETRY_MS = 15
+
+function spoolError(
+  reason: SpoolFailReason,
+  extra: {
+    cause?: unknown
+    inspectKind?: string
+    elapsedMs?: number
+    lockName?: string
+  } = {},
+): DiagnosticsError {
+  return new DiagnosticsError('SPOOL_FAILED', { reason, ...extra })
+}
+
+function lockNameOf(path: string): string {
+  return basename(path)
+}
+
+async function delayMs(ms: number): Promise<void> {
+  await new Promise(resolve => setTimeout(resolve, ms))
+}
+
+async function lstatRetry(path: string): Promise<Awaited<ReturnType<typeof lstat>> | undefined> {
+  let last: unknown
+  for (let attempt = 0; attempt < INSPECT_RETRY_ATTEMPTS; attempt += 1) {
+    try {
+      return await lstat(path)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      last = error
+      if (attempt + 1 < INSPECT_RETRY_ATTEMPTS) await delayMs(INSPECT_RETRY_MS)
+    }
+  }
+  throw last
+}
+
+/** Lock artifact names only: never file bodies, never a diagnostic bundle. */
+export async function listAdmissionLockArtifacts(dir: string): Promise<string[]> {
+  const names = await readdir(dir).catch(() => [] as string[])
+  return names.filter(name => name.includes('.admission.lock')).sort()
 }
 
 interface AdmissionLock {
@@ -418,10 +470,11 @@ type LockInspection =
 async function inspectAdmissionLock(path: string): Promise<LockInspection> {
   let info
   try {
-    info = await lstat(path)
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? { kind: 'absent' } : { kind: 'unknown' }
+    info = await lstatRetry(path)
+  } catch {
+    return { kind: 'unknown' }
   }
+  if (info === undefined) return { kind: 'absent' }
   if (!info.isFile() || info.isSymbolicLink()) return { kind: 'unknown' }
   const owner = await readLockOwner(path)
   if (owner === undefined) return { kind: 'unknown' }
@@ -454,7 +507,7 @@ async function createLockOwner(path: string, token: string): Promise<void> {
     handle = undefined
     if (created) await unlink(path).catch(() => {})
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw error
-    throw error instanceof DiagnosticsError ? error : new DiagnosticsError('SPOOL_FAILED', { cause: error })
+    throw error instanceof DiagnosticsError ? error : spoolError('io-error', { cause: error })
   } finally {
     await handle?.close().catch(() => {})
   }
@@ -471,19 +524,19 @@ async function createUniqueLockOwner(path: string): Promise<{ token: string; own
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
     }
   }
-  throw new DiagnosticsError('SPOOL_FAILED')
+  throw spoolError('io-error')
 }
 
 async function assertLockOwned(path: string, ownerPath: string, token: string): Promise<void> {
   const current = await readLockOwner(path)
-  if (current === undefined || current.token !== token) throw new DiagnosticsError('SPOOL_FAILED')
+  if (current === undefined || current.token !== token) throw spoolError('lock-release', { lockName: lockNameOf(path) })
   const [linked, own] = await Promise.all([
     lstat(path).catch(() => undefined),
     lstat(ownerPath).catch(() => undefined),
   ])
-  if (linked === undefined || own === undefined) throw new DiagnosticsError('SPOOL_FAILED')
+  if (linked === undefined || own === undefined) throw spoolError('lock-release', { lockName: lockNameOf(path) })
   if (linked.ino !== 0 && own.ino !== 0 && (linked.ino !== own.ino || linked.dev !== own.dev)) {
-    throw new DiagnosticsError('SPOOL_FAILED')
+    throw spoolError('lock-release', { lockName: lockNameOf(path) })
   }
 }
 
@@ -505,13 +558,13 @@ async function detachOwnedLink(
   if (before === undefined || !before.isFile() || before.isSymbolicLink()) return 'absent'
   const current = await readLockOwner(path)
   if (current === undefined || current.token !== token) return 'absent'
-  if (probePoint !== undefined) await runLockProbe(probePoint)
+  if (probePoint !== undefined) await runLockProbe(probePoint, path)
   const trash = `${path}.trash-${randomBytes(8).toString('hex')}`
   try {
     await rename(path, trash)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'absent'
-    throw new DiagnosticsError('SPOOL_FAILED', { cause: error })
+    throw spoolError('io-error', { cause: error, lockName: lockNameOf(path) })
   }
   const [moved, captured] = await Promise.all([
     readLockOwner(trash),
@@ -548,7 +601,7 @@ async function reclaimAdmissionLock(path: string, observed: LockOwnerRecord): Pr
 /** How long one release attempt waits for the transition before retrying. */
 const RELEASE_ATTEMPT_MS = 250
 /** Attempts before an unfinished release is remembered for the next acquisition. */
-const RELEASE_ATTEMPTS = 3
+const RELEASE_ATTEMPTS = 5
 /** Spacing between release attempts. */
 const RELEASE_RETRY_MS = 25
 
@@ -570,42 +623,74 @@ const RELEASE_RETRY_MS = 25
  * own relinquishment, nobody's liveness judgement changes, and a release that
  * still cannot complete leaves the lock exactly as fail-closed as before.
  */
-const pendingLockReleases = new Map<string, () => Promise<void>>()
+const pendingLockReleases = new Map<string, (deadline?: number) => Promise<void>>()
 
-function releaseRetryDelay(): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, RELEASE_RETRY_MS))
+function remainingMs(deadline: number | undefined): number | undefined {
+  if (deadline === undefined) return undefined
+  return deadline - Date.now()
+}
+
+function releaseRetryDelay(deadline?: number): Promise<void> {
+  const remain = remainingMs(deadline)
+  if (remain !== undefined && remain <= 0) return Promise.resolve()
+  const wait = remain === undefined ? RELEASE_RETRY_MS : Math.min(RELEASE_RETRY_MS, remain)
+  return new Promise(resolve => setTimeout(resolve, wait))
+}
+
+function rememberPendingRelease(
+  path: string,
+  retry: (deadline?: number) => Promise<void>,
+): void {
+  pendingLockReleases.set(path, retry)
 }
 
 /** Detach a link this process owns, without needing a transition (raw owner locks). */
-async function releaseRawOwnership(path: string, token: string, ownerPath: string): Promise<void> {
+async function releaseRawOwnership(
+  path: string,
+  token: string,
+  ownerPath: string,
+  deadline?: number,
+): Promise<void> {
   pendingLockReleases.delete(path)
   for (let attempt = 0; attempt < RELEASE_ATTEMPTS; attempt += 1) {
+    const remain = remainingMs(deadline)
+    if (remain !== undefined && remain <= 0) break
     try {
       await detachOwnedLink(path, token, undefined)
     } catch {
-      await releaseRetryDelay()
+      await releaseRetryDelay(deadline)
       continue
     }
     await rm(ownerPath, { force: true }).catch(() => {})
     return
   }
-  pendingLockReleases.set(path, () => releaseRawOwnership(path, token, ownerPath))
+  rememberPendingRelease(path, nextDeadline => releaseRawOwnership(path, token, ownerPath, nextDeadline))
 }
 
 /** Detach an admission link under a bounded transition, retrying a transient failure. */
-async function releaseAdmissionOwnership(path: string, token: string, ownerPath: string): Promise<void> {
+async function releaseAdmissionOwnership(
+  path: string,
+  token: string,
+  ownerPath: string,
+  deadline?: number,
+): Promise<void> {
   pendingLockReleases.delete(path)
   for (let attempt = 0; attempt < RELEASE_ATTEMPTS; attempt += 1) {
-    const transition = await acquireOwnerLockRaw(transitionPath(path), Date.now() + RELEASE_ATTEMPT_MS)
+    const remain = remainingMs(deadline)
+    if (remain !== undefined && remain <= 0) break
+    const attemptBudget = remain === undefined
+      ? RELEASE_ATTEMPT_MS
+      : Math.max(1, Math.min(RELEASE_ATTEMPT_MS, remain))
+    const transition = await acquireOwnerLockRaw(transitionPath(path), Date.now() + attemptBudget)
       .catch(() => undefined)
     if (transition === undefined) {
-      await releaseRetryDelay()
+      await releaseRetryDelay(deadline)
       continue
     }
     try {
       await detachOwnedLink(path, token, 'release:owner-checked')
     } catch {
-      await releaseRetryDelay()
+      await releaseRetryDelay(deadline)
       continue
     } finally {
       await transition.release()
@@ -613,18 +698,27 @@ async function releaseAdmissionOwnership(path: string, token: string, ownerPath:
     await rm(ownerPath, { force: true }).catch(() => {})
     return
   }
-  pendingLockReleases.set(path, () => releaseAdmissionOwnership(path, token, ownerPath))
+  rememberPendingRelease(path, nextDeadline => releaseAdmissionOwnership(path, token, ownerPath, nextDeadline))
 }
 
 /**
  * Finish a release this process deferred before taking the same path again. The
- * entry is removed first so a retry that fails again cannot recurse.
+ * entry is removed first so a retry that fails again cannot recurse. The
+ * calling acquisition's absolute deadline is the only budget: deferred retries,
+ * transition waits and backoff stop when it is exhausted, and an unfinished
+ * release stays pending for a later caller.
  */
-async function flushPendingLockRelease(path: string): Promise<void> {
-  const retry = pendingLockReleases.get(path)
-  if (retry === undefined) return
-  pendingLockReleases.delete(path)
-  await retry().catch(() => {})
+async function flushPendingLockRelease(path: string, deadline: number): Promise<void> {
+  while (pendingLockReleases.has(path) && Date.now() < deadline) {
+    const retry = pendingLockReleases.get(path)
+    if (retry === undefined) return
+    pendingLockReleases.delete(path)
+    await retry(deadline).catch(() => {})
+    if (!pendingLockReleases.has(path)) return
+    const remain = deadline - Date.now()
+    if (remain <= 0) return
+    await delayMs(Math.min(RELEASE_RETRY_MS, remain))
+  }
 }
 
 /** The one place an admission lock is released, so the retry story has one home. */
@@ -659,27 +753,42 @@ function ownedRawLock(path: string, token: string, ownerPath: string): Admission
 
 /** Raw mutex on the transition pathname; no transition of its own. */
 async function acquireOwnerLockRaw(path: string, deadline: number): Promise<AdmissionLock> {
-  const owner = await createUniqueLockOwner(path)
+  const started = Date.now()
+  let owner: { token: string; ownerPath: string } | undefined
   let acquired = false
   try {
     while (Date.now() < deadline) {
-      await flushPendingLockRelease(path)
+      await flushPendingLockRelease(path, deadline)
+      // Waiters do not mint an owner record until the pathname looks free.
+      // Creating and fsyncing that record on every poll was extra disk work
+      // inside the same 2 s budget the holder needs to release.
+      const occupied = await lstatRetry(path).catch(() => 'unreadable' as const)
+      if (occupied !== undefined) {
+        await delayMs(Math.min(LOCK_POLL_MS, Math.max(1, deadline - Date.now())))
+        continue
+      }
+      if (owner === undefined) owner = await createUniqueLockOwner(path)
       try {
         await link(owner.ownerPath, path)
         acquired = true
         break
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-          throw new DiagnosticsError('SPOOL_FAILED', { cause: error })
+          throw spoolError('io-error', { cause: error, lockName: lockNameOf(path), elapsedMs: Date.now() - started })
         }
-        await new Promise((resolve) =>
-          setTimeout(resolve, Math.min(LOCK_POLL_MS, Math.max(1, deadline - Date.now()))))
+        await delayMs(Math.min(LOCK_POLL_MS, Math.max(1, deadline - Date.now())))
       }
     }
-    if (!acquired) throw new DiagnosticsError('SPOOL_FAILED')
+    if (!acquired || owner === undefined) {
+      throw spoolError('transition-timeout', {
+        inspectKind: 'held',
+        elapsedMs: Date.now() - started,
+        lockName: lockNameOf(path),
+      })
+    }
   } catch (error) {
-    await rm(owner.ownerPath, { force: true }).catch(() => {})
-    throw error instanceof DiagnosticsError ? error : new DiagnosticsError('SPOOL_FAILED', { cause: error })
+    if (owner !== undefined) await rm(owner.ownerPath, { force: true }).catch(() => {})
+    throw error instanceof DiagnosticsError ? error : spoolError('io-error', { cause: error, lockName: lockNameOf(path) })
   }
   return ownedRawLock(path, owner.token, owner.ownerPath)
 }
@@ -689,11 +798,13 @@ async function acquireAdmissionLockUntil(
   deadline: number,
   allowReclaim: boolean,
 ): Promise<AdmissionLock> {
-  const owner = await createUniqueLockOwner(path)
+  const started = Date.now()
+  let owner: { token: string; ownerPath: string } | undefined
   let acquired = false
+  let lastKind: LockInspection['kind'] = 'absent'
   try {
     while (Date.now() < deadline) {
-      await flushPendingLockRelease(path)
+      await flushPendingLockRelease(path, deadline)
       // A waiting contender has nothing to mutate. Reading the canonical state
       // without the transition keeps the 10 ms poll from queueing a transition
       // acquisition behind every other waiter: with ten contenders that convoy
@@ -702,22 +813,36 @@ async function acquireAdmissionLockUntil(
       // waiters and the holder's own release. Only a state that needs a
       // mutation (claim an absent path, reclaim an abandoned one) takes it.
       const observed = await inspectAdmissionLock(path)
+      lastKind = observed.kind
       const actionable = observed.kind === 'absent'
         || (allowReclaim && observed.kind === 'abandoned')
       if (actionable) {
         const transition = await acquireOwnerLockRaw(transitionPath(path), deadline).catch(() => undefined)
-        if (transition === undefined) throw new DiagnosticsError('SPOOL_FAILED')
+        if (transition === undefined) {
+          throw spoolError('transition-timeout', {
+            inspectKind: lastKind,
+            elapsedMs: Date.now() - started,
+            lockName: lockNameOf(path),
+          })
+        }
         try {
           // Re-inspect under the transition: the lock-free read above is only a
           // hint, and the decision that mutates must still be made here.
           const state = await inspectAdmissionLock(path)
+          lastKind = state.kind
           if (state.kind === 'absent') {
+            if (owner === undefined) owner = await createUniqueLockOwner(path)
             try {
               await link(owner.ownerPath, path)
               acquired = true
             } catch (error) {
               if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-                throw new DiagnosticsError('SPOOL_FAILED', { cause: error })
+                throw spoolError('io-error', {
+                  cause: error,
+                  inspectKind: lastKind,
+                  elapsedMs: Date.now() - started,
+                  lockName: lockNameOf(path),
+                })
               }
             }
           } else if (allowReclaim && state.kind === 'abandoned') {
@@ -728,14 +853,22 @@ async function acquireAdmissionLockUntil(
         }
       }
       if (acquired || Date.now() >= deadline) break
-      await new Promise((resolve) =>
-        setTimeout(resolve, Math.min(LOCK_POLL_MS, Math.max(1, deadline - Date.now()))))
+      await delayMs(Math.min(LOCK_POLL_MS, Math.max(1, deadline - Date.now())))
     }
-    if (!acquired) throw new DiagnosticsError('SPOOL_FAILED')
+    if (!acquired || owner === undefined) {
+      throw spoolError(lastKind === 'unknown' ? 'unknown-owner' : 'lock-wait-timeout', {
+        inspectKind: lastKind,
+        elapsedMs: Date.now() - started,
+        lockName: lockNameOf(path),
+      })
+    }
   } catch (error) {
-    await rm(owner.ownerPath, { force: true }).catch(() => {})
-    throw error instanceof DiagnosticsError ? error : new DiagnosticsError('SPOOL_FAILED', { cause: error })
+    if (owner !== undefined) await rm(owner.ownerPath, { force: true }).catch(() => {})
+    throw error instanceof DiagnosticsError ? error : spoolError('io-error', { cause: error, lockName: lockNameOf(path) })
   }
+  // After the transition is released: a test can hold that mutex here so the
+  // later owner release defers instead of racing the helper that plants it.
+  await runLockProbe('acquire:linked', path)
   return ownedAdmissionLock(path, owner.token, owner.ownerPath)
 }
 
@@ -1294,7 +1427,7 @@ export class SpoolStore {
 
         const usage = await this.usage()
         if (usage.entries + 1 > maxEntries || usage.bytes + incoming > maxBytes) {
-          throw new DiagnosticsError('SPOOL_FAILED')
+          throw spoolError('capacity')
         }
 
         // Capacity is decided under the lock, and the entry appears in one step, so
@@ -1655,7 +1788,7 @@ async function writeVerifiedCopyLocked(
     const oldest = evictable.shift()
     if (oldest === undefined) {
       // Rejected: the existing copy (and every retained file) is left untouched.
-      throw new DiagnosticsError('SPOOL_FAILED')
+      throw spoolError('capacity')
     }
     await rm(join(verifiedDir, oldest.name), { recursive: true, force: true })
     projectedEntries -= 1
