@@ -141,6 +141,7 @@ jobs:
             run_probe stdio-probe node scripts/probe-home.mjs --probe --script tui-stdio-probe.mjs
             run_probe unmeasured-probe node scripts/probe-home.mjs --probe --script tui-unmeasured-probe.mjs
             run_probe busy-drop node scripts/tui-mock-probe.mjs --busy
+            run_probe picker-enter node scripts/tui-mock-probe.mjs --picker-enter
             if [ "${{ matrix.dsh }}" = "0.2.2-rc.5" ]; then
               run_probe reply-copy node scripts/tui-mock-probe.mjs
             fi
@@ -350,6 +351,7 @@ jobs:
             run_probe tui-probe node scripts/probe-home.mjs --probe
             run_probe term-probe node scripts/probe-home.mjs --probe --script tui-term-probe.mjs
             run_probe busy-drop node scripts/tui-mock-probe.mjs --busy
+            run_probe picker-enter node scripts/tui-mock-probe.mjs --picker-enter
           }
           lane_c() {
             set -e

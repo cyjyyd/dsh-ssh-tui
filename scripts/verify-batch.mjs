@@ -79,6 +79,7 @@ const STEPS = [
   // — so the assertion there is the surviving Host, not the manner of death.
   { id: 'busy', label: 'pty busy-drop probe (window closed)', command: 'node', args: ['scripts/tui-mock-probe.mjs', '--busy'], timeoutMs: 300_000 },
   { id: 'busycrash', label: 'pty busy-drop probe (TUI crashed)', command: 'node', args: ['scripts/tui-mock-probe.mjs', '--busy', '--crash'], timeoutMs: 300_000 },
+  { id: 'pickerenter', label: 'pty picker Enter reattach probe', command: 'node', args: ['scripts/tui-mock-probe.mjs', '--picker-enter'], timeoutMs: 300_000 },
   { id: 'linemode', label: 'pty line-mode probe', command: 'node', args: ['scripts/tui-probe.mjs', '--line-mode'], timeoutMs: 300_000, realProfile: true },
   // Rendered footer frames: the escape-body leak of B-1 passed every unit test
   // (they fed the fitter unstyled chips) and was only visible on a frame.

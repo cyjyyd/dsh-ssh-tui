@@ -73,7 +73,7 @@ const { screen: newGrid } = await import(
   pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '../tests/screen.mjs')).href,
 )
 
-const USAGE = `usage: node scripts/tui-mock-probe.mjs [--busy [--crash]] [--keep] [--cols N] [--rows N]
+const USAGE = `usage: node scripts/tui-mock-probe.mjs [--busy [--crash] | --picker-enter] [--keep] [--cols N] [--rows N]
 
   (no args)   synthesize a profile, run a scripted turn, verify copy and find
   --busy      run the busy-drop scenario instead: close the window mid-turn the
@@ -81,6 +81,10 @@ const USAGE = `usage: node scripts/tui-mock-probe.mjs [--busy [--crash]] [--keep
               the reconnected window says so
   --crash     with --busy: the TUI process dies abruptly instead (SIGKILL on
               POSIX; on Windows the same TerminateProcess as a window close)
+  --picker-enter
+              short real-PTY/ConPTY picker scenario: close a window mid-turn,
+              then choose the live busy-detached session from the real launch
+              picker with Enter and assert the same Host identity reattaches
   --keep      leave the throwaway home behind (its path is printed)
   --cols N    terminal width to drive (default 110; narrow widths force wraps)
   --rows N    terminal height to drive (default 32)`
@@ -642,7 +646,264 @@ async function runBusyDrop({ pty, CLI, env, home, sessionId, firstWindow, crash,
   return { bootstrapped }
 }
 
-async function runProbe({ keep, busy, crash, cols, rows }) {
+async function readPickerTrace(path) {
+  let raw
+  try {
+    raw = await readFile(path, 'utf8')
+  } catch {
+    return []
+  }
+  return raw.split('\n').filter(Boolean).map(line => {
+    const match = /^(\d+) (\d+) (\S+)(?: (.*))?$/u.exec(line)
+    if (match === null) return { at: 0, pid: 0, event: 'unparsed', detail: line }
+    return { at: Number(match[1]), pid: Number(match[2]), event: match[3], detail: match[4] ?? '' }
+  })
+}
+
+const traceHasByte = (events, eventName, hexByte) =>
+  events.some(entry => entry.event === eventName && entry.detail.toLowerCase().includes(hexByte))
+
+/**
+ * The short real-PTY/ConPTY Enter-path scenario.
+ *
+ * Window A runs a long turn and is closed while the Host stays busy-detached.
+ * Window B is the real launch picker (`resume`), and Enter is sent to the
+ * terminal to select the live Host row. That must resolve to the same Host pid
+ * and paint the workspace/reconnect notice. The probe records whether the first
+ * Enter reached the picker process and what the picker did with it; a second
+ * injection is allowed only when the first did nothing AND the real picker is
+ * still on screen and visibly responsive to a harmless key.
+ */
+async function runPickerEnter({ pty, CLI, env, home, sessionId, firstWindow, check, waitFor, delay, plain, output }) {
+  firstWindow.write('describe the deployment\r')
+  await waitFor(() => plain(output()).includes('BUSY-STREAM'), 60_000, 'the streamed reply to start')
+
+  console.log(`window: ${windowDeathNote('close')}`)
+  closeWindow(firstWindow)
+  await delay(2_000)
+  const lockPid = (await readLock(sessionId, home))?.lock?.pid ?? 0
+  const survived = Number.isInteger(lockPid) && lockPid > 0 && isAlive(lockPid)
+  console.log(`host after the drop: ${survived ? 'still running (lock held)' : 'gone'}`)
+  const bootstrapped = !IS_WINDOWS || usesHiddenConsoleBootstrap()
+  check(bootstrapped, 'the picker-enter reattach scenario needs the hidden-console bootstrap on Windows')
+  check(survived, `a busy window close must leave the Host running (pid ${lockPid} is gone)`)
+  if (!survived) return
+
+  const detachDeadline = Date.now() + 10_000
+  let observed = false
+  while (Date.now() < detachDeadline) {
+    const held = (await readLock(sessionId, home))?.lock
+    if (held === undefined || held.state !== 'attached') {
+      observed = true
+      break
+    }
+    await delay(100)
+  }
+  console.log(`host detach observed: ${observed ? 'yes' : 'no (lock still attached)'}`)
+  check(observed, 'the Host must observe the window detach before the Picker starts')
+
+  const tracePath = join(home, 'picker-trace.jsonl')
+  const pickerEnv = { ...env, DSH_TUI_PICKER_TRACE: tracePath }
+  const picker = pty.spawn(process.execPath, [CLI, '--profile', 'tui', 'resume'], {
+    name: 'xterm-256color',
+    cols: 110,
+    rows: 32,
+    cwd: home,
+    env: pickerEnv,
+  })
+  let pickerOutput = ''
+  let lastDataAt = Date.now()
+  picker.onData(chunk => {
+    pickerOutput += chunk
+    lastDataAt = Date.now()
+  })
+  try {
+    await waitFor(() => pickerOutput.includes('DeepSeek Harness'), 60_000, 'the picker banner')
+    try {
+      await waitFor(
+        () => plain(pickerOutput).includes('忙 · 已断线')
+          && plain(pickerOutput).includes(`可重新接入 · pid ${lockPid}`)
+          && plain(pickerOutput).includes('describe the deployment'),
+        30_000,
+        'the picker busy badge, original recovery note and session row',
+      )
+    } catch (error) {
+      console.error(`--- picker window output so far ---\n${plain(pickerOutput).slice(-4000)}`)
+      throw error
+    }
+    check(
+      plain(pickerOutput).includes('忙 · 已断线'),
+      'the real picker must show the same live Host as busy and detached',
+    )
+    check(
+      plain(pickerOutput).includes(`可重新接入 · pid ${lockPid}`),
+      'the F1 recovery note must stay independent of the new status badge',
+    )
+    // Give the picker's last paint/status write time to settle before the key.
+    const quietDeadline = Date.now() + 5_000
+    while (Date.now() < quietDeadline && Date.now() - lastDataAt < 300) await delay(25)
+    console.log(`picker ready: session row settled, quiet ${Date.now() - lastDataAt}ms`)
+
+    const attachState = async () => {
+      const held = (await readLock(sessionId, home))?.lock
+      const text = plain(pickerOutput)
+      return {
+        held,
+        attached: held?.pid === lockPid && held?.state === 'attached',
+        workspace: text.includes('DeepSeek Harness — SSH TUI'),
+        notice: text.includes('已重连 1 次'),
+        busyStream: text.includes('BUSY-STREAM'),
+      }
+    }
+    const waitForAttach = async (timeoutMs) => {
+      const deadline = Date.now() + timeoutMs
+      for (;;) {
+        const state = await attachState()
+        if (state.attached && state.workspace && state.notice && state.busyStream) return state
+        if (Date.now() >= deadline) return state
+        await delay(100)
+      }
+    }
+
+    const firstAt = Date.now()
+    picker.write('\r')
+    let firstResult
+    let firstCleanup
+    {
+      const deadline = Date.now() + 4_000
+      for (;;) {
+        const state = await attachState()
+        if (state.attached && state.workspace && state.notice && state.busyStream) {
+          firstResult = 'attached'
+          break
+        }
+        const events = (await readPickerTrace(tracePath)).filter(entry => entry.at >= firstAt)
+        firstCleanup = events.find(entry => entry.event === 'cleanup')
+        if (firstCleanup !== undefined) {
+          firstResult = 'cleanup'
+          break
+        }
+        const received = traceHasByte(events, 'data', '0d')
+        const forwarded = traceHasByte(events, 'chunk', '0d')
+        if (received && forwarded && Date.now() - firstAt >= 1_500) {
+          firstResult = 'received-not-actioned'
+          break
+        }
+        if (Date.now() >= deadline) {
+          firstResult = received ? 'received-not-actioned' : 'not-delivered'
+          break
+        }
+        await delay(100)
+      }
+    }
+    if (firstResult === 'attached') {
+      console.log(`first picker Enter attempt: attached to Host pid ${lockPid} (${Date.now() - firstAt}ms)`)
+    } else if (firstResult === 'cleanup' && firstCleanup.detail.includes('"attach"')) {
+      const attached = await waitForAttach(25_000)
+      if (attached.attached && attached.workspace && attached.notice && attached.busyStream) {
+        firstResult = 'attached'
+        console.log(`first picker Enter attempt: cleanup=attach, attached to Host pid ${lockPid} (${Date.now() - firstAt}ms)`)
+      } else {
+        firstResult = 'attach-timeout'
+        console.log(`first picker Enter attempt: cleanup=attach but attach did not settle: ${JSON.stringify({ attached: attached.attached, workspace: attached.workspace, notice: attached.notice })}`)
+        console.error(`--- picker window output so far ---\n${plain(pickerOutput).slice(-4000)}`)
+        check(false, 'the first Picker Enter selected the session but did not attach to the same Host')
+      }
+    } else if (firstResult === 'cleanup') {
+      console.log(`first picker Enter attempt: resolved without attach (${firstCleanup.detail})`)
+      check(false, `the first Picker Enter resolved to ${firstCleanup.detail} instead of attaching the live Host`)
+    } else if (firstResult === 'received-not-actioned') {
+      console.log('first picker Enter attempt: key reached the picker process but no action/cleanup was recorded')
+    } else {
+      console.log('first picker Enter attempt: no key/data reached the picker process within the first window')
+    }
+
+    let attachedOk = firstResult === 'attached'
+    if (firstResult !== 'attached' && firstResult !== 'attach-timeout') {
+      const events = (await readPickerTrace(tracePath)).filter(entry => entry.at >= firstAt)
+      const pickerTail = plain(pickerOutput.slice(-4000))
+      const stillPicker = pickerTail.includes('选择要恢复的历史会话')
+        && pickerTail.includes(`可重新接入 · pid ${lockPid}`)
+      console.log(`first Enter classification: ${firstResult}; pickerData=${JSON.stringify(events.filter(entry => entry.event === 'data').map(entry => entry.detail))}; pickerChunks=${JSON.stringify(events.filter(entry => entry.event === 'chunk').map(entry => entry.detail))}; cleanup=${JSON.stringify(events.filter(entry => entry.event === 'cleanup').map(entry => entry.detail))}; stillPicker=${stillPicker}`)
+      check(stillPicker, 'a no-op first Enter may only be followed up while the real picker is still on screen')
+      if (stillPicker) {
+        const slashAt = pickerOutput.length
+        const slashSentAt = Date.now()
+        picker.write('/')
+        let filterShown = false
+        const slashDeadline = Date.now() + 3_000
+        while (Date.now() < slashDeadline) {
+          if (plain(pickerOutput.slice(slashAt)).includes('筛选：')) {
+            filterShown = true
+            break
+          }
+          await delay(50)
+        }
+        const slashEvents = (await readPickerTrace(tracePath)).filter(entry => entry.at >= slashSentAt)
+        console.log(`picker interactivity after first Enter: filterVisible=${filterShown}; trace=${JSON.stringify(slashEvents.map(entry => ({ event: entry.event, detail: entry.detail })))}`)
+        check(filterShown, 'the picker must visibly respond to / before any controlled re-injection')
+        if (filterShown) {
+          const escAt = pickerOutput.length
+          picker.write('\x1b')
+          let filterClosed = false
+          const escDeadline = Date.now() + 3_000
+          while (Date.now() < escDeadline) {
+            if (plain(pickerOutput.slice(escAt)).includes('输入筛选标题')) {
+              filterClosed = true
+              break
+            }
+            await delay(50)
+          }
+          check(filterClosed, 'Esc must leave the filter prompt before the controlled re-injection')
+          if (filterClosed) {
+            const secondAt = Date.now()
+            picker.write('\r')
+            console.log(`controlled re-inject: second Enter sent ${secondAt - firstAt}ms after the first`)
+            const attached = await waitForAttach(30_000)
+            const secondEvents = (await readPickerTrace(tracePath)).filter(entry => entry.at >= secondAt)
+            console.log(`second picker Enter trace: ${JSON.stringify(secondEvents.map(entry => ({ event: entry.event, detail: entry.detail })))}`)
+            check(attached.attached, `controlled re-inject must attach to the same Host pid ${lockPid} (got ${attached.held?.pid ?? 'none'}/${attached.held?.state ?? 'unknown'})`)
+            check(attached.workspace, 'the picker-reattached window must paint the workspace')
+            check(attached.notice, 'the picker-reattached window must report the reconnect notice')
+            check(attached.busyStream, 'the picker-reattached window must show the running turn transcript')
+            attachedOk = attached.attached && attached.workspace && attached.notice && attached.busyStream
+          }
+        }
+      }
+    }
+
+    if (attachedOk) {
+      // Verify the final identity on the lock before shutting the attached window down.
+      const finalState = await attachState()
+      check(finalState.attached, `the Picker Enter path must end attached to the same Host pid ${lockPid} (got ${finalState.held?.pid ?? 'none'}/${finalState.held?.state ?? 'unknown'})`)
+      check(finalState.workspace, 'the Picker Enter reattach must paint the workspace')
+      check(finalState.notice, 'the Picker Enter reattach must carry the reconnect notice')
+      check(finalState.busyStream, 'the turn that kept running during the gap must be in the repainted transcript')
+      console.log(`picker-enter result: same Host pid ${lockPid}, lock state ${finalState.held?.state ?? 'unknown'}, workspace=${finalState.workspace}, notice=${finalState.notice}`)
+      if (finalState.attached) {
+        picker.write('\x15')
+        picker.write('/exit\r')
+        const exitCode = await new Promise(resolve => {
+          const timer = setTimeout(() => resolve(undefined), 15_000)
+          picker.onExit(({ exitCode: code }) => {
+            clearTimeout(timer)
+            resolve(code)
+          })
+        })
+        check(exitCode === 0, `the picker-reattached window must exit on /exit (got ${exitCode ?? 'no exit'})`)
+      }
+    } else {
+      console.error(`--- picker window output so far ---\n${plain(pickerOutput).slice(-4000)}`)
+    }
+  } catch (error) {
+    console.error(`--- picker window output so far ---\n${plain(pickerOutput).slice(-4000)}`)
+    throw error
+  } finally {
+    try { picker.kill() } catch { /* already gone */ }
+  }
+}
+
+async function runProbe({ keep, busy, crash, pickerEnter, cols, rows }) {
   const pty = await loadModule('node-pty')
   if (pty === undefined) {
     console.log('SKIP: node-pty is unavailable, so the TUI cannot be driven on a PTY here')
@@ -656,9 +917,11 @@ async function runProbe({ keep, busy, crash, cols, rows }) {
 
   const home = await synthesizeHome()
   assertHomeIsCoherent(home)
-  // Busy-drop scenario: the turn is a slow stream, so it is genuinely in flight
-  // when the window dies — the state the keep-alive policy exists for.
-  const mock = await mockModule.startMockLlmServer(busy
+  // Busy-drop / picker-enter scenarios: the turn is a slow stream, so it is
+  // genuinely in flight when the window dies — the state the keep-alive policy
+  // exists for.
+  const busyScenario = busy || pickerEnter
+  const mock = await mockModule.startMockLlmServer(busyScenario
     ? {
         port: 0,
         apiKey: 'sk-tui-mock-probe',
@@ -702,7 +965,7 @@ async function runProbe({ keep, busy, crash, cols, rows }) {
     // The busy-drop scenario is about a long turn still running after the window
     // goes away. The default pause policy cancels it; continue keeps the same
     // live Host busy-detached through the gap, which is what F2/F3 assert.
-    ...(busy ? { DSH_TUI_DISCONNECT: 'continue' } : {}),
+    ...(busyScenario ? { DSH_TUI_DISCONNECT: 'continue' } : {}),
   }
   console.log(`probe home: ${home}${keep ? ' (kept)' : ''}`)
   console.log(`probe session: ${sessionId}`)
@@ -750,6 +1013,21 @@ async function runProbe({ keep, busy, crash, cols, rows }) {
     // 1. Boot, then start a real turn against the scripted model.
     await waitFor(text => text.includes('DeepSeek Harness'), 60_000, 'the boot banner')
     await waitFor(text => /空闲|idle/u.test(text), 60_000, 'the idle status line')
+
+    if (pickerEnter) {
+      await runPickerEnter({
+        pty, CLI, env, home, sessionId, firstWindow: term,
+        check, waitFor, delay, plain, output: () => output,
+      })
+      if (problems.length > 0) {
+        console.error('FAIL')
+        for (const problem of problems) console.error(`  - ${problem}`)
+        return 1
+      }
+      console.log('OK: real Picker Enter selected the live busy-detached session and reattached')
+      console.log('    the same Host identity (pid/lock attached, workspace, reconnect notice)')
+      return 0
+    }
 
     if (busy) {
       const { bootstrapped } = await runBusyDrop({
@@ -1012,12 +1290,13 @@ async function runProbe({ keep, busy, crash, cols, rows }) {
 }
 
 function parseArgs(argv) {
-  const parsed = { keep: false, busy: false, crash: false, cols: 110, rows: 32 }
+  const parsed = { keep: false, busy: false, crash: false, pickerEnter: false, cols: 110, rows: 32 }
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
     if (arg === '--keep') parsed.keep = true
     else if (arg === '--busy') parsed.busy = true
     else if (arg === '--crash') parsed.crash = true
+    else if (arg === '--picker-enter') parsed.pickerEnter = true
     else if (arg === '--cols') parsed.cols = Number(argv[++index]) || 110
     else if (arg === '--rows') parsed.rows = Number(argv[++index]) || 32
     else if (arg === '--help' || arg === '-h') {

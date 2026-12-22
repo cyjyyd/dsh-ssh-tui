@@ -218,8 +218,11 @@ test('packed gates reuse the current SHA build, and independent probes run in is
   // tui-mock-probe owns a fixed pid file, so every invocation stays sequential.
   const linuxLanes = jobStepBlocks(text, 'test').find(block => block.includes('Isolated PTY probes'))
   const linuxBusy = linuxLanes?.indexOf('run_probe busy-drop') ?? -1
+  const linuxPickerEnter = linuxLanes?.indexOf('run_probe picker-enter') ?? -1
   const linuxCopy = linuxLanes?.indexOf('run_probe reply-copy') ?? -1
   assert.ok(linuxBusy >= 0 && linuxCopy > linuxBusy, 'Linux tui-mock probes run sequentially in lane B')
+  assert.ok(linuxPickerEnter > linuxBusy && linuxCopy > linuxPickerEnter,
+    'Linux runs the picker-enter real Enter probe sequentially in lane B before reply-copy')
   // Each Windows probe is still present exactly once after moving into a lane.
   const windowsText = windows.join('\n')
   for (const script of [
@@ -233,6 +236,8 @@ test('packed gates reuse the current SHA build, and independent probes run in is
     assert.ok(count >= 1, `Windows must still run ${script}`)
   }
   assert.equal((windowsText.match(/tui-mock-probe\.mjs --busy/gu) ?? []).length, 1)
+  assert.equal((windowsText.match(/tui-mock-probe\.mjs --picker-enter/gu) ?? []).length, 1,
+    'Windows ConPTY must run the independent real Picker Enter scenario once')
   assert.equal((windowsText.match(/artifact-smoke\.mjs/gu) ?? []).length, 1)
   assert.equal((windowsText.match(/packed-unmodified-host\.mjs/gu) ?? []).length, 1)
 })

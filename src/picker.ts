@@ -11,6 +11,7 @@
  */
 
 import { StringDecoder } from 'node:string_decoder'
+import { appendFileSync } from 'node:fs'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import {
@@ -599,6 +600,22 @@ export async function showSessionPicker(
    * every later terminal resize.
    */
   let done = false
+  /**
+   * Optional probe-only trace of what actually reached the picker process and
+   * what the picker did with it. Off unless `DSH_TUI_PICKER_TRACE` names a
+   * file; it exists so a ConPTY/PTY probe can tell "the key never arrived"
+   * apart from "the picker received it and ignored/dropped it" without
+   * changing the picker's behaviour.
+   */
+  const tracePath = process.env.DSH_TUI_PICKER_TRACE
+  const trace = (event: string, detail = ''): void => {
+    if (tracePath === undefined || tracePath === '') return
+    try {
+      appendFileSync(tracePath, `${Date.now()} ${process.pid} ${event}${detail === '' ? '' : ` ${detail}`}\n`)
+    } catch {
+      // Diagnostics must never affect the picker.
+    }
+  }
 
   const paintLines = (width: number, height: number): string[] => {
     const windowSize = pickerCapacity(height)
@@ -746,6 +763,7 @@ export async function showSessionPicker(
     const cleanup = (result: SessionPickerResult): void => {
       if (done) return
       done = true
+      trace('cleanup', result === null ? 'null' : JSON.stringify(result))
       if (escapeTimer !== undefined) clearTimeout(escapeTimer)
       inputGuard.stop()
       signal?.removeEventListener('abort', onAbort)
@@ -770,6 +788,7 @@ export async function showSessionPicker(
       cleanup(null)
     }
     const applyChunk = (text: string): void => {
+      trace('chunk', Buffer.from(text, 'utf8').toString('hex'))
       const windowSize = pickerCapacity(Math.max(12, stdout.rows || 24))
       const previous = state
       const actions: SessionPickerAction[] = []
@@ -790,7 +809,10 @@ export async function showSessionPicker(
     }
     const onData = (chunk: Buffer): void => {
       const decoded = decoder.write(chunk)
-      if (decoded !== '') inputGuard.push(decoded)
+      if (decoded !== '') {
+        trace('data', Buffer.from(decoded, 'utf8').toString('hex'))
+        inputGuard.push(decoded)
+      }
     }
     /** One decoded read, replies already removed. */
     const handleKeys = (text: string): void => {

@@ -48,9 +48,18 @@
   `忙 · 已断线` 与原恢复文案；重连窗口继续走既有 `--resume=<id>` 直连并断言接回同一 Host
   pid；重连后打开 `/status` 断言运行中任务/回合、开始时间、耗时与状态来源。busy 场景使用
   `/disconnect continue` 让长回合真正继续。
+- `scripts/tui-mock-probe.mjs --picker-enter` 独立短真实 PTY/ConPTY 场景：关窗后从真实
+  Picker 发送 Enter，断言实际选择并接回同一 Host 身份（同 pid、lock attached、workspace
+  与重连通知）；用仅诊断用的 `DSH_TUI_PICKER_TRACE` 区分首键未送达与进程收到未处理，
+  仅在真实 Picker 仍可交互时受控重注入并保留首次结果。CI Linux/Windows 隔离探针均运行。
+- `tests/diagnostics-spool-lifecycle.test.mjs` 并发 reclaim 夹具改为受控双 barrier：先等
+  所有 contender 到达 admission 调用，再在 winner 持锁于 go 时等其余 contender 留下
+  durable refusal；并用真实 `acquire:linked` / `release:owner-checked` 时间窗口断言
+  不重叠进入（不降原有互斥/安全断言）。
 - 本地默认线 `npm test`：**2202 tests / 2187 pass / 0 fail / 15 skipped**（exit 0）；
-  `npm run typecheck`、`npm run freeze`、`node scripts/tui-mock-probe.mjs --busy` exit 0。
-  Windows ConPTY 真机/CI 结论仍以精确 SHA 的 CI 结果为准（本地不冒充 Windows 通过）。
+  `npm run typecheck`、`npm run freeze`、`node scripts/tui-mock-probe.mjs --busy` 与
+  `--picker-enter` exit 0。Windows ConPTY 真机/CI 结论仍以精确 SHA 的 CI 结果为准
+  （本地不冒充 Windows 通过）。
 
 ### Docs
 
