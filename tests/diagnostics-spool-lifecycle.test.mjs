@@ -1137,7 +1137,23 @@ test('concurrent reclaim contenders cannot both enter after a genuine exit', asy
         bundleId: lockBundleId(80 + index),
       }))
     }
-    await new Promise(resolve => setTimeout(resolve, 2_600))
+    // Wait until every contender has actually reached the admission lock and
+    // settled to either "entered" (ready marker) or "refused" (error/exit).
+    // A fixed sleep raced slow child startup under CI load: a contender that
+    // had not reached the lock yet could acquire it after the winner released
+    // and look like a second entrant.
+    const settledDeadline = Date.now() + 15_000
+    for (;;) {
+      let settled = 0
+      for (const contender of contenders) {
+        if (await pathExists(contender.ready)
+          || await pathExists(join(cfg.spoolDir, `.lock-error-${contender.name}`))
+          || contender.child.exitCode !== null) settled += 1
+      }
+      if (settled === contenders.length) break
+      if (Date.now() >= settledDeadline) assert.fail('contenders did not reach a settled admission state')
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
     const ready = []
     for (const contender of contenders) if (await pathExists(contender.ready)) ready.push(contender)
     for (const contender of contenders) await writeFile(contender.go, '').catch(() => {})
