@@ -52,9 +52,14 @@ function packUnmodified() {
   }
 }
 
-function findCordisCopies(root) {
+export function findCordisCopies(root) {
   const found = []
+  const seen = new Set()
   const walk = (dir) => {
+    let real
+    try { real = realpathSync(dir) } catch { return }
+    if (seen.has(real)) return
+    seen.add(real)
     let names
     try { names = readdirSync(dir) } catch { return }
     for (const name of names) {
@@ -71,7 +76,11 @@ function findCordisCopies(root) {
           // No cordis package in this scope.
         }
       }
-      if (name === 'node_modules' || name.startsWith('@') || dir.endsWith('node_modules')) walk(path)
+      // Recurse through every directory under the search root. A scoped Host
+      // package such as `@deepseek-ai/dsh-hmr` can nest its own
+      // `node_modules/@deepseek-ai/cordis`; stopping at the scope folder would
+      // hide that second copy from the one-copy gate.
+      walk(path)
     }
   }
   walk(root)
