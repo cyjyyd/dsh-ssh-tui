@@ -25,9 +25,8 @@ test('LICENSE identity is the LF byte digest even if the checkout is CRLF', () =
   const raw = readFileSync(new URL('../LICENSE', import.meta.url))
   const lf = lfBytes(raw)
   assert.equal(sha256(lf), LICENSE_SHA256, 'LICENSE must remain the MITNC-1.0 LF bytes')
-  if (!raw.includes(0x0d)) {
-    assert.equal(sha256(raw), LICENSE_SHA256, 'an LF checkout hashes as the repository bytes')
-  }
+  assert.equal(raw.includes(0x0d), false, 'the checkout LICENSE must stay on LF bytes')
+  assert.equal(sha256(raw), LICENSE_SHA256, 'the raw checkout bytes are the shipped identity')
   const crlf = Buffer.from(lf.toString('utf8').replace(/\n/gu, '\r\n'), 'utf8')
   assert.notEqual(sha256(crlf), LICENSE_SHA256, 'a CRLF rewrite is a different byte string')
   assert.equal(sha256(lfBytes(crlf)), LICENSE_SHA256, 'normalizing that rewrite recovers the LF identity')

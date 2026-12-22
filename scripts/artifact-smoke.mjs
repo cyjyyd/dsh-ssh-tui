@@ -29,6 +29,7 @@
  * @module dsh-ssh-tui/scripts/artifact-smoke
  */
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { lstatSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { createRequire } from 'node:module'
@@ -40,6 +41,7 @@ import process from 'node:process'
 const require = createRequire(import.meta.url)
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)))
 const CLI = require.resolve('@deepseek-ai/dsh/lib/bin.js')
+const LICENSE_SHA256 = '3604cc73ccb1f5f316f94df35fef7adb4b4f8b73faa94071f18368139a474101'
 
 /** Files the published package must carry: the entry points and what they need. */
 const REQUIRED = [
@@ -114,6 +116,15 @@ export function inspectTarball(tarball) {
   }
   const packed = JSON.parse(packedFile.data.toString('utf8'))
   const problems = []
+  const license = entries.find(entry => entry.path === 'package/LICENSE')
+  const licenseSha256 = license === undefined ? undefined : createHash('sha256').update(license.data).digest('hex')
+  const licenseHasCr = license === undefined ? undefined : license.data.includes(0x0d)
+  if (license !== undefined) {
+    if (licenseHasCr) problems.push('the packed LICENSE contains CR bytes; identity is the repository LF digest')
+    if (licenseSha256 !== LICENSE_SHA256) {
+      problems.push(`the packed LICENSE raw digest is ${licenseSha256}, not the MITNC-1.0 LF bytes`)
+    }
+  }
   for (const name of REQUIRED) {
     if (!files.includes(`package/${name}`)) problems.push(`the tarball is missing ${name}`)
   }
@@ -123,7 +134,7 @@ export function inspectTarball(tarball) {
     }
   }
   const bytes = statSync(tarball).size
-  return { tarball, files, packed, problems, bytes }
+  return { tarball, files, packed, problems, bytes, licenseSha256, licenseHasCr }
 }
 
 /**
@@ -232,15 +243,30 @@ async function main(argv) {
   const problems = []
   const check = (condition, message) => { if (!condition) problems.push(message) }
 
-  // 1. Pack. `--cache` because a sandbox with a read-only shared cache fails `npm pack`
-  //    before it writes anything, and that reads like a packaging defect.
+  // 1. Pack the committed candidate. CI may have rewritten package.json for this
+  //    Host line; that rewrite is not the published peer contract. `--cache`
+  //    because a sandbox with a read-only shared cache fails `npm pack` before
+  //    it writes anything, and that reads like a packaging defect.
   const packDir = mkdtempSync(join(tmpdir(), 'dsh-artifact-pack-'))
+  const manifestPath = join(REPO, 'package.json')
+  const workingManifest = readFileSync(manifestPath)
+  const committed = spawnSync('git', ['show', 'HEAD:package.json'], {
+    cwd: REPO, encoding: 'utf8', windowsHide: true,
+  })
+  if (committed.status === 0 && committed.stdout.trim() !== '') {
+    writeFileSync(manifestPath, committed.stdout.endsWith('\n') ? committed.stdout : `${committed.stdout}\n`)
+  }
   // `npm` is a `.cmd` shim on Windows and cannot be spawned without a shell — the same
   // rule `scripts/install.mjs` documents. Without it the status is `null` and the failure
   // reads like a packaging defect.
-  const status = spawnSync('npm', ['pack', '--pack-destination', packDir, '--cache', join(REPO, '.npm-cache-tmp')], {
-    cwd: REPO, encoding: 'utf8', windowsHide: true, shell: process.platform === 'win32',
-  })
+  let status
+  try {
+    status = spawnSync('npm', ['pack', '--pack-destination', packDir, '--cache', join(REPO, '.npm-cache-tmp')], {
+      cwd: REPO, encoding: 'utf8', windowsHide: true, shell: process.platform === 'win32',
+    })
+  } finally {
+    writeFileSync(manifestPath, workingManifest)
+  }
   if (status.status !== 0) {
     const why = status.error === undefined ? '' : ` (${status.error.code ?? status.error.message})`
     console.error(`FAIL: npm pack exited with ${status.status}${why}\n${status.stdout ?? ''}${status.stderr ?? ''}`)
@@ -258,6 +284,10 @@ async function main(argv) {
   check(report.packed.dsh?.bundle?.patch === './cordis.patch.yml', 'the dsh bundle patch is declared')
   const repoVersion = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8')).version
   check(report.packed.version === repoVersion, `the packed version ${report.packed.version} matches the tree ${repoVersion}`)
+  check(report.licenseHasCr !== true, 'the packed LICENSE keeps LF bytes')
+  check(report.licenseSha256 === LICENSE_SHA256, `the packed LICENSE raw digest is ${report.licenseSha256}`)
+  say(`==> packed LICENSE sha256 ${report.licenseSha256}`)
+  say(`==> packed Cordis peer ${report.packed.peerDependencies?.['@deepseek-ai/cordis']}`)
 
   // 3. Install *that file* into a home outside the repository, so "is the running code
   //    the checkout?" is answered by a path comparison rather than by inspection.
@@ -347,6 +377,7 @@ async function main(argv) {
   const wizard = probe('tui-setup-probe.mjs', { PROBE_REQUIRE_WIZARD: '1', PROBE_FI1_FIRST_SAVE: '1' })
   check(wizard.status === 0, `the first-run wizard probe exited ${wizard.status}`)
   if (json && wizard.status !== 0) say(String(wizard.stdout ?? '') + String(wizard.stderr ?? ''))
+  say('==> packed first-save probe requires confirmation and the restored workspace frame on the relay')
 
   // 5b. The wizard's first boot is the repair point. The patch must now carry
   //     both official rows exactly once, keep the wizard's own entries, and

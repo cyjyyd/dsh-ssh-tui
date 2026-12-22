@@ -788,3 +788,30 @@ test('a headless Host hands the saved workspace to its relay even when local std
     tui.detachDisplay()
   }
 })
+
+test('first-save drain waits for relay backpressure and stays bounded', async () => {
+  const { tui } = makeTui({ headlessDisplay: true }, { appExit() {} })
+  let pending = 64
+  tui.displayHost = {
+    attached: true,
+    pendingBytes: () => pending,
+    sendStdout() {},
+    sendGoodbye() {},
+    close: async () => {},
+  }
+  tui.ensureProfileAgentPlane = async () => 'present'
+  const started = Date.now()
+  const drain = tui.flushSavedDisplay(200)
+  setTimeout(() => { pending = 0 }, 40)
+  await drain
+  const drainedIn = Date.now() - started
+  assert.ok(drainedIn >= 30, `drain waited for the relay (${drainedIn}ms)`)
+  assert.ok(drainedIn < 200, `drain finished once the relay emptied (${drainedIn}ms)`)
+
+  pending = 64
+  const heldStarted = Date.now()
+  await tui.flushSavedDisplay(120)
+  const heldFor = Date.now() - heldStarted
+  assert.ok(heldFor >= 100, `held backpressure still waits (${heldFor}ms)`)
+  assert.ok(heldFor < 400, `held backpressure stays inside the drain budget (${heldFor}ms)`)
+})

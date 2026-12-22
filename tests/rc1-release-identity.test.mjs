@@ -193,16 +193,16 @@ test('READMEs distinguish the 0.9.1-rc.2 candidate from published 0.9.0 / rc.1, 
     assert.match(text, /NOT_ADMITTED/, `${name} must distinguish newer unadmitted Hosts`);
   }
 
-  // Current published stable is 0.9.0, dated 2026-11-26.
+  // Current published stable is 0.9.2, dated 2026-12-22. 0.9.0 stays historical.
   assert.match(
     zh,
-    /当前已发布的稳定版是 `0\.9\.0`（2026-11-26）/,
-    'README.md must name 0.9.0 (2026-11-26) as published stable',
+    /当前已发布的稳定版是 `0\.9\.2`（2026-12-22）/,
+    'README.md must name 0.9.2 (2026-12-22) as published stable',
   );
   assert.match(
     en,
-    /current published stable release is `0\.9\.0` \(2026-11-26[,)]/i,
-    'README.en.md must name 0.9.0 (2026-11-26) as published stable',
+    /current published stable release is `0\.9\.2` \(2026-12-22[,)]/i,
+    'README.en.md must name 0.9.2 (2026-12-22) as published stable',
   );
 
   // 0.8.6 and rc.1 are historical, not current.
@@ -211,13 +211,12 @@ test('READMEs distinguish the 0.9.1-rc.2 candidate from published 0.9.0 / rc.1, 
   assert.match(zh, /0\.9\.0-rc\.1[^\n]{0,100}均为历史/, 'README.md must mark rc.1 historical');
   assert.match(en, /0\.9\.0-rc\.1[^\n]{0,100}historical/i, 'README.en.md must mark rc.1 historical');
 
-  // 0.9.1-rc.1 and 0.9.1-rc.2 are published; 0.9.1-rc.3 is the unpublished
-  // candidate; 0.9.1/0.9.2 stay future.
-  assert.match(zh, /`0\.9\.2`[^\n]{0,100}(?:尚未发布|未发布)/, 'README.md must mark 0.9.2 unreleased');
+  // 0.9.2 is the published stable; this branch identity stays 0.9.1-rc.3.
+  assert.match(zh, /当前已发布的稳定版是 `0\.9\.2`/, 'README.md must mark 0.9.2 as the published stable');
   assert.match(
     en,
-    /`0\.9\.2`[^\n]{0,120}(?:unreleased|not yet published|future)/i,
-    'README.en.md must mark 0.9.2 unreleased',
+    /current published stable release is `0\.9\.2`/i,
+    'README.en.md must mark 0.9.2 as the published stable',
   );
   for (const [name, text] of [['README.md', zh], ['README.en.md', en]]) {
     assert.ok(
@@ -239,20 +238,20 @@ test('READMEs distinguish the 0.9.1-rc.2 candidate from published 0.9.0 / rc.1, 
       /releases\/tag\/v0\.9\.1-rc\.3|dsh-ssh-tui@0\.9\.1-rc\.3/u,
       `${name} must not present the unpublished 0.9.1-rc.3 candidate as a release`,
     );
-    assert.doesNotMatch(
+    assert.match(
       text,
-      /v0\.9\.2|releases\/tag\/v0\.9\.2/u,
-      `${name} must not invent a v0.9.2 release`,
+      /releases\/tag\/v0\.9\.2/u,
+      `${name} must link the published v0.9.2 release`,
     );
     assert.match(
       text,
-      /`?next`?[^\n]{0,80}`?0\.9\.1-rc\.1`?/u,
-      `${name} must record the current next = 0.9.1-rc.1 readback`,
+      /2026-11-26[^\n]{0,80}`?latest`?[^\n]{0,40}`?0\.9\.0`?/u,
+      `${name} must keep the 2026-11-26 latest = 0.9.0 snapshot`,
     );
     assert.match(
       text,
-      /`?latest`?[^\n]{0,40}`?0\.9\.0`?/u,
-      `${name} must record latest = 0.9.0`,
+      /2026-12-22[^\n]{0,40}latest[^\n]{0,20}0\.9\.2/u,
+      `${name} must record the 2026-12-22 latest = 0.9.2 readback`,
     );
   }
 

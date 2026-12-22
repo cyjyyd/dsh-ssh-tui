@@ -5,7 +5,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { link, mkdir, writeFile } from 'node:fs/promises'
+import { link, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { prepareBundle } from '../lib/diagnostics/bundle.js'
@@ -164,6 +164,85 @@ test('an unknown inspect stays fail-closed and names the inspect kind', async ()
     throw error
   } finally {
     await release?.()
+    await fixture.cleanup()
+  }
+})
+
+async function deferReleaseByHoldingTransition(spool, fixture, cfg, index) {
+  const lockPath = join(cfg.spoolDir, '.admission.lock')
+  let resumeAcquire
+  const paused = new Promise(resolve => { resumeAcquire = resolve })
+  let notifyLinked
+  const linked = new Promise(resolve => { notifyLinked = resolve })
+  let pausedOnce = false
+  setAdmissionLockProbeForTest(async point => {
+    if (point !== 'acquire:linked' || pausedOnce) return
+    pausedOnce = true
+    notifyLinked()
+    await paused
+  }, lockPath)
+  const pending = spool.enqueue(await makeBundle(fixture, index), cfg, 1)
+  await Promise.race([
+    linked,
+    pending.then(
+      () => { throw new Error('the first enqueue finished before the admission lock probe') },
+      error => { throw error },
+    ),
+  ])
+  const releaseTransition = await holdLock(`${lockPath}.transition`, 'd'.repeat(32))
+  resumeAcquire()
+  const receipt = await pending
+  setAdmissionLockProbeForTest(undefined)
+  assert.equal(receipt.state, 'pending')
+  const artifacts = await listAdmissionLockArtifacts(cfg.spoolDir)
+  assert.equal(
+    artifacts.includes('.admission.lock'),
+    true,
+    'a held transition leaves the owner lock in place and defers the release',
+  )
+  return { lockPath, releaseTransition }
+}
+
+test('a deferred release stays inside the original admission deadline', async () => {
+  const fixture = await createDiagnosticsFixture()
+  const cfg = config({
+    spoolDir: join(fixture.dir, 'spool'),
+    verifiedDir: join(fixture.dir, 'verified'),
+    maxSpoolEntries: 8,
+  })
+  let releaseTransition
+  try {
+    const spool = await makeSpool(cfg)
+    const held = await deferReleaseByHoldingTransition(spool, fixture, cfg, 7)
+    releaseTransition = held.releaseTransition
+    const ownerBefore = await readFile(held.lockPath)
+    const started = Date.now()
+    await assert.rejects(
+      spool.enqueue(await makeBundle(fixture, 8), cfg, 1),
+      error => error.code === 'SPOOL_FAILED'
+        && (error.reason === 'lock-wait-timeout' || error.reason === 'transition-timeout' || error.reason === 'unknown-owner')
+        && typeof error.elapsedMs === 'number'
+        && error.elapsedMs < 3_500
+        && error.message === 'SPOOL_FAILED',
+    )
+    const elapsed = Date.now() - started
+    assert.ok(elapsed < 3_500, `deferred cleanup must not overrun the 2s budget (elapsed ${elapsed}ms)`)
+    assert.ok(elapsed >= 1_500, 'the waiter still spends the original budget rather than failing open')
+    const ownerAfter = await readFile(held.lockPath)
+    assert.deepEqual(ownerAfter, ownerBefore, 'the waiter must not steal the deferred owner lock')
+
+    await releaseTransition()
+    releaseTransition = undefined
+    const recovered = await spool.enqueue(await makeBundle(fixture, 9), cfg, 1)
+    assert.equal(recovered.state, 'pending', 'later cleanup still finishes once the transition is free')
+    const leftover = await listAdmissionLockArtifacts(cfg.spoolDir)
+    assert.equal(leftover.includes('.admission.lock'), false, 'the deferred owner lock is released after recovery')
+  } catch (error) {
+    await dumpAdmissionLockArtifacts([cfg.spoolDir], 'deferred-release-deadline')
+    throw error
+  } finally {
+    setAdmissionLockProbeForTest(undefined)
+    await releaseTransition?.()
     await fixture.cleanup()
   }
 })

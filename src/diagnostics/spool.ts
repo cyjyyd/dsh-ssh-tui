@@ -254,7 +254,7 @@ export interface LockObservation {
   proc: LockProcObservation
 }
 
-type AdmissionLockProbePoint = 'release:owner-checked' | 'reclaim:owner-checked'
+type AdmissionLockProbePoint = 'release:owner-checked' | 'reclaim:owner-checked' | 'acquire:linked'
 type AdmissionLockProbe = (point: AdmissionLockProbePoint) => void | Promise<void>
 
 let admissionLockProbe: { probe: AdmissionLockProbe; path?: string } | undefined
@@ -623,42 +623,74 @@ const RELEASE_RETRY_MS = 25
  * own relinquishment, nobody's liveness judgement changes, and a release that
  * still cannot complete leaves the lock exactly as fail-closed as before.
  */
-const pendingLockReleases = new Map<string, () => Promise<void>>()
+const pendingLockReleases = new Map<string, (deadline?: number) => Promise<void>>()
 
-function releaseRetryDelay(): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, RELEASE_RETRY_MS))
+function remainingMs(deadline: number | undefined): number | undefined {
+  if (deadline === undefined) return undefined
+  return deadline - Date.now()
+}
+
+function releaseRetryDelay(deadline?: number): Promise<void> {
+  const remain = remainingMs(deadline)
+  if (remain !== undefined && remain <= 0) return Promise.resolve()
+  const wait = remain === undefined ? RELEASE_RETRY_MS : Math.min(RELEASE_RETRY_MS, remain)
+  return new Promise(resolve => setTimeout(resolve, wait))
+}
+
+function rememberPendingRelease(
+  path: string,
+  retry: (deadline?: number) => Promise<void>,
+): void {
+  pendingLockReleases.set(path, retry)
 }
 
 /** Detach a link this process owns, without needing a transition (raw owner locks). */
-async function releaseRawOwnership(path: string, token: string, ownerPath: string): Promise<void> {
+async function releaseRawOwnership(
+  path: string,
+  token: string,
+  ownerPath: string,
+  deadline?: number,
+): Promise<void> {
   pendingLockReleases.delete(path)
   for (let attempt = 0; attempt < RELEASE_ATTEMPTS; attempt += 1) {
+    const remain = remainingMs(deadline)
+    if (remain !== undefined && remain <= 0) break
     try {
       await detachOwnedLink(path, token, undefined)
     } catch {
-      await releaseRetryDelay()
+      await releaseRetryDelay(deadline)
       continue
     }
     await rm(ownerPath, { force: true }).catch(() => {})
     return
   }
-  pendingLockReleases.set(path, () => releaseRawOwnership(path, token, ownerPath))
+  rememberPendingRelease(path, nextDeadline => releaseRawOwnership(path, token, ownerPath, nextDeadline))
 }
 
 /** Detach an admission link under a bounded transition, retrying a transient failure. */
-async function releaseAdmissionOwnership(path: string, token: string, ownerPath: string): Promise<void> {
+async function releaseAdmissionOwnership(
+  path: string,
+  token: string,
+  ownerPath: string,
+  deadline?: number,
+): Promise<void> {
   pendingLockReleases.delete(path)
   for (let attempt = 0; attempt < RELEASE_ATTEMPTS; attempt += 1) {
-    const transition = await acquireOwnerLockRaw(transitionPath(path), Date.now() + RELEASE_ATTEMPT_MS)
+    const remain = remainingMs(deadline)
+    if (remain !== undefined && remain <= 0) break
+    const attemptBudget = remain === undefined
+      ? RELEASE_ATTEMPT_MS
+      : Math.max(1, Math.min(RELEASE_ATTEMPT_MS, remain))
+    const transition = await acquireOwnerLockRaw(transitionPath(path), Date.now() + attemptBudget)
       .catch(() => undefined)
     if (transition === undefined) {
-      await releaseRetryDelay()
+      await releaseRetryDelay(deadline)
       continue
     }
     try {
       await detachOwnedLink(path, token, 'release:owner-checked')
     } catch {
-      await releaseRetryDelay()
+      await releaseRetryDelay(deadline)
       continue
     } finally {
       await transition.release()
@@ -666,21 +698,26 @@ async function releaseAdmissionOwnership(path: string, token: string, ownerPath:
     await rm(ownerPath, { force: true }).catch(() => {})
     return
   }
-  pendingLockReleases.set(path, () => releaseAdmissionOwnership(path, token, ownerPath))
+  rememberPendingRelease(path, nextDeadline => releaseAdmissionOwnership(path, token, ownerPath, nextDeadline))
 }
 
 /**
  * Finish a release this process deferred before taking the same path again. The
- * entry is removed first so a retry that fails again cannot recurse.
+ * entry is removed first so a retry that fails again cannot recurse. The
+ * calling acquisition's absolute deadline is the only budget: deferred retries,
+ * transition waits and backoff stop when it is exhausted, and an unfinished
+ * release stays pending for a later caller.
  */
-async function flushPendingLockRelease(path: string): Promise<void> {
-  for (let attempt = 0; attempt < RELEASE_ATTEMPTS; attempt += 1) {
+async function flushPendingLockRelease(path: string, deadline: number): Promise<void> {
+  while (pendingLockReleases.has(path) && Date.now() < deadline) {
     const retry = pendingLockReleases.get(path)
     if (retry === undefined) return
     pendingLockReleases.delete(path)
-    await retry().catch(() => {})
+    await retry(deadline).catch(() => {})
     if (!pendingLockReleases.has(path)) return
-    await releaseRetryDelay()
+    const remain = deadline - Date.now()
+    if (remain <= 0) return
+    await delayMs(Math.min(RELEASE_RETRY_MS, remain))
   }
 }
 
@@ -721,7 +758,7 @@ async function acquireOwnerLockRaw(path: string, deadline: number): Promise<Admi
   let acquired = false
   try {
     while (Date.now() < deadline) {
-      await flushPendingLockRelease(path)
+      await flushPendingLockRelease(path, deadline)
       // Waiters do not mint an owner record until the pathname looks free.
       // Creating and fsyncing that record on every poll was extra disk work
       // inside the same 2 s budget the holder needs to release.
@@ -767,7 +804,7 @@ async function acquireAdmissionLockUntil(
   let lastKind: LockInspection['kind'] = 'absent'
   try {
     while (Date.now() < deadline) {
-      await flushPendingLockRelease(path)
+      await flushPendingLockRelease(path, deadline)
       // A waiting contender has nothing to mutate. Reading the canonical state
       // without the transition keeps the 10 ms poll from queueing a transition
       // acquisition behind every other waiter: with ten contenders that convoy
@@ -829,6 +866,9 @@ async function acquireAdmissionLockUntil(
     if (owner !== undefined) await rm(owner.ownerPath, { force: true }).catch(() => {})
     throw error instanceof DiagnosticsError ? error : spoolError('io-error', { cause: error, lockName: lockNameOf(path) })
   }
+  // After the transition is released: a test can hold that mutex here so the
+  // later owner release defers instead of racing the helper that plants it.
+  await runLockProbe('acquire:linked', path)
   return ownedAdmissionLock(path, owner.token, owner.ownerPath)
 }
 

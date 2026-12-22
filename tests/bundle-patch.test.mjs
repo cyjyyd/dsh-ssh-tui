@@ -157,7 +157,7 @@ test('root specs for the family-pinned packages are exact, not floating', async 
   // (`include@1.0.9` once resolved on the oldest leg) and that one demands
   // `cordis ~4.0.4`, which the pinned 4.0.2 can never satisfy. The peer ranges
   // stay ranges: consumers resolve cordis from their host.
-  assert.equal(manifest.peerDependencies?.['@deepseek-ai/cordis'], '4.1.0 || 4.2.0')
+  assert.equal(manifest.peerDependencies?.['@deepseek-ai/cordis'], '4.1.0 || 4.2.0 || 4.2.1')
 })
 
 test('declared dsh range admits every release marked compatible', async () => {
