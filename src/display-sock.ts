@@ -1663,7 +1663,11 @@ export async function runDisplayRelay(
      * it is off unless the variable is set.
      */
     const note = (message: string): void => {
-      if (process.env.DSH_TUI_DEBUG === '1') process.stderr.write(`dsh-ssh-tui: display relay ${message}\n`)
+      // Probe homes are throwaway trees, so the settle reason can land in the
+      // diagnostic packet without waiting for an operator to set DEBUG.
+      if (process.env.DSH_TUI_DEBUG === '1' || (process.env.PROBE_HOME ?? '') !== '') {
+        process.stderr.write(`dsh-ssh-tui: display relay ${message}\n`)
+      }
     }
     const finish = (reason: RelayResult['reason']): void => {
       if (settled) return

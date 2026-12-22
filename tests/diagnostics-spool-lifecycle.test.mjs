@@ -18,7 +18,7 @@ import { prepareBundle } from '../lib/diagnostics/bundle.js'
 import { canonicalJson, sha256Hex } from '../lib/diagnostics/crypto.js'
 import { publishDiagnosticFailure } from '../lib/diagnostics/index.js'
 import { SpoolStore, setAdmissionLockProbeForTest, writeVerifiedCopy } from '../lib/diagnostics/spool.js'
-import { configFor, createDiagnosticsFixture } from './helpers/diagnostics-fixture.mjs'
+import { configFor, createDiagnosticsFixture, dumpAdmissionLockArtifacts } from './helpers/diagnostics-fixture.mjs'
 
 const NOW = Date.now()
 const RETENTION = 1_000
@@ -299,7 +299,15 @@ test('restoring a valid verified copy lets the preserved original retire', async
     await spool.pruneRetention(cfg)
     assert.notEqual(await spool.read(bundle.bundleId), undefined)
     await writeFile(join(cfg.verifiedDir, copyId, 'envelope.bin'), envelope)
-    await spool.pruneRetention(cfg)
+    try {
+      await spool.pruneRetention(cfg)
+    } catch (error) {
+      await dumpAdmissionLockArtifacts([cfg.spoolDir, cfg.verifiedDir], 'restore-verified')
+      if (error !== null && typeof error === 'object') {
+        console.error(`restore-verified: code=${error.code ?? 'none'} reason=${error.reason ?? 'none'} inspect=${error.inspectKind ?? 'none'} elapsedMs=${error.elapsedMs ?? 'none'} lock=${error.lockName ?? 'none'}`)
+      }
+      throw error
+    }
     assert.equal(await spool.read(bundle.bundleId), undefined)
     assert.equal((await retiredIds(cfg, spool)).includes(bundle.bundleId), true)
   } finally {

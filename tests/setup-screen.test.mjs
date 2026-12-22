@@ -750,9 +750,14 @@ test('a saved wizard paints the workspace before the profile-reload transaction 
     events.push('paint')
     paint()
   }
+  const flush = tui.flushSavedDisplay.bind(tui)
+  tui.flushSavedDisplay = async () => {
+    events.push('flush')
+    await flush()
+  }
   await tui.onboardDone(t('onboard.officialDone', { model: 'deepseek-v4-pro' }))
-  assert.deepEqual(events, ['transaction', 'repair', 'paint', 'released'],
-    'the repair and the paint both happen before HMR is released')
+  assert.deepEqual(events, ['transaction', 'repair', 'paint', 'flush', 'released'],
+    'the repair, the paint and the display flush all happen before HMR is released')
   assert.equal(tui.screen, undefined, 'the setup Screen is gone in the same transaction')
   assert.ok(tui.rows.some(row => String(row.text ?? '').includes('配置完成')),
     'the confirmation is a transcript row, not a frame the release can wipe')
@@ -782,4 +787,31 @@ test('a headless Host hands the saved workspace to its relay even when local std
     process.stdout.write = write
     tui.detachDisplay()
   }
+})
+
+test('first-save drain waits for relay backpressure and stays bounded', async () => {
+  const { tui } = makeTui({ headlessDisplay: true }, { appExit() {} })
+  let pending = 64
+  tui.displayHost = {
+    attached: true,
+    pendingBytes: () => pending,
+    sendStdout() {},
+    sendGoodbye() {},
+    close: async () => {},
+  }
+  tui.ensureProfileAgentPlane = async () => 'present'
+  const started = Date.now()
+  const drain = tui.flushSavedDisplay(200)
+  setTimeout(() => { pending = 0 }, 40)
+  await drain
+  const drainedIn = Date.now() - started
+  assert.ok(drainedIn >= 30, `drain waited for the relay (${drainedIn}ms)`)
+  assert.ok(drainedIn < 200, `drain finished once the relay emptied (${drainedIn}ms)`)
+
+  pending = 64
+  const heldStarted = Date.now()
+  await tui.flushSavedDisplay(120)
+  const heldFor = Date.now() - heldStarted
+  assert.ok(heldFor >= 100, `held backpressure still waits (${heldFor}ms)`)
+  assert.ok(heldFor < 400, `held backpressure stays inside the drain budget (${heldFor}ms)`)
 })

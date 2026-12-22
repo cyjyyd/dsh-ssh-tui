@@ -473,6 +473,28 @@ async function runBusyDrop({ pty, CLI, env, home, sessionId, firstWindow, crash,
       )
       const notice = plain(secondOutput).split('\n').find(line => line.includes('已重连 1 次'))
       console.log(`reconnect notice: ${notice?.trim().slice(0, 80)}`)
+      // The separate half of the busy drop: the second window must re-attach
+      // to the *same* surviving Host process, not merely find a Host that
+      // still holds the lock. Assert the pid is unchanged and the lock is back
+      // to attached; this is a separate busy step, not part of the idle probe.
+      let reattachedPid
+      const reattachDeadline = Date.now() + 5_000
+      while (Date.now() < reattachDeadline) {
+        const held = (await readLock(sessionId, home))?.lock
+        reattachedPid = held?.pid
+        if (reattachedPid === lockPid && held?.state === 'attached') break
+        await delay(100)
+      }
+      const afterDropLock = (await readLock(sessionId, home))?.lock
+      console.log(`reconnect host pid: ${lockPid} -> ${reattachedPid ?? 'none'} (state ${afterDropLock?.state ?? 'unknown'})`)
+      check(
+        reattachedPid === lockPid,
+        `the resumed busy window must re-attach to the same Host pid ${lockPid} (got ${reattachedPid ?? 'none'})`,
+      )
+      check(
+        afterDropLock?.state === 'attached',
+        `the re-attached busy Host lock must be attached (got ${afterDropLock?.state ?? 'unknown'})`,
+      )
     } else {
       // Nothing to re-attach to: this window boots a Host from the log, so there
       // is no gap for a "reconnected" line to report and the partial stream

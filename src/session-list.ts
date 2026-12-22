@@ -14,7 +14,13 @@ import {
   type SessionHeaderLike,
 } from './dsh-compat.js'
 import { t } from './i18n/index.js'
-import { listAttachableHosts } from './session-lock.js'
+import {
+  listRecoverableHosts,
+  type HostHealthStatus,
+  type HostIdentityStatus,
+  type LiveHostKind,
+  type SessionLockInfo,
+} from './session-lock.js'
 import {
   indexEntryMatchesStat,
   loadSessionIndex,
@@ -165,6 +171,21 @@ export function enterSessionCwd(
 }
 
 /** One selectable history session. */
+export type SessionRecoveryKind = 'reattach' | 'history' | 'pending'
+export type SessionRecoveryReason =
+  | 'same-host'
+  | 'host-gone'
+  | 'identity-mismatch'
+  | 'identity-unverified'
+  | 'health-unverified'
+  | 'identity-and-health-unverified'
+
+export interface SessionRecovery {
+  kind: SessionRecoveryKind
+  reason: SessionRecoveryReason
+  pid?: number
+}
+
 export interface ResumableSession {
   id: string
   label: string
@@ -172,14 +193,92 @@ export interface ResumableSession {
   cwd: string
   /** Whether the full event log could not be inspected (corrupt/unsupported). */
   unreadable?: boolean
-  /** Live Host that a new SSH can attach to. */
-  attach?: { pid: number; sock: string; state?: string }
+  /**
+   * Live Host that a new SSH can reach or needs to confirm. `identity` and
+   * `health` are optional for older callers/test fixtures; omitted values mean
+   * the legacy best-effort verdict (verified and reachable).
+   */
+  attach?: {
+    pid: number
+    sock: string
+    state?: string
+    identity?: HostIdentityStatus
+    health?: HostHealthStatus
+  }
+  /**
+   * What opening this row will do. `reattach` reaches the same live Host,
+   * `history` reads the durable log in a fresh Host, and `pending` means the
+   * identity or health could not be verified and must be confirmed first.
+   * Picker callers derive this from `attach` when the field is absent.
+   */
+  recovery?: SessionRecovery
   /**
    * `label` is a placeholder (the raw session id) because the log has not been
    * inspected yet. The picker holds these back instead of painting an id that
    * turns into a title two seconds later.
    */
   labelPending?: boolean
+}
+
+/**
+ * The recovery verdict for one session row.
+ *
+ * When a live Host is present its own `identity`/`health` fields decide, so a
+ * picker that refines the attachment verdict in place (a cut link, a timed-out
+ * query) changes the label without having to rebuild the whole row. Rows with
+ * no live Host are history-only: either the Host exited/restarted or the lock
+ * from an earlier Host expired or was replaced.
+ */
+export function sessionRecovery(session: ResumableSession): SessionRecovery {
+  const attach = session.attach
+  if (attach === undefined) {
+    if (session.recovery?.kind === 'history') return session.recovery
+    return { kind: 'history', reason: 'host-gone' }
+  }
+  const identity = attach.identity ?? 'verified'
+  const health = attach.health ?? 'reachable'
+  if (identity === 'verified' && health === 'reachable') {
+    return { kind: 'reattach', reason: 'same-host', pid: attach.pid }
+  }
+  const identityBad = identity !== 'verified'
+  const healthBad = health !== 'reachable'
+  return {
+    kind: 'pending',
+    reason: identityBad && healthBad
+      ? 'identity-and-health-unverified'
+      : identity === 'mismatch'
+        ? 'identity-mismatch'
+        : identityBad ? 'identity-unverified' : 'health-unverified',
+    pid: attach.pid,
+  }
+}
+
+interface HostListing {
+  sessionId: string
+  lock: SessionLockInfo
+  sock: string
+  kind?: LiveHostKind
+  identity?: HostIdentityStatus
+  health?: HostHealthStatus
+}
+
+type HostLister = () => Promise<readonly HostListing[]>
+
+function attachFromHost(host: HostListing): NonNullable<ResumableSession['attach']> {
+  const identity = host.identity ?? 'verified'
+  const health = host.health ?? (host.kind === 'zombie' ? 'unreachable' : 'reachable')
+  return {
+    pid: host.lock.pid,
+    sock: host.sock,
+    ...(host.lock.state === undefined ? {} : { state: host.lock.state }),
+    identity,
+    health,
+  }
+}
+
+function applyHost(session: ResumableSession, host: HostListing): void {
+  session.attach = attachFromHost(host)
+  session.recovery = sessionRecovery(session)
 }
 
 /** `MM-DD HH:mm` local-time label for session lists. */
@@ -248,7 +347,9 @@ export const PICKER_PAGE_SIZE = 9
 
 function toResumable(item: InspectedSession): ResumableSession {
   const { hasUserInput: _hasUserInput, hasReply: _hasReply, hasUnfinishedTurn: _unfinished, ...rest } = item
-  return rest
+  return rest.recovery === undefined && rest.attach === undefined
+    ? { ...rest, recovery: { kind: 'history', reason: 'host-gone' } }
+    : rest
 }
 
 function indexFromInspected(item: InspectedSession, stat: { mtimeMs: number; size: number }): SessionIndexEntry {
@@ -278,8 +379,8 @@ function inspectedFromIndex(entry: SessionIndexEntry): InspectedSession {
 }
 
 /**
- * One pass over the store: the header sketch, the cached labels, the attachable
- * hosts, and an inspection cursor that advances page by page.
+ * One pass over the store: the header sketch, the cached labels, the recoverable
+ * Hosts, and an inspection cursor that advances page by page.
  *
  * The lazy pager, the progressive listing and the eager full listing all drive
  * this, so the hardening lives in exactly one place: a failed or `detached`
@@ -299,7 +400,7 @@ class ResumableSessionSource {
     private readonly persistence: object,
     private readonly currentId: string,
     private readonly candidates: SessionHeaderLike[],
-    private readonly hosts: Awaited<ReturnType<typeof listAttachableHosts>>,
+    private readonly hosts: readonly HostListing[],
     private readonly index: Map<string, SessionIndexEntry>,
     private readonly indexPath: string,
     /** Count blank sessions without deleting them (`/cleanup --dry-run`). */
@@ -309,9 +410,9 @@ class ResumableSessionSource {
   static async open(
     persistence: object,
     currentId: string,
-    options: { listHosts?: typeof listAttachableHosts; indexPath?: string; dryRun?: boolean } = {},
+    options: { listHosts?: HostLister; indexPath?: string; dryRun?: boolean } = {},
   ): Promise<ResumableSessionSource> {
-    const listHosts = options.listHosts ?? listAttachableHosts
+    const listHosts: HostLister = options.listHosts ?? listRecoverableHosts
     const indexPath = options.indexPath
       ?? process.env.DSH_TUI_SESSION_INDEX
       ?? sessionIndexPath()
@@ -361,22 +462,22 @@ class ResumableSessionSource {
     const sketchedById = new Map(sketched.map(item => [item.id, item]))
     for (const host of this.hosts) {
       if (host.sessionId === this.currentId) continue
-      const attach = { pid: host.lock.pid, sock: host.sock, state: host.lock.state }
       const existing = sketchedById.get(host.sessionId)
       if (existing !== undefined) {
-        existing.attach = attach
+        applyHost(existing, host)
         continue
       }
-      sketched.unshift({
+      const live: ResumableSession = {
         id: host.sessionId,
         label: host.sessionId,
         updatedAt: Date.parse(host.lock.startedAt) || Date.now(),
         cwd: '',
-        attach,
         // A live Host whose header never made it into the candidate list has no
         // inspectable label yet either.
         labelPending: true,
-      })
+      }
+      applyHost(live, host)
+      sketched.unshift(live)
     }
     return sketched
   }
@@ -502,8 +603,8 @@ class ResumableSessionSource {
   }
 
   /**
-   * The display list: the rows read so far with the attachable hosts merged in.
-   * Attachable hosts come first, then readable logs newest-first, then the
+   * The display list: the rows read so far with the recoverable Hosts merged in.
+   * Recoverable hosts come first, then readable logs newest-first, then the
    * unreadable ones (they may still be resumable, so they stay selectable).
    */
   async listing(): Promise<ResumableSession[]> {
@@ -511,16 +612,22 @@ class ResumableSessionSource {
     const byId = new Map(resumable.map(item => [item.id, item]))
     for (const host of this.hosts) {
       if (host.sessionId === this.currentId || this.blankLiveIds.has(host.sessionId)) continue
-      const attach = { pid: host.lock.pid, sock: host.sock, state: host.lock.state }
       const existing = byId.get(host.sessionId) ?? this.extraLive.get(host.sessionId)
       if (existing !== undefined) {
-        existing.attach = attach
+        applyHost(existing, host)
         if (!byId.has(host.sessionId)) {
           resumable.push(existing)
           byId.set(host.sessionId, existing)
         }
         continue
       }
+      // A host whose identity/health is not verified is kept as pending: it is
+      // never killed or pruned on a guess, and it never becomes an ordinary
+      // history row that could start a second Host over a live process.
+      const hostHealth = host.health ?? (host.kind === 'zombie' ? 'unreachable' : 'reachable')
+      const unverifiedHost = host.kind === 'zombie'
+        || (host.identity ?? 'verified') !== 'verified'
+        || hostHealth !== 'reachable'
       // A live Host whose session never saw input nor a reply is a crashed
       // boot: stop it, remove its artifacts, and keep it out of the picker.
       // Only a positively read, materialized blank log counts. A failed or
@@ -552,9 +659,9 @@ class ResumableSessionSource {
         // Host attachable instead of killing it and pruning its log.
         unreadableLive = true
       }
-      if (blankLive) {
+      if (blankLive && !unverifiedHost) {
         this.blankLiveIds.add(host.sessionId)
-        try { process.kill(attach.pid, 'SIGTERM') } catch { /* already gone */ }
+        try { process.kill(host.lock.pid, 'SIGTERM') } catch { /* already gone */ }
         const header = this.candidates.find(candidate => candidate.id === host.sessionId)
         if (header !== undefined) void pruneSessionArtifacts(this.persistence, header)
         continue
@@ -569,8 +676,8 @@ class ResumableSessionSource {
         hasUserInput: liveHasUserInput || unreadableLive,
         hasReply: true,
         ...(unreadableLive ? { unreadable: true } : {}),
-        attach,
       }
+      applyHost(injected, host)
       this.extraLive.set(host.sessionId, injected)
       resumable.push(injected)
       byId.set(host.sessionId, injected)
@@ -609,7 +716,7 @@ class ResumableSessionSource {
 export async function openResumableSessionPager(
   persistence: object,
   currentId: string,
-  options: { listHosts?: typeof listAttachableHosts; indexPath?: string } = {},
+  options: { listHosts?: HostLister; indexPath?: string } = {},
 ): Promise<ResumableSessionPager> {
   const source = await ResumableSessionSource.open(persistence, currentId, options)
   return {
@@ -652,7 +759,7 @@ export async function openResumableSessionPager(
 export async function pruneBlankSessions(
   persistence: object,
   currentId: string,
-  options: { listHosts?: typeof listAttachableHosts; dryRun?: boolean } = {},
+  options: { listHosts?: HostLister; dryRun?: boolean } = {},
 ): Promise<{ pruned: number; kept: number; unreadable: number }> {
   const source = await ResumableSessionSource.open(persistence, currentId, options)
   const total = source.remaining
@@ -684,7 +791,7 @@ export async function pruneBlankSessions(
 export async function listResumableSessions(
   persistence: object,
   currentId: string,
-  listHosts: typeof listAttachableHosts = listAttachableHosts,
+  listHosts: HostLister = listRecoverableHosts,
 ): Promise<ResumableSession[]> {
   const pager = await openResumableSessionPager(persistence, currentId, { listHosts })
   return pager.complete()
@@ -701,7 +808,7 @@ export async function listResumableSessionsProgressive(
   persistence: object,
   currentId: string,
   options: {
-    listHosts?: typeof listAttachableHosts
+    listHosts?: HostLister
     onUpdate?: (listing: ResumableSessionListing) => void
     indexPath?: string
     priorityCount?: number

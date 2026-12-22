@@ -14,6 +14,7 @@ import {
   openResumableSessionPager,
   PICKER_PAGE_SIZE,
   sessionCwdLabel,
+  sessionRecovery,
 } from '../lib/session-list.js'
 
 const testIndexDir = mkdtempSync(join(tmpdir(), 'dsh-tui-index-'))
@@ -761,4 +762,81 @@ test('an empty page means the history is over, not that rows were filtered', asy
   assert.deepEqual(page.sessions, [], 'nothing to show')
   assert.equal(page.done, true, 'and nothing left to read either')
   assert.equal(page.remaining, 0)
+})
+
+
+test('recovery states distinguish a live Host, history-only and pending', async () => {
+  const persistence = mockPersistence(
+    new Map([['logged', readableSession('logged', 100, 'logged task')]]),
+    [header('logged', 100)],
+  )
+  const listed = await listResumableSessions(persistence, '', async () => [
+    {
+      sessionId: 'live-host',
+      lock: { pid: 42, sessionId: 'live-host', startedAt: '2026-09-04T00:00:00.000Z', state: 'paused' },
+      sock: '/tmp/live-host.sock',
+      kind: 'attachable',
+      identity: 'verified',
+      health: 'reachable',
+    },
+    {
+      sessionId: 'pending-host',
+      lock: { pid: 43, sessionId: 'pending-host', startedAt: '2026-09-04T00:00:01.000Z', state: 'paused' },
+      sock: '/tmp/pending-host.sock',
+      kind: 'attachable',
+      identity: 'unverifiable',
+      health: 'reachable',
+    },
+    {
+      sessionId: 'zombie-host',
+      lock: { pid: 44, sessionId: 'zombie-host', startedAt: '2026-09-04T00:00:02.000Z', state: 'paused' },
+      sock: '/tmp/zombie-host.sock',
+      kind: 'zombie',
+      identity: 'verified',
+      health: 'unreachable',
+    },
+  ])
+  const byId = new Map(listed.map(item => [item.id, item]))
+  assert.equal(sessionRecovery(byId.get('live-host')).kind, 'reattach')
+  assert.equal(byId.get('live-host').recovery?.kind, 'reattach')
+  assert.equal(sessionRecovery(byId.get('logged')).kind, 'history', 'a log without a live Host is history-only')
+  assert.equal(sessionRecovery(byId.get('pending-host')).kind, 'pending')
+  assert.equal(sessionRecovery(byId.get('pending-host')).reason, 'identity-unverified')
+  assert.equal(byId.get('pending-host').attach?.health, 'reachable')
+  assert.equal(sessionRecovery(byId.get('zombie-host')).kind, 'pending')
+  assert.equal(sessionRecovery(byId.get('zombie-host')).reason, 'health-unverified')
+  assert.equal(byId.get('zombie-host').attach?.health, 'unreachable')
+})
+
+test('recovery classifier keeps explicit history reasons and treats legacy attach rows as reattach', () => {
+  assert.deepEqual(
+    sessionRecovery({
+      id: 'history',
+      label: 'history',
+      updatedAt: 1,
+      cwd: '/root',
+      recovery: { kind: 'history', reason: 'identity-mismatch' },
+    }),
+    { kind: 'history', reason: 'identity-mismatch' },
+  )
+  assert.deepEqual(
+    sessionRecovery({
+      id: 'legacy',
+      label: 'legacy',
+      updatedAt: 1,
+      cwd: '/root',
+      attach: { pid: 9, sock: '/tmp/legacy.sock', state: 'paused' },
+    }),
+    { kind: 'reattach', reason: 'same-host', pid: 9 },
+  )
+  assert.deepEqual(
+    sessionRecovery({
+      id: 'both',
+      label: 'both',
+      updatedAt: 1,
+      cwd: '/root',
+      attach: { pid: 9, sock: '/tmp/legacy.sock', identity: 'unverifiable', health: 'unreachable' },
+    }),
+    { kind: 'pending', reason: 'identity-and-health-unverified', pid: 9 },
+  )
 })

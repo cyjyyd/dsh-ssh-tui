@@ -11,6 +11,8 @@ import { join } from 'node:path'
 import {
   SessionLockHeldError,
   acquireSessionLock,
+  classifyLockOwner,
+  classifyWindowsProcessIdentity,
   formatLockHeldMessage,
   hostImageName,
   inspectLiveHost,
@@ -19,6 +21,7 @@ import {
   parseWindowsProcessIdentity,
   listAttachableHosts,
   parseSessionLock,
+  listRecoverableHosts,
   processIsAlive,
   readSessionLock,
   releaseSessionLock,
@@ -264,10 +267,16 @@ test('new-format lock: bootId+pidStart decide staleness, not kill(pid, 0)', posi
   await writeFile(lockPath, lockJson(sid, host.pid, sock, {
     bootId, pidStart: procStarttimeOf(host.pid),
   }))
-  assert.equal((await inspectLiveHost(sid, home))?.kind, 'attachable', 'matching identity must attach')
+  const verified = await inspectLiveHost(sid, home)
+  assert.equal(verified?.kind, 'attachable', 'matching identity must attach')
+  assert.equal(verified?.identity, 'verified', 'matching bootId+pidStart is a verified identity')
+  assert.equal(verified?.health, 'reachable', 'an answering socket is a reachable channel')
   const { rm } = await import('node:fs/promises')
   await rm(sock)
-  assert.equal((await inspectLiveHost(sid, home))?.kind, 'zombie', 'alive Host without socket stays zombie')
+  const zombie = await inspectLiveHost(sid, home)
+  assert.equal(zombie?.kind, 'zombie', 'alive Host without socket stays zombie')
+  assert.equal(zombie?.health, 'unreachable', 'a zombie has an unverified/unreachable channel')
+  assert.equal((await classifyLockOwner(JSON.parse(await readFile(lockPath, 'utf8')))).identity, 'verified')
 
   // A foreign boot identity alone must not kill an answering Host: the channel
   // is live proof. Judging it stale made the picker report "no live process",
@@ -278,11 +287,14 @@ test('new-format lock: bootId+pidStart decide staleness, not kill(pid, 0)', posi
   await writeFile(lockPath, lockJson(sid, host.pid, sock, {
     bootId: '00000000-0000-0000-0000-000000000000', pidStart: '1',
   }))
+  const foreign = await inspectLiveHost(sid, home)
   assert.equal(
-    (await inspectLiveHost(sid, home))?.kind,
+    foreign?.kind,
     'attachable',
     'an answering channel wins over an unverifiable identity',
   )
+  assert.equal(foreign?.identity, 'mismatch', 'the picker still knows the lock identity did not verify')
+  assert.equal(foreign?.health, 'reachable', 'and that its channel is reachable')
   assert.equal(existsSync(lockPath), true, 'the live lock is kept')
   await new Promise(resolve => server2.close(resolve))
 
@@ -406,6 +418,34 @@ test('win32: a recycled pid does not keep a dead lock alive',
   })
 
 // The Windows probe itself only runs there; its decision table is portable.
+test('classifyWindowsProcessIdentity distinguishes verified, mismatch and unverifiable', () => {
+  const lock = { pid: 4242, sessionId: 'main-session', startedAt: '2026-09-11T10:00:00.000Z' }
+  const at = (iso) => Date.parse(iso)
+  assert.equal(classifyWindowsProcessIdentity(lock, undefined), 'unverifiable')
+  assert.equal(classifyWindowsProcessIdentity(lock, { name: 'node', startedAt: at('2026-09-11T09:59:59.000Z') }), 'verified')
+  assert.equal(classifyWindowsProcessIdentity(lock, { name: 'node', startedAt: at('2026-09-11T10:00:06.000Z') }), 'mismatch')
+  assert.equal(classifyWindowsProcessIdentity(lock, { name: 'node' }), 'unverifiable', 'a matching image without a timeline is not proof')
+  assert.equal(classifyWindowsProcessIdentity(lock, { name: 'chrome' }), 'mismatch')
+})
+
+test('listRecoverableHosts keeps zombies pending while listAttachableHosts stays narrow', posixOnly, async t => {
+  const home = await makeHome(t)
+  const sid = 'main-session-recoverable-zombie'
+  const host = spawnHost(sid)
+  t.after(() => host.kill('SIGKILL'))
+  await new Promise(resolve => setTimeout(resolve, 300))
+  const sock = sessionSockPath(sid, home)
+  await writeFile(lockFile(home, sid), lockJson(sid, host.pid, sock, {
+    bootId, pidStart: procStarttimeOf(host.pid),
+  }))
+  const recoverable = await listRecoverableHosts(home)
+  const found = recoverable.find(entry => entry.sessionId === sid)
+  assert.equal(found?.kind, 'zombie')
+  assert.equal(found?.health, 'unreachable')
+  assert.equal(found?.identity, 'verified')
+  assert.deepEqual(await listAttachableHosts(home), [], 'the launcher still sees only attachable channels')
+})
+
 test('windowsProcessMatchesLock rules out pid reuse', () => {
   const lock = { pid: 4242, sessionId: 'main-session', startedAt: '2026-09-11T10:00:00.000Z' }
   const at = (iso) => Date.parse(iso)

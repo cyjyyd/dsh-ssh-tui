@@ -355,7 +355,11 @@ export async function collectDiag(options: {
         ...(live.lock.agentStatus === undefined ? {} : { agentStatus: live.lock.agentStatus }),
         ...(live.lock.disconnectPolicy === undefined ? {} : { disconnectPolicy: live.lock.disconnectPolicy }),
         ...(live.lock.tty === undefined ? {} : { tty: live.lock.tty }),
-        identity: 'verified',
+        // Preserve the real identity verdict instead of always claiming
+        // "verified": the verdict chain already explains a recycled pid or an
+        // unverifiable Windows probe, and the picker's pending state is driven
+        // by the same fact.
+        identity: live.identity ?? 'verified',
         lockPath: live.path,
         path: live.sock,
       }

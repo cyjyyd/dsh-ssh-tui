@@ -12,13 +12,153 @@
 
 ---
 
-## 0.9.1-rc.3 — 发布候选（冻结于 2026-12-13）
+## 0.9.2 — 稳定版（2026-12-21）
+
+发版说明：[docs/release-notes-0.9.2.md](docs/release-notes-0.9.2.md)。
+
+`0.9.2` 于 2026-12-21 从已发布的 `0.9.2-rc.1` 转正，Stable 来源为
+`release/relay-0.9.2-stable`（冻结功能树基线 `ab32a81ae7aba3296e8f346df8dc1720e7ca7aac`，
+不是 `main`）。产品运行时代码、依赖、兼容窗口（八条精确 Host）与 CI 矩阵不变；只改版本、
+MITNC-1.0 许可与发布材料。发布门槛为精确稳定 SHA 的完整 CI 17/17（Linux 8 + Windows 8 + `rc5-characterization`）全绿；通过后仅发布已验 tgz 到 npm `latest`，建 annotated tag
+`v0.9.2` 与 GitHub 正式 Release（附同一 tgz）。发布读回与独立字节校验见交付回执与
+`.dispatch/RELAY-092-STABLE-RESUME-REPORT.md`，独立字节读回完成前保持 HOLD。
+
+### Changed
+
+- **版本身份**：`package.json` 与 `package-lock.json` 根版本 `0.9.2-rc.1` → `0.9.2`；
+  `dsh.compatibility.dsh`、根 peer 与 `dshReleases` 保持八条精确 Host 并集不变，不新增
+  Host（窗口之外的未准入版本一律 `NOT_ADMITTED`）。
+- **许可继承 MITNC-1.0**：`LICENSE` 逐字节替换为 `origin/main:LICENSE`（#131 / #132）；
+  `package.json` / `package-lock.json` 根 `license` → `SEE LICENSE IN LICENSE`；README
+  双语 License 段同步，保留此前授予的 MIT 与第三方条款。
+- **发布材料**：新增 `docs/release-notes-0.9.2.md`；`docs/release.md` 顶部记录稳定版发布；
+  README 双语与 `docs/windows.md` / `docs/session-recovery.md` 更新当前 Stable=`0.9.2`、
+  `0.9.2-rc.1` 为已发布预发布历史、`latest` = `0.9.2` 且 `next` 保留 `0.9.2-rc.1`；
+  quickstart 固定 `dsh-ssh-tui@0.9.2`。
+
+### Docs
+
+- `0.9.2-rc.1` 于 2026-12-20 已发布为 GitHub Pre-release 与 npm `next`（`latest` 当时保持
+  `0.9.1`），保留为已发布预发布历史，不重打/覆盖；旧 `0.9.2` 开发候选留存包保持原样。
+
+## 0.9.2-rc.1 — 已发布预发布 / 历史（2026-12-20）
+
+> `0.9.2-rc.1` 于 2026-12-20 发布为 GitHub Pre-release 与 npm dist-tag `next`（`latest`
+> 当时保持 `0.9.1`），随后由 2026-12-21 的 `0.9.2` Stable 转正。以下保留 RC 准备阶段
+> 记录（当时时间点的未发布/拟上 `next` 描述为历史）；已发布工件、tag 与 Release 不改写。
+> 完整状态定义与 Host 验证边界见 [docs/session-recovery.md](docs/session-recovery.md)；
+> RC 发版准备说明见 [docs/release-notes-0.9.2-rc.1.md](docs/release-notes-0.9.2-rc.1.md)。
+
+### Added
+
+- **会话恢复体验**：Picker 区分「可重新接入」「仅可回读历史」「待确认」；恢复启动状态分别
+  显示重新接入仍在运行的 Host 或回读可用历史。
+- **待确认状态**：身份或健康状态未核实时不猜成可接回，也不自动把历史变成新的活动会话；
+  可达通道需明确确认后才接入，无应答 zombie 不提供接入也不新起 Host。
+
+### Fixed
+
+- **断链探针的持久历史证据**：`scripts/tui-drop-probe.mjs` 之前用 `/status` 报告里的
+  会话 ID 充当“恢复后的转录”，但 `/status` 自 B2.1 起是仅显示的 Screen 报告，会话日志
+  里没有该 ID，窗口 B 因而会合法地恢复空日志并超时。探针改为在窗口 A 通过本机 loopback
+  mock 完成一条带唯一 `WITNESS-<uuid>` 文本的真实回合，断开前解码会话日志确认该文本已
+  落盘，空闲 Host 退出后再次确认日志仍在，窗口 B 核对同一会话 ID、视口可见该内容、
+  composer 可继续输入，并保留 Host 崩溃自动重接与 `/exit` 断言；同时单独输出原始流、
+  终端视口、解码后的历史文本与状态证据。`scripts/tui-mock-probe.mjs --busy` 另列断言第二个
+  窗口仍接回同一存活 Host 的 pid（锁状态回到 `attached`）。
+- **Windows 会话恢复测试夹具**：`tests/session-recovery.test.mjs` 的过期锁用例不再在
+  Windows 上向 `\\.\pipe\...` 写残留 socket 文件；身份不符用例改用平台原生输入
+  （Windows 以早于活进程创建的 `startedAt` 触发创建时间探查的 mismatch，POSIX 保留
+  `bootId`/`pidStart` 不符）。断言保持不变。
+- **系统提示词卡片**：宿主以 `form: 'snapshot'` 提交的 `<system-reminder>` 消息
+  （`runtime-context`、`time-context`、`latest-reminder`、`todo-reminder` 及旧格式
+  `plugin` 包装）改由提示词注入分类路由到默认折叠的提示词卡片，不再作为展开的 system
+  行写入主对话流；正文仅在主动展开卡片时显示，折叠后恢复，历史回读与 SSH 重连重绘结果
+  一致。普通用户/模型/工具消息和无提醒的上下文快照保持原样。
+- **恢复启动状态文案**：Picker 选择活 Host 时显示
+  `正在重新接入仍在运行的 Host（会话 …）…` 并在首帧前擦除；仅历史回读新起 Host 不再误打
+  “正在重新接入”文案，保留“正在回读可用历史（仅历史…）…”状态。
+- **`/doctor` 模块副本扫描边界**：`findScopeCopies` 到 anchor 的安装/项目根即停止，不再把
+  工作区内临时目录上方的无关 checkout `node_modules` 当成一份 `dsh-scope`；忽略不存在的
+  anchor。
+- **测试环境敏感性**：深 `DSH_HOME` 实际监听测试改用可控相对短根，不再要求 `TMPDIR`
+  极短或不在仓库内；新增安装边界、主动退出/无锁历史行、attached 探针无回答待确认与三态
+  文案回归测试。
+
+### Changed
+
+- **版本身份**：`package.json` 与 lockfile 根版本统一为 `0.9.2-rc.1`（2026-12-18 的
+  `0.9.2` 是未发布开发候选，从未发布）；不改 `dsh.compatibility` / `dshReleases` / peer
+  范围 / CI matrix / 产品运行时代码。这是版本与发布材料准备，不是冻结或发布。
+- **发布材料（未发布）**：新增 `docs/release-notes-0.9.2-rc.1.md` 与 `docs/release.md`
+  顶部待发布条目，写明拟用 npm `next`、发布/读回/回退步骤和剩余门槛；未创建 tag /
+  GitHub Release / npm 版本，未改 dist-tag。
+- **Host 覆盖（2026-12-17 兼容补丁）**：声明窗口扩为**八条精确 Host**，新增
+  `@deepseek-ai/dsh@0.3.0-rc.3`（上游 tag `dsh-v0.3.0-rc.3`，Node `^24.22.3 || >=26.13.1`）；
+  该 RC 把根依赖补丁位抬到 Cordis 4.2.1 / plugin 1.2.1 / timer 1.3.1 / `schemastery` 3.20.1。
+  `dsh.compatibility.dsh`、`dshReleases` 与全部 `@deepseek-ai/dsh-*` peer 精确枚举同步加入
+  `|| 0.3.0-rc.3`，CI 新增 Linux 与 Windows ConPTY 的 `0.3.0-rc.3` leg，pin 表与冒烟门覆盖
+  该线。声明兼容不等于所有平台或组合已实测；验证边界见
+  [docs/session-recovery.md](docs/session-recovery.md)。
+- **Host 覆盖（2026-12-16 兼容补丁）**：声明窗口扩为**七条精确 Host**，新增
+  `@deepseek-ai/dsh@0.3.0-rc.2`（上游 tag `dsh-v0.3.0-rc.2`，Node `^24.22.3 || >=26.13.1`）；
+  `dsh.compatibility.dsh`、`dshReleases` 与全部 `@deepseek-ai/dsh-*` peer 精确枚举同步加入
+  `|| 0.3.0-rc.2`，CI 新增 Linux 与 Windows ConPTY 的 `0.3.0-rc.2` leg。
+- **锁检查**：`session-lock` 暴露身份（verified/mismatch/unverifiable）与健康
+  （reachable/unreachable）判定，zombie 进入 Picker 的待确认行而不是被当成普通历史；
+  `listAttachableHosts` 的窄契约保持不变。
+- **诊断**：`/diag` 继续保留 live/zombie/stale/free 与 pid reused / pid unverified 语义，
+  并填入真实身份判定而非恒写 verified。
+- **Host 验证边界**：除本地 Linux 安装/启动/恢复三态的实际验证记录外（含 `0.3.0-rc.3` 的
+  提示词卡片折叠与恢复三态 PTY 实测），其余 Linux 线与全部 Windows ConPTY 明确标为待验证；
+  不把 Linux/mock 结果算作真机 Windows。
+
+## 0.9.1 — 稳定版（2026-12-15）
+
+**`0.9.1` 于 2026-12-15 从已发布的 `0.9.1-rc.3` 转正**：源码基线与 rc.3 相同
+（`57b682267a64a7b6705df263bf4d87577329d3c8`），产品代码不变，只把 package/lock 根版本
+改为 `0.9.1` 并更新发版说明与状态文档；不包含 `0.9.2` 或任何产品运行时改动。正式 tag
+`v0.9.1`（tag object `d566d749c4e6b4a5ec68fdc4f56cfb7b7ecb7f3c`，peel 到
+`7133e6164f68f6d01f424321fb870c470b0a20bb`）、GitHub Release（release id `483055605`，
+2026-12-15T10:40:50Z，非 prerelease）与 npm `dsh-ssh-tui@0.9.1`
+（2026-12-15T10:45:36.308Z，shasum `fd502142165795b736dfdf214afe267930505a84`，
+integrity `sha512-Y6y9K9d5kzcl/4uDBsCCF7XImjQ9A3ZttCmfhVF02q45RDeTGkL8Vll+pPkLLcs0DjXLKaSwS53HUg4S/A35PQ==`）
+已发布；发布读回（2026-12-15）：`latest` = `0.9.1`，`next` = `0.9.1`。`0.9.0` 是上一
+Stable（九条 Host），`0.9.1-rc.1` / `rc.2` / `rc.3` 是已发布预发布历史；当前未发布
+RC 为 `0.9.2-rc.1`（此前未发布开发候选 `0.9.2` 从未发布）。发布后独立 registry/asset
+字节读回仍为 HOLD；执行层回单不是独立字节验证。
+
+### Changed
+
+- **版本身份**：`package.json` 与 lockfile 根版本从 `0.9.1-rc.3` 改为 `0.9.1`；
+  `dsh.compatibility.dsh`、根 peer 与 `dshReleases` 保持精确六 Host 并集不变：
+  `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` / `0.2.2-rc.4` / `0.2.2-rc.5` /
+  `0.3.0-rc.1`。
+- **已发布范围**：六条 Host 保留 qualified technical admission（`EVIDENCE_LIMITED`）。
+
+### Docs
+
+- `README.md` / `README.en.md` / `docs/windows.md`：当前已发布 Stable 更新为 `0.9.1`
+  （2026-12-15），`0.9.0` / `0.8.6` / `0.9.0-rc.1` 标为历史，`0.9.1-rc.1` / `rc.2` /
+  `rc.3` 标为已发布预发布历史，当前未发布 RC `0.9.2-rc.1` 标为未发布候选；quickstart
+  固定 `dsh-ssh-tui@0.9.1`。
+- `docs/release.md`：记录 `0.9.1` 稳定转正与 `0.9.1-rc.3` 已发布，当前未发布 RC 为
+  `0.9.2-rc.1`。
+
+## 0.9.1-rc.3 — 已发布预发布 / 历史（2026-12-13）
 
 发版说明：[docs/release-notes-0.9.1-rc.3.md](docs/release-notes-0.9.1-rc.3.md)。
 
 `0.9.1-rc.3` 是为兼容上游最新线而做的候选：声明窗口收到**六条精确 Host**，并新增
 `0.3.0-rc.1`。**冻结于 2026-12-13，冻结时尚未发布**；package identity 为 `0.9.1-rc.3`，
-预期通道为 GitHub prerelease 与 npm dist-tag `next`，`latest` 保持 `0.9.0`。
+发布通道为 GitHub Pre-release 与 npm dist-tag `next`，`latest` 保持 `0.9.0`。
+
+发布回执（读回）：`0.9.1-rc.3` 已于 2026-12-13 作为 GitHub Pre-release 发布，并作为
+npm `next`；tag `v0.9.1-rc.3`（tag object `c069ed5754789dc9890162f62a713194448ef31e`）
+peel 到 `57b682267a64a7b6705df263bf4d87577329d3c8`；npm shasum
+`dcbed25611a993b49122da05febd6f49efac3289`、integrity
+`sha512-l2qbNmbm1qBT4PbIpVVgI8FUWDb4cOrYTCfC0BL0JVVgm97mGqS9uX2HmRe5AJxiGVzKLrpQ2lk+Zdw/ofqx6A==`。
+以下冻结文本原样保留。
 
 ### Changed
 
@@ -132,13 +272,6 @@ Admission / launcher 根因仍为 `ROOT_CAUSE_OPEN`。
 - **Windows CI**：`test-windows (0.2.2-rc.2)` 在 run `47739481451` 已绿；本地隔离
   Win10 19045 复现结论为 `ORIGINAL_RED_NOT_REPRODUCED / ENV_COMPATIBILITY`，
   不声称已修复全部 Windows 兼容问题；Windows 红根因排查推迟到冻结期。
-
-## 0.9.1 — 开发中（未发布）
-
-`0.9.1` 是 0.9.0 发布后的维护开发线；本轮发布准备把 `0.9.1-rc.1` 作为首个候选，
-package identity 为 `0.9.1-rc.1`。`0.9.1` 本身尚未发布，不创建 `0.9.1` Git tag、
-GitHub Release 或 npm 版本，也不修改 dist-tags。本开发线除本轮候选的版本身份外，
-没有运行时或兼容窗口变更；发布材料以将来单独授权的 0.9.1 发版单为准。
 
 ## 0.9.0 — 稳定版（2026-11-26）
 

@@ -114,22 +114,45 @@ test('the Windows leg drives the real TUI, not just the unit suite', () => {
   )
 })
 
-test('the host matrices cover all six declared Hosts on both Linux and Windows', () => {
+test('the drop probe witnesses durable history and busy reattach asserts the same Host pid', () => {
+  const scripts = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts')
+  const drop = readFileSync(join(scripts, 'tui-drop-probe.mjs'), 'utf8').replaceAll('\r\n', '\n')
+  // `/status` is a display-only report Screen since B2.1: its session id can
+  // never stand in for durable history. The probe must complete a real
+  // loopback mock turn carrying a unique witness, prove the decoded session
+  // artifact holds it before the drop, re-read it after idle exit, and then
+  // assert the resumed viewport and composer.
+  assert.match(drop, /startMockLlmServer/u, 'the drop probe must drive a real mock-model turn')
+  assert.match(drop, /WITNESS-/u, 'the turn must carry a unique witness marker')
+  assert.match(drop, /waitForHistory/u, 'the witness must be confirmed in the session history on disk')
+  assert.match(drop, /zstdDecompressSync/u, 'the durable artifact must be decoded, not merely printed')
+  assert.match(drop, /historyStillHasWitnessAfterDrop/u, 'idle Host exit must not lose the witnessed turn')
+  assert.match(drop, /bWitnessInViewport/u, 'window B must render the witnessed row in its viewport')
+  assert.match(drop, /bSameSessionIdInStatus/u, 'window B must report the same session id')
+  assert.match(drop, /bComposerTypedVisible/u, 'the resumed composer must remain operable')
+  assert.match(drop, /raw stream \$\{window\.label\}/u, 'raw streams must stay in the evidence output')
+
+  const busy = readFileSync(join(scripts, 'tui-mock-probe.mjs'), 'utf8').replaceAll('\r\n', '\n')
+  assert.match(busy, /reattachedPid === lockPid/u, 'busy reattach must assert the same surviving Host pid')
+})
+
+test('the host matrices cover all eight declared Hosts on both Linux and Windows', () => {
   // The metadata in package.json is only meaningful if every declared line gets
-  // a real install. Six declared Hosts means six Linux legs and six ConPTY legs:
-  // 0.9.1-rc.3 dropped the 0.2.0/0.2.1 lines and added 0.3.0-rc.1, and the
-  // Windows matrix now covers the whole declared window rather than a narrower
-  // subset — the delegate carries teardown and frame facts there.
+  // a real install. Eight declared Hosts means eight Linux legs and eight
+  // ConPTY legs: 0.9.1-rc.3 dropped the 0.2.0/0.2.1 lines and added 0.3.0-rc.1,
+  // and 0.9.2 adds 0.3.0-rc.2 / 0.3.0-rc.3. The Windows matrix covers the whole
+  // declared window rather than a narrower subset — the delegate carries
+  // teardown and frame facts there.
   const text = readWorkflow()
   const matrices = [...text.matchAll(/^ {8}dsh: \[([^\]]*)\]$/gmu)].map(match =>
     match[1].split(',').map(entry => entry.trim().replaceAll('"', '')).filter(Boolean))
   assert.equal(matrices.length, 2, 'the workflow must keep exactly the Linux and Windows matrices')
   assert.deepEqual(matrices[0], [
-    '0.2.2-rc.5', '0.2.2-rc.4', '0.2.2-rc.3', '0.2.2-rc.2', '0.2.2-rc.1', '0.3.0-rc.1',
-  ], 'six Linux legs, one per declared Host, newest last')
+    '0.2.2-rc.5', '0.2.2-rc.4', '0.2.2-rc.3', '0.2.2-rc.2', '0.2.2-rc.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3',
+  ], 'eight Linux legs, one per declared Host, newest last')
   assert.deepEqual(matrices[1], [
-    '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1',
-  ], 'six Windows ConPTY legs, one per declared Host')
+    '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3',
+  ], 'eight Windows ConPTY legs, one per declared Host')
 })
 
 test('the rc.5 characterization has its own isolated, synthetic-only job', () => {
@@ -153,12 +176,14 @@ test('the rc.5 characterization has its own isolated, synthetic-only job', () =>
   assert.match(rc5, /rc5-rc4-differential\.test\.mjs/u)
   assert.doesNotMatch(rc5, /allow-version|legacy-peer-deps/u, 'strict peers stay on')
   // The packed-artifact smoke is the one step that runs the default
-  // `dsh plugin add`; the default line (now rc.5) and the newest line (0.3.0-rc.1)
-  // must both be exercised there without a version exemption.
+  // `dsh plugin add`; the default line (now rc.5) and the newest line (0.3.0-rc.3,
+  // with rc.1 / rc.2 retained) must be exercised there without a version exemption.
   const smoke = jobStepBlocks(text, 'test').find(block => block.includes('artifact-smoke.mjs'))
   assert.ok(smoke !== undefined, 'the Linux job must keep the packed-artifact smoke')
   assert.match(smoke, /matrix\.dsh == '0\.2\.2-rc\.5'/u)
   assert.match(smoke, /matrix\.dsh == '0\.3\.0-rc\.1'/u)
+  assert.match(smoke, /matrix\.dsh == '0\.3\.0-rc\.2'/u)
+  assert.match(smoke, /matrix\.dsh == '0\.3\.0-rc\.3'/u)
   assert.doesNotMatch(smoke, /allow-version/u)
 })
 

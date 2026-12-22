@@ -182,9 +182,19 @@ function boundedLocations(error) {
  * wait. So a deadline is never inferred from a frame or from elapsed time.
  * An allowlisted OS code in `cause` is causal and classifies as `io-error`;
  * with no such evidence the phase stays UNKNOWN and the observed bounded
- * locations remain in `locations`. `capacity-or-enqueue` is the existing
- * disjunction for the enqueue path and does not claim which of the two failed.
+ * locations remain in `locations`. A product `reason` is causal: `capacity`
+ * and the lock-timeout family are now distinct. `capacity-or-enqueue` remains
+ * the fallback when an older error carries no reason.
  */
+const SPOOL_REASONS = new Set([
+  'lock-wait-timeout', 'transition-timeout', 'unknown-owner', 'io-error',
+  'capacity', 'lock-release', 'spool',
+])
+
+function fixedReason(value) {
+  return typeof value === 'string' && SPOOL_REASONS.has(value) ? value : null
+}
+
 function classifyContender(result) {
   if (result.status === 'fulfilled') {
     return {
@@ -197,16 +207,20 @@ function classifyContender(result) {
   const locations = boundedLocations(result.error)
   const frames = new Set(locations.map(location => location.frame))
   const causeClass = fixedCause(result.error?.cause?.code)
-  const phase = causeClass !== null && causeClass !== 'UNKNOWN'
-    ? 'io-error'
-    : frames.has('acquireAdmissionLockUntil') || frames.has('acquireOwnerLockRaw')
-      ? 'UNKNOWN'
-      : frames.has('SpoolStore.enqueue') || frames.has('SpoolStore.withAdmission')
-        ? 'capacity-or-enqueue'
-        : 'UNKNOWN'
+  const reason = fixedReason(result.error?.reason)
+  const phase = reason !== null
+    ? reason
+    : causeClass !== null && causeClass !== 'UNKNOWN'
+      ? 'io-error'
+      : frames.has('acquireAdmissionLockUntil') || frames.has('acquireOwnerLockRaw')
+        ? 'UNKNOWN'
+        : frames.has('SpoolStore.enqueue') || frames.has('SpoolStore.withAdmission')
+          ? 'capacity-or-enqueue'
+          : 'UNKNOWN'
   return {
     status: 'rejected',
     phase,
+    reason,
     errorClass: fixedClass(result.error?.code),
     causeClass,
     elapsedMs: boundedElapsed(result.elapsedMs),
@@ -606,7 +620,8 @@ test('admission diagnostics distinguish capacity refusal from a held-lock deadli
       capacityEvidence.contenders.every(contender =>
         contender.status === 'rejected' &&
         contender.errorClass === 'SPOOL_FAILED' &&
-        contender.phase === 'capacity-or-enqueue' &&
+        contender.reason === 'capacity' &&
+        contender.phase === 'capacity' &&
         contender.locations.length > 0),
       true,
       `capacity refusals carry a bounded enqueue location; ${capacityReport}`,
@@ -620,8 +635,10 @@ test('admission diagnostics distinguish capacity refusal from a held-lock deadli
     assert.equal(deadline.status, 'rejected', `a held unknown owner cannot be admitted; ${deadlineReport}`)
     assert.equal(deadline.errorClass, 'SPOOL_FAILED', `deadline is still a fail-closed spool error; ${deadlineReport}`)
     assert.equal(deadline.causeClass, null, `no invented OS cause is reported; ${deadlineReport}`)
-    assert.equal(deadline.phase, 'UNKNOWN',
-      `a bounded acquisition frame is a location, not causal deadline evidence; ${deadlineReport}`)
+    assert.equal(deadline.reason, 'unknown-owner',
+      `an unreadable owner is classified from the product reason, not from a stack frame; ${deadlineReport}`)
+    assert.equal(deadline.phase, 'unknown-owner',
+      `unknown-owner is the fail-closed signature for a held unreadable lock; ${deadlineReport}`)
     assert.equal(deadline.phase === capacityEvidence.contenders[0].phase, false,
       `capacity and deadline must not collapse into one class; ${deadlineReport}`)
     assert.ok(deadline.elapsedMs >= 1_800,
@@ -671,7 +688,12 @@ test('controlled slow I/O stays inside the cap and classifies every refusal', as
     assert.equal(
       rejected.every(contender =>
         contender.errorClass === 'SPOOL_FAILED' &&
-        (contender.phase === 'capacity-or-enqueue' || contender.phase === 'UNKNOWN') &&
+        (contender.phase === 'capacity' ||
+          contender.phase === 'capacity-or-enqueue' ||
+          contender.phase === 'lock-wait-timeout' ||
+          contender.phase === 'transition-timeout' ||
+          contender.phase === 'unknown-owner' ||
+          contender.phase === 'UNKNOWN') &&
         contender.locations.length > 0),
       true,
       `every slow rejection is classified with a bounded location; ${report}`,
@@ -804,12 +826,17 @@ test('a slow staged payload still admits exactly the cap, with complete receipts
     assert.equal(
       rejected.every(contender =>
         contender.errorClass === 'SPOOL_FAILED' &&
-        (contender.phase === 'capacity-or-enqueue' || contender.phase === 'UNKNOWN') &&
+        (contender.phase === 'capacity' ||
+          contender.phase === 'capacity-or-enqueue' ||
+          contender.phase === 'lock-wait-timeout' ||
+          contender.phase === 'transition-timeout' ||
+          contender.phase === 'unknown-owner' ||
+          contender.phase === 'UNKNOWN') &&
         contender.locations.length > 0),
       true,
       `every refusal is classified with a bounded location; ${report}`,
     )
-    // Why the phase is not pinned to `capacity-or-enqueue` here: ten contenders still
+    // Why the phase is not pinned to `capacity` here: ten contenders still
     // serialize their admissions, and while the whole suite is running on one machine a
     // late arrival can legitimately reach the 2 s bound. The claim this case owns is the
     // positive one — a slow payload never costs an admission — and `accepted === 3`
@@ -982,4 +1009,12 @@ test('a rejection is not labelled a deadline from a stack frame alone', () => {
     'an acquisition frame proves a location, not that the bounded deadline expired')
   assert.equal(noCause.causeClass, null, 'no invented cause is reported')
   assert.ok(noCause.locations.length > 0, 'the observed location is still bounded and reported')
+
+  const reasoned = classifyContender({
+    ...located(),
+    error: Object.assign(located().error, { reason: 'lock-wait-timeout' }),
+    elapsedMs: 2_000,
+  })
+  assert.equal(reasoned.phase, 'lock-wait-timeout',
+    'a product reason is causal evidence a stack frame alone is not')
 })

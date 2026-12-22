@@ -361,6 +361,9 @@ function launchOptions(home) {
       DSH_HOME: home,
       TERM: 'xterm-256color',
       DSH_TUI_NO_UPDATE_CHECK: '1',
+      // Packed FI1 failures need the relay settle reason and Host dispose
+      // stage in the same packet as the blank screen.
+      DSH_TUI_DEBUG: '1',
       // No provider, no key: the wizard is what these boots show.
       DEEPSEEK_API_KEY: '',
       SSH_CONNECTION: '10.0.0.2 55555 10.0.0.1 22',
@@ -804,9 +807,16 @@ async function probeBody(argv) {
         if (patchAfter.backupCount > patchBefore.backupCount) recordStage(resumedState.timeline, 'backup')
       }
       let sawConfirmation = false
+      const noteRelayStages = () => {
+        const text = plain(thirdOutput)
+        if (/display relay settling:/u.test(text)) recordStage(resumedState.timeline, 'relay-settle')
+        if (/retrying to attach|正在收尾/u.test(text)) recordStage(resumedState.timeline, 'recovery')
+        if (/host dispose/u.test(text)) recordStage(resumedState.timeline, 'host-dispose')
+      }
       while (Date.now() < back) {
         const frame = await currentFrame()
         notePatchStages()
+        noteRelayStages()
         if (!sawConfirmation && /配置完成/u.test(plain(thirdOutput))) {
           recordStage(resumedState.timeline, 'confirmation')
           sawConfirmation = true
@@ -818,6 +828,7 @@ async function probeBody(argv) {
         if (resumedState.exit !== undefined) break
         await delay(100)
       }
+      noteRelayStages()
       notePatchStages()
       if (!sawConfirmation && /配置完成/u.test(plain(thirdOutput))) {
         recordStage(resumedState.timeline, 'confirmation')

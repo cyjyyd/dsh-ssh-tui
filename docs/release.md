@@ -2,15 +2,103 @@
 
 > 本文件是**规则**，不是建议。任何自动化助手、脚本或维护者在发版前都必须先读它。
 
-> **0.9.1-rc.3 候选（2026-12-13，准备中）**：Host 窗口收到**六条精确并集**
+> **0.9.2 稳定版发布（2026-12-21）**：从已发布的 `0.9.2-rc.1` 转正，Stable 来源是
+> `release/relay-0.9.2-stable` 的冻结功能树（基线
+> `ab32a81ae7aba3296e8f346df8dc1720e7ca7aac`，即已发布 RC 的提交），不是 `main`。包版本
+> 改为 `0.9.2`，许可继承 `main` 的 MITNC-1.0（#131/#132：`LICENSE` 逐字节取
+> `origin/main:LICENSE`，`package.json` 与 `package-lock.json` 根 `license` 为
+> `SEE LICENSE IN LICENSE`，README 双语 License 段同步），产品代码、依赖、兼容窗口与 CI
+> 矩阵不变。发版说明见 [release-notes-0.9.2.md](release-notes-0.9.2.md)。
+>
+> **发布门槛与顺序**：精确稳定 SHA 的完整 CI **17/17**（Linux 8 条 + Windows 8 条 +
+> `rc5-characterization`）全绿 → 单次打包且只发布已验的 `dsh-ssh-tui-0.9.2.tgz` 到 npm
+> `latest` → annotated tag `v0.9.2` 并推送 → GitHub 正式 Release（非 prerelease）附同一
+> tgz → 读回校验。任一红项保留证据并停，不自动 rerun、不发布、不重复 publish；不合并
+> PR #129 或新稳定 PR。
+>
+> **发布后通道（读回）**：`latest` = `0.9.2`，`next` 保留 `0.9.2-rc.1`；已发布预发布
+> 历史 `0.9.1-rc.1` / `rc.2` / `rc.3` 与 `0.9.2-rc.1` 保留，不被重打/覆盖。独立
+> registry/asset 字节读回结果与工件哈希见交付回执与最终报告；完成前保持 HOLD，不把
+> 执行层回单当作独立字节验证。
+>
+> **历史准备记录（2026-12-20，已发布为预发布历史）**：`0.9.2-rc.1` 于 2026-12-20 发布为
+> GitHub Pre-release 与 npm `next`（`latest` 当时保持 `0.9.1`），发版准备说明见
+> [release-notes-0.9.2-rc.1.md](release-notes-0.9.2-rc.1.md)。当时记录的回退锚点为
+> `npm dist-tag add dsh-ssh-tui@0.9.1 next`，已发布 RC 的 tag/包/Release 与
+> `next` 历史保留、不覆盖、不 unpublish。
+>
+> **验证边界**：本地 typecheck / 测试 / `npm pack` / 隔离 DSH `0.3.0-rc.3` 安装、启动与
+> 恢复三态烟测结果见交付回报与任务日志；完整 CI 由精确稳定 SHA 的新 DO NOT MERGE PR
+> run 记录。真实 Windows / ConPTY 手工验收仍为**待验证 / NOT_MEASURED**（本轮不重测
+> Windows）；Linux/mock 结果不构成 Windows 通过结论。
+
+> **0.9.1 稳定版发布（2026-12-15）**：从已发布的 `0.9.1-rc.3` 转正。包版本改为
+> `0.9.1`，产品代码不变（不包含 `0.9.2` 或任何运行时改动）；正式 tag `v0.9.1`（tag
+> object `d566d749c4e6b4a5ec68fdc4f56cfb7b7ecb7f3c`，peel 到
+> `7133e6164f68f6d01f424321fb870c470b0a20bb`）、GitHub Release（release id
+> `483055605`，2026-12-15T10:40:50Z，非 prerelease）与 npm `dsh-ssh-tui@0.9.1`
+> （2026-12-15T10:45:36Z）已创建。发布读回：`latest` = `0.9.1`、`next` = `0.9.1`；
+> `0.9.1-rc.1` / `rc.2` / `rc.3` 的版本与工件保留为历史，不覆盖、不 unpublish。
+
+> **0.9.2 候选身份统一（2026-12-18，历史准备记录；未发布）**：Owner 批准修复并准备新的
+> Relay 0.9.2 候选；当时 tracked package identity 由 `0.9.1-rc.3` 统一为 `0.9.2`
+> （`package.json` 与 `package-lock.json` 根版本，README/CHANGELOG 同步）。`0.9.2` 是
+> 未发布开发候选，从未发布；2026-12-20 起统一为未发布 RC `0.9.2-rc.1`（见顶部）。仍不
+> 创建 tag / GitHub Release / npm 版本，不改 dist-tag；发布事务由单独授权的发布单执行。
+
+> **0.9.2 开发线（`dev/relay-0.9.2`，当时未发布 RC `0.9.2-rc.1`；后于 2026-12-20 发布为预发布历史）**：只做会话恢复体验
+> 修复，不创建 tag / GitHub Release / npm 版本，不改 dist-tag。`0.9.1` 已于 2026-12-15
+> 发布为 Stable（`latest` / `next` 均为 `0.9.1`），`0.9.0` 为上一 Stable，`0.9.1-rc.1` /
+> `rc.2` / `rc.3` 为已发布预发布历史；tracked package identity 为未发布 RC
+> `0.9.2-rc.1`（见顶部）。行为与 Host 验证边界见
+> [session-recovery.md](session-recovery.md)；旧 Windows 手工测试候选 tarball 以历史
+> `0.9.2` 标注，仅用于旧验收，不是本 RC，见
+> [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)。
+
+> **0.9.2 rc.3 兼容补丁（2026-12-17，未发布）**：新增精确 Host
+> `@deepseek-ai/dsh@0.3.0-rc.3`（上游 tag `dsh-v0.3.0-rc.3`；该 Host 自身要求 Node
+> `^24.22.3 || >=26.13.1`）。它仍属 0.3.0 线，但把根依赖补丁位从 rc.2 的 Cordis 4.2.0 /
+> plugin 1.2.0 / timer 1.3.0 / `schemastery` 3.20.0 抬到 **4.2.1 / 1.2.1 / 1.3.1 / 3.20.1**
+> （取自 rc.3 自己的 published peers，不是猜测）。`package.json` 的
+> `dsh.compatibility.dsh`、`dshReleases` 与全部 `@deepseek-ai/dsh-*` peer 精确枚举扩为
+> **八条精确并集**
+> （`0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3`）。
+> `scripts/ci-pin-line.mjs` 新增 `0.3.0-rc.3` 表项（roots 与 `schemastery` 均为 rc.3 的精确
+> 补丁位）；CI 矩阵扩为 **Linux 八条 + Windows ConPTY 八条 + `rc5-characterization`**，
+> packed-artifact smoke 覆盖默认线、`0.3.0-rc.1` / `rc.2` / `rc.3`。声明兼容不等于所有平台
+> 已实测：本地 Linux 安装/启动与恢复记录、以及尚未验证的 Windows ConPTY 项见
+> [session-recovery.md](session-recovery.md)。不创建 tag / GitHub Release / npm 版本，不改
+> dist-tag；该补丁当时的 tracked package identity 为 `0.9.1-rc.3`（后于 2026-12-18
+> 统一为 `0.9.2`、2026-12-20 统一为 `0.9.2-rc.1`）。
+
+> **0.9.2 兼容补丁（2026-12-16，未发布）**：新增精确 Host
+> `@deepseek-ai/dsh@0.3.0-rc.2`（上游 tag `dsh-v0.3.0-rc.2`；该 Host 自身要求 Node
+> `^24.22.3 || >=26.13.1`，Cordis 4.2 / plugin 1.2 / timer 1.3 / `schemastery` 3.20，
+> 单一 family strict graph）。`package.json` 的 `dsh.compatibility.dsh`、`dshReleases` 与全部
+> `@deepseek-ai/dsh-*` peer 精确枚举扩为**七条精确并集**
+> （`0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1 || 0.3.0-rc.2`）。
+> `scripts/ci-pin-line.mjs` 新增 `0.3.0-rc.2` 表项，roots 来自 rc.2 的 published peers（与 rc.1
+> 同值，不是猜测）；CI 矩阵扩为 **Linux 七条 + Windows ConPTY 七条 + `rc5-characterization`**，
+> packed-artifact smoke 覆盖默认线、`0.3.0-rc.1` 与 `0.3.0-rc.2`。声明兼容不等于所有平台已实测：
+> 本地 Linux 安装/启动与恢复三态记录、以及尚未验证的 Windows ConPTY 项见
+> [session-recovery.md](session-recovery.md)。不创建 tag / GitHub Release / npm 版本，不改
+> dist-tag；该补丁当时的 tracked package identity 为 `0.9.1-rc.3`（后于 2026-12-18
+> 统一为 `0.9.2`、2026-12-20 统一为 `0.9.2-rc.1`）。
+
+> **0.9.1-rc.3 已发布（2026-12-13，只上 `next`，候选版）**：Host 窗口收到**六条精确并集**
 > （`0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1`），
 > **摘除 `0.2.1` 及更早**（`dshReleases` 明确 `incompatible`）。默认开发线改为
 > **`0.2.2-rc.5`**（上游 `latest`），因此在下面这些历史段落里凡是「默认腿
 > `test (0.2.1-rc.2)`」「四条腿」「`>=0.2.0-rc.1 <0.2.1 || >=0.2.1-rc.2 <0.2.2`」的表述，
-> 指的都是**当时**的矩阵，不是当前矩阵。当前矩阵是 **Linux 六条 + Windows ConPTY 六条 +
-> `rc5-characterization`**，阻塞门（首启向导、粘贴探针、发布产物冒烟）照旧，其中冒烟跑
-> **默认线与 `0.3.0-rc.1`** 两条。发版说明见
-> [release-notes-0.9.1-rc.3.md](release-notes-0.9.1-rc.3.md)；本候选尚未跑完整 CI，也未发布。
+> 指的都是**当时**的矩阵，不是当前矩阵。该候选当时的矩阵是 Linux 六条 + Windows ConPTY 六条；
+> 未发布 RC `0.9.2-rc.1` 现为 **Linux 八条 + Windows ConPTY 八条 + `rc5-characterization`**，阻塞门
+> （首启向导、粘贴探针、发布产物冒烟）照旧，其中冒烟跑 **默认线与 `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3`**。
+> tag `v0.9.1-rc.3`（tag object `c069ed5754789dc9890162f62a713194448ef31e`）peel 到
+> `57b682267a64a7b6705df263bf4d87577329d3c8`；GitHub Pre-release 与 npm `next` 于
+> 2026-12-13 发布，`latest` 当时保持 `0.9.0`，CI run `49121933227` 13/13 success。
+> 发版说明见
+> [release-notes-0.9.1-rc.3.md](release-notes-0.9.1-rc.3.md)；随后 `0.9.1` 于 2026-12-15
+> 转正为 Stable。
 
 > **0.8.4 稳定版发布（2026-10-24）**：从已观察的 `0.8.4-rc.2` 转正。包版本改为 `0.8.4`，
 > 产品代码不变；正式 tag、GitHub Release 与 npm `latest` 在最终四腿 CI 和规范 tarball 验证

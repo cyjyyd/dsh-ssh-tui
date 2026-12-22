@@ -369,6 +369,9 @@ export const TIMELINE_STAGES = Object.freeze([
   'backup',
   'confirmation',
   'current-frame',
+  'relay-settle',
+  'recovery',
+  'host-dispose',
   'launcher-exit',
 ])
 

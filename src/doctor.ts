@@ -18,7 +18,7 @@
 import { existsSync, realpathSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
+import { dirname, join, parse, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { t } from './i18n/index.js'
 import {
@@ -391,12 +391,46 @@ export function formatDoctorReport(facts: DoctorFacts, checks: readonly DoctorCh
 }
 
 /**
+ * Highest directory worth checking for a `node_modules` install reachable from
+ * one anchor.
+ *
+ * Node resolution technically walks to `/`, which made a test fixture under
+ * `$TMPDIR` inside this repository pick up the repository's own
+ * `node_modules/@deepseek-ai/dsh-scope` as a unrelated ancestor install. Scope
+ * copies belong to the anchor's installation:
+ *  - an anchor inside `node_modules` stops at the project directory holding
+ *    that `node_modules` (outermost segment, so nested installs are included);
+ *  - a source-tree anchor stops at its nearest `package.json` project root.
+ * A nonexistent anchor (the test's "nowhere" case) has no installation to
+ * inspect at all.
+ */
+function scopeSearchBoundary(anchor: string): string | undefined {
+  const absolute = resolve(anchor)
+  const root = parse(absolute).root
+  const segments = absolute.slice(root.length).split(sep).filter(part => part !== '')
+  const modulesIndex = segments.findIndex(part => part.toLowerCase() === 'node_modules')
+  if (modulesIndex >= 0) {
+    const parents = segments.slice(0, modulesIndex)
+    return parents.length === 0 ? root : join(root, ...parents)
+  }
+  let current = absolute
+  for (let depth = 0; depth < 10; depth += 1) {
+    if (existsSync(join(current, 'package.json'))) return current
+    const parent = dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+  return undefined
+}
+
+/**
  * Distinct installs of `@deepseek-ai/dsh-scope` reachable from the anchors.
  *
  * Anchors are the running CLI entry and the plugin's module base, the same two
  * the provider catalog walks: a nested npm install puts a second copy under one
  * of them, and preset composition then fails with "refusing to compose an
- * unscoped context".
+ * unscoped context". Scanning stops at the anchor's install/project boundary,
+ * never at whatever unrelated checkout happens to sit above a temp fixture.
  * @param anchors - file or directory paths that plausibly sit inside the install.
  * @returns real paths, deduplicated; empty when none was found.
  */
@@ -404,7 +438,10 @@ export function findScopeCopies(anchors: ReadonlyArray<string | undefined>): str
   const found = new Set<string>()
   for (const anchor of anchors) {
     if (anchor === undefined || anchor === '') continue
-    let current = anchor.startsWith('file:') ? fileURLToPath(anchor) : anchor
+    const start = anchor.startsWith('file:') ? fileURLToPath(anchor) : anchor
+    if (!existsSync(start)) continue
+    const boundary = scopeSearchBoundary(start)
+    let current = start
     for (let depth = 0; depth < 10; depth += 1) {
       const candidate = join(current, 'node_modules', '@deepseek-ai', 'dsh-scope', 'package.json')
       if (existsSync(candidate)) {
@@ -414,6 +451,7 @@ export function findScopeCopies(anchors: ReadonlyArray<string | undefined>): str
           found.add(dirname(candidate))
         }
       }
+      if (boundary !== undefined && resolve(current) === boundary) break
       const parent = dirname(current)
       if (parent === current) break
       current = parent

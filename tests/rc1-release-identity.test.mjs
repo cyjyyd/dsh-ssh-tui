@@ -1,33 +1,37 @@
 // DEV091-INSTALL.I1: release identity is a state machine, and the state moved.
 //
-// 0.9.0 was published on 2026-11-26 (GitHub release + npm). 0.9.1-rc.1 was
-// published on 2026-12-07 as a GitHub Pre-release and npm `next`. The 0.9.1-rc.2
-// preparation moves the candidate identity without losing the historical facts
-// this test protects:
-//   - package/lock identity 0.9.1-rc.3 and the exact six-Host union (0.9.1-rc.3
-//     dropped the 0.2.0 and 0.2.1 lines and added 0.3.0-rc.1);
-//   - the immutable published 0.9.0 release, its exact GitHub/npm readback
-//     evidence, and the still-open independent byte readback HOLD;
-//   - 0.8.6 and 0.9.0-rc.1 as historical, never current;
-//   - 0.9.1-rc.1 as a published historical prerelease (its receipt and npm `next`);
-//   - 0.9.1-rc.2 as the unpublished candidate; no tag/release for it yet;
-//     0.9.1 and 0.9.2 remain future lines;
+// 0.9.0 was published on 2026-11-26 (GitHub release + npm). 0.9.1-rc.1,
+// 0.9.1-rc.2 and 0.9.1-rc.3 were published on 2026-12-07 / 2026-12-12 /
+// 2026-12-13 as GitHub Pre-releases; 0.9.1 was promoted to Stable on
+// 2026-12-15 (GitHub Release + npm; latest = next = 0.9.1). 0.9.2-rc.1 was
+// published as a GitHub Pre-release + npm next on 2026-12-20, and 0.9.2 was
+// promoted to Stable on 2026-12-21 (latest = 0.9.2; next = 0.9.2-rc.1). The
+// stable release on this branch keeps the historical facts this test protects:
+//   - package/lock identity 0.9.2, license MITNC-1.0, and the exact eight-Host union (0.9.1-rc.3
+//     dropped the 0.2.0 and 0.2.1 lines and added 0.3.0-rc.1; the 0.9.2 line adds rc.2 / rc.3);
+//   - the immutable published 0.9.1 stable release, its exact GitHub/npm
+//     readback evidence, and the published 0.9.0 release evidence;
+//   - 0.8.6 and 0.9.0-rc.1 as historical, never current; 0.9.0 as previous stable;
+//   - 0.9.1-rc.1, 0.9.1-rc.2, 0.9.1-rc.3 and 0.9.2-rc.1 as published historical
+//     prereleases; 0.9.2 as current stable (the earlier 0.9.2 dev candidate
+//     identity was never published); 0.9.1 is historical;
 //   - the Chinese + English Windows Server exclusion and its original RED/D5
 //     links;
-//   - the 0.9.0 release notes, the preserved rc.1 published notes, the rc.2
-//     candidate notes, the CHANGELOG and the candidate evidence inventory.
+//   - the 0.9.0 release notes, the preserved rc.1/rc.2/rc.3 notes, the
+//     CHANGELOG and the candidate evidence inventory.
 //
 // The oracle is deterministic: it reads repository files and compares them to
 // fixed release evidence. It never fetches npm or GitHub.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
 
 // 0.9.1-rc.3 dropped the 0.2.0 and 0.2.1 lines (their `dshReleases` verdicts stay
-// explicit) and added upstream's newest line, 0.3.0-rc.1.
+// explicit) and added upstream's newest line, 0.3.0-rc.1; the 0.9.2 line adds rc.2 / rc.3.
 const HOSTS = [
   '0.2.2-rc.1',
   '0.2.2-rc.2',
@@ -35,19 +39,26 @@ const HOSTS = [
   '0.2.2-rc.4',
   '0.2.2-rc.5',
   '0.3.0-rc.1',
+  '0.3.0-rc.2',
+  '0.3.0-rc.3',
 ];
 const DROPPED_HOSTS = ['0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.5'];
 const UNION = HOSTS.join(' || ');
 // The nine Hosts the earlier candidates declared. Their release notes are history:
 // they listed all nine at the time, so the historical-note checks read this set,
-// not the six-version window this candidate declares.
+// not the eight-version window this candidate declares.
 const HISTORICAL_HOSTS = [...DROPPED_HOSTS, ...HOSTS.filter(host => host.startsWith('0.2.2'))];
-const RELEASE = '0.9.1-rc.3';
-const PREVIOUS_STABLE = '0.9.0';
+const RELEASE = '0.9.2';
+const STABLE_DATE = '2026-12-21';
+const RC = '0.9.2-rc.1';
+const RC_DATE = '2026-12-20';
+const CURRENT_STABLE = '0.9.2';
+const PREVIOUS_STABLE = '0.9.1';
+const OLDER_STABLE = '0.9.0';
 const RC1 = '0.9.0-rc.1';
-const FUTURE = '0.9.2';
+const HISTORICAL_RC3 = '0.9.1-rc.3';
 // 0.9.0's published notes called 0.9.1 the then-future line; keep that
-// historical fact separate from the now-future 0.9.2 guard above.
+// historical fact separate from the current candidate identity.
 const HISTORICAL_FUTURE = '0.9.1';
 const RED_RUN =
   'https://github.com/cyjyyd/dsh-ssh-tui/actions/runs/44881356855/job/136777141174';
@@ -78,6 +89,32 @@ const RC1_EVIDENCE = {
   latest: '0.9.0',
 };
 
+// 0.9.1 stable publication evidence, read back on 2026-12-19.
+const STABLE_EVIDENCE = {
+  version: '0.9.1',
+  date: '2026-12-15',
+  tag: 'v0.9.1',
+  tagObject: 'd566d749c4e6b4a5ec68fdc4f56cfb7b7ecb7f3c',
+  commit: '7133e6164f68f6d01f424321fb870c470b0a20bb',
+  githubReleaseId: '483055605',
+  githubPublishedAt: '2026-12-15T10:40:50Z',
+  npmPublishedAt: '2026-12-15T10:45:36.308Z',
+  npmShasum: 'fd502142165795b736dfdf214afe267930505a84',
+  npmIntegrity:
+    'sha512-Y6y9K9d5kzcl/4uDBsCCF7XImjQ9A3ZttCmfhVF02q45RDeTGkL8Vll+pPkLLcs0DjXLKaSwS53HUg4S/A35PQ==',
+};
+
+// 0.9.1-rc.3 publication evidence (GitHub Pre-release + npm `next`, 2026-12-13).
+const RC3_EVIDENCE = {
+  version: '0.9.1-rc.3',
+  date: '2026-12-13',
+  tagObject: 'c069ed5754789dc9890162f62a713194448ef31e',
+  commit: '57b682267a64a7b6705df263bf4d87577329d3c8',
+  npmShasum: 'dcbed25611a993b49122da05febd6f49efac3289',
+  npmIntegrity:
+    'sha512-l2qbNmbm1qBT4PbIpVVgI8FUWDb4cOrYTCfC0BL0JVVgm97mGqS9uX2HmRe5AJxiGVzKLrpQ2lk+Zdw/ofqx6A==',
+};
+
 // Exact publication evidence from #81 REL090-STABLE.RELEASE_R1
 // (comment 7179544779). These values are data, not live lookups.
 const EVIDENCE = {
@@ -104,26 +141,56 @@ const ZH_RC1_DISCLOSURE =
   'Windows Server 系列（含 Server 2025）不在 0.9.0-rc.1 支持范围。历史 Windows Server 2025 question-wait 双换行 CI RED 仍保留，根因未明；不保证 Server 兼容性。';
 const EN_RC1_DISCLOSURE =
   'Windows Server family (including Server 2025) is outside the supported scope of 0.9.0-rc.1. The historical Windows Server 2025 question-wait double-newline CI RED remains, with root cause unknown; Server compatibility is not guaranteed.';
+const ZH_091_DISCLOSURE =
+  'Windows Server 系列（含 Server 2025）不在 0.9.1 支持范围。历史 Windows Server 2025 question-wait 双换行 CI RED 仍保留，根因未明；不保证 Server 兼容性。';
+const EN_091_DISCLOSURE =
+  'Windows Server family (including Server 2025) is outside the supported scope of 0.9.1. The historical Windows Server 2025 question-wait double-newline CI RED remains, with root cause unknown; Server compatibility is not guaranteed.';
+const ZH_092_DISCLOSURE =
+  'Windows Server 系列（含 Server 2025）不在 0.9.2 支持范围。历史 Windows Server 2025 question-wait 双换行 CI RED 仍保留，根因未明；不保证 Server 兼容性。';
+const EN_092_DISCLOSURE =
+  'Windows Server family (including Server 2025) is outside the supported scope of 0.9.2. The historical Windows Server 2025 question-wait double-newline CI RED remains, with root cause unknown; Server compatibility is not guaranteed.';
+const LICENSE_SHA256 =
+  '3604cc73ccb1f5f316f94df35fef7adb4b4f8b73faa94071f18368139a474101';
 
-test('package identity is the 0.9.1-rc.3 release candidate with six Hosts; 0.9.2 stays future', () => {
+test('package identity is the 0.9.2 stable release with eight Hosts and MITNC-1.0 license', () => {
   const pkg = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
+  const license = read('LICENSE');
 
-  assert.equal(pkg.version, RELEASE, `package.json must identify the ${RELEASE} release candidate`);
+  assert.equal(pkg.version, RELEASE, `package.json must identify the ${RELEASE} stable release`);
   assert.equal(lock.version, RELEASE, 'package-lock.json root version must match the package');
   assert.equal(
     lock.packages['']?.version,
     RELEASE,
     'package-lock.json packages[""].version must match the package',
   );
-  assert.notEqual(pkg.version, FUTURE, `the future ${FUTURE} line must not be hardcoded in package.json`);
+  assert.notEqual(pkg.version, RC,
+    `the published ${RC} prerelease must not remain the package identity`);
+  assert.notEqual(pkg.version, PREVIOUS_STABLE,
+    `the historical ${PREVIOUS_STABLE} stable must not remain the package identity`);
+  assert.notEqual(pkg.version, HISTORICAL_RC3,
+    `the published ${HISTORICAL_RC3} prerelease must not remain the package identity`);
+  assert.equal(pkg.license, 'SEE LICENSE IN LICENSE', 'package.json must reference the LICENSE file');
+  assert.equal(
+    lock.packages['']?.license,
+    'SEE LICENSE IN LICENSE',
+    'package-lock.json root license must reference the LICENSE file',
+  );
+  assert.equal(
+    createHash('sha256').update(license, 'utf8').digest('hex'),
+    LICENSE_SHA256,
+    'LICENSE must remain the byte-for-byte origin/main MITNC-1.0 text',
+  );
+  assert.match(license, /^MIT \+ NO CLAUDE License \(MITNC-1\.0\)/m, 'LICENSE must be MITNC-1.0');
+  assert.match(license, /^SPDX-License-Identifier: LicenseRef-MITNC-1\.0$/m, 'LICENSE must carry the MITNC SPDX id');
+  assert.notEqual(license.trim(), 'MIT', 'the plain MIT-only LICENSE must be replaced');
 
   const compat = pkg.dsh?.compatibility;
   assert.ok(compat, 'package.json must keep dsh.compatibility');
   assert.equal(
     compat.dsh,
     UNION,
-    'dsh.compatibility.dsh must stay the exact six-Host union, with no declared Host dropped',
+    'dsh.compatibility.dsh must stay the exact eight-Host union, with no declared Host dropped',
   );
   assert.equal(
     pkg.peerDependencies['@deepseek-ai/dsh-agent'],
@@ -139,7 +206,7 @@ test('package identity is the 0.9.1-rc.3 release candidate with six Hosts; 0.9.2
     );
     assert.ok(
       UNION.split(' || ').includes(host),
-      `${host} must be in the declared six-Host union`,
+      `${host} must be in the declared eight-Host union`,
     );
   }
   // The dropped lines keep an explicit refusal rather than disappearing: a store
@@ -154,17 +221,17 @@ test('package identity is the 0.9.1-rc.3 release candidate with six Hosts; 0.9.2
     assert.equal(
       UNION.split(' || ').includes(dropped),
       false,
-      `${dropped} must not be in the declared six-Host union`,
+      `${dropped} must not be in the declared eight-Host union`,
     );
   }
   assert.equal(
     Object.values(compat.dshReleases).filter((state) => state === 'compatible').length,
-    6,
-    `exactly six Host releases are compatible for the ${RELEASE} release candidate`,
+    8,
+    `exactly eight Host releases are compatible for the ${RELEASE} stable release`,
   );
 });
 
-test('READMEs distinguish the 0.9.1-rc.2 candidate from published 0.9.0 / rc.1, historical 0.8.6 / 0.9.0-rc.1 and future 0.9.2', () => {
+test('READMEs distinguish 0.9.2 stable / published 0.9.2-rc.1 from historical 0.9.1 / rc.1 / rc.2 / rc.3 and 0.9.0 / 0.8.6 / 0.9.0-rc.1', () => {
   const zh = read('README.md');
   const en = read('README.en.md');
 
@@ -175,11 +242,17 @@ test('READMEs distinguish the 0.9.1-rc.2 candidate from published 0.9.0 / rc.1, 
     );
     assert.match(
       text,
-      /package identity[^\n]{0,60}`0\.9\.1-rc\.3`/i,
-      `${name} must name the ${RELEASE} candidate package identity`,
+      /package identity[^\n]{0,60}`0\.9\.2-rc\.1`/i,
+      `${name} must name the ${RC} published prerelease package identity`,
     );
-    assert.ok(text.includes(RELEASE), `${name} must name the current ${RELEASE} release candidate`);
+    assert.match(
+      text,
+      /`0\.9\.2` (?:Stable 的 package identity 为|stable package identity is) `0\.9\.2`/i,
+      `${name} must name the ${RELEASE} stable package identity`,
+    );
+    assert.ok(text.includes(RELEASE), `${name} must name the current ${RELEASE} stable release`);
     assert.ok(text.includes(RC1), `${name} must record the historical ${RC1} prerelease`);
+    assert.match(text, /MITNC-1\.0/, `${name} must carry the MITNC-1.0 license`);
     assert.match(text, /EVIDENCE_LIMITED/, `${name} must keep the evidence limitation label`);
     assert.match(
       text,
@@ -189,70 +262,156 @@ test('READMEs distinguish the 0.9.1-rc.2 candidate from published 0.9.0 / rc.1, 
     assert.match(text, /NOT_ADMITTED/, `${name} must distinguish newer unadmitted Hosts`);
   }
 
-  // Current published stable is 0.9.0, dated 2026-11-26.
+  // Current published stable is 0.9.2, dated 2026-12-21.
   assert.match(
     zh,
-    /当前已发布的稳定版是 `0\.9\.0`（2026-11-26）/,
-    'README.md must name 0.9.0 (2026-11-26) as published stable',
+    /当前已发布的稳定版是 `0\.9\.2`（2026-12-21）/,
+    'README.md must name 0.9.2 (2026-12-21) as published stable',
   );
   assert.match(
     en,
-    /current published stable release is `0\.9\.0` \(2026-11-26[,)]/i,
-    'README.en.md must name 0.9.0 (2026-11-26) as published stable',
+    /current published stable release is `0\.9\.2` \(2026-12-21[,)]/i,
+    'README.en.md must name 0.9.2 (2026-12-21) as published stable',
   );
 
-  // 0.8.6 and rc.1 are historical, not current.
+  // 0.9.1, 0.9.0, 0.8.6 and 0.9.0-rc.1 are historical, not current.
+  assert.match(
+    zh,
+    /`0\.9\.1`（2026-12-15[^\n]{0,80}(?:历史|historical)/,
+    'README.md must mark 0.9.1 as previous stable history',
+  );
+  assert.match(
+    en,
+    /`0\.9\.1`[^\n]{0,80}(?:historical|previous stable)/i,
+    'README.en.md must mark 0.9.1 as previous stable history',
+  );
+  assert.match(
+    zh,
+    /`0\.9\.0`（2026-11-26[^\n]{0,80}(?:均为历史|历史版本)/,
+    'README.md must mark 0.9.0 as previous stable history',
+  );
+  assert.match(
+    en,
+    /`0\.9\.0`[^\n]{0,80}(?:historical|previous stable)/i,
+    'README.en.md must mark 0.9.0 as previous stable history',
+  );
   assert.match(zh, /0\.8\.6[^\n]{0,80}均为历史/, 'README.md must mark 0.8.6 historical');
   assert.match(en, /0\.8\.6[^\n]{0,80}historical/i, 'README.en.md must mark 0.8.6 historical');
   assert.match(zh, /0\.9\.0-rc\.1[^\n]{0,100}均为历史/, 'README.md must mark rc.1 historical');
   assert.match(en, /0\.9\.0-rc\.1[^\n]{0,100}historical/i, 'README.en.md must mark rc.1 historical');
 
-  // 0.9.1-rc.1 and 0.9.1-rc.2 are published; 0.9.1-rc.3 is the unpublished
-  // candidate; 0.9.1/0.9.2 stay future.
-  assert.match(zh, /`0\.9\.2`[^\n]{0,100}(?:尚未发布|未发布)/, 'README.md must mark 0.9.2 unreleased');
+  // 0.9.1-rc.1, rc.2, rc.3 and 0.9.2-rc.1 are published historical prereleases;
+  // 0.9.2 is the current stable release and 0.9.1 is history.
+  assert.match(zh, /`0\.9\.2-rc\.1`[^\n]{0,100}已发布/, 'README.md must mark 0.9.2-rc.1 published');
   assert.match(
     en,
-    /`0\.9\.2`[^\n]{0,120}(?:unreleased|not yet published|future)/i,
-    'README.en.md must mark 0.9.2 unreleased',
+    /`0\.9\.2-rc\.1`[^\n]{0,120}(?:were published|published)/i,
+    'README.en.md must mark 0.9.2-rc.1 published',
   );
   for (const [name, text] of [['README.md', zh], ['README.en.md', en]]) {
     assert.ok(
-      text.includes(PUBLISHED_RC),
-      `${name} must record the published ${PUBLISHED_RC} prerelease`,
+      text.includes(RELEASE),
+      `${name} must record the published ${RELEASE} stable`,
+    );
+    assert.ok(
+      text.includes(RC),
+      `${name} must record the published ${RC} prerelease`,
+    );
+    for (const rc of ['0.9.1-rc.1', '0.9.1-rc.2', '0.9.1-rc.3', '0.9.2-rc.1']) {
+      assert.match(
+        text,
+        new RegExp(`releases/tag/v${rc.replace(/\./g, '\\.')}`, 'u'),
+        `${name} must link the published ${rc} prerelease`,
+      );
+    }
+    assert.match(
+      text,
+      /releases\/tag\/v0\.9\.1(?![\w.-])/u,
+      `${name} must link the published v0.9.1 stable release`,
     );
     assert.match(
       text,
-      /releases\/tag\/v0\.9\.1-rc\.1/u,
-      `${name} must link the published ${PUBLISHED_RC} release`,
+      /releases\/tag\/v0\.9\.2(?![\w.-])/u,
+      `${name} must link the published v0.9.2 stable release`,
     );
     assert.match(
       text,
-      /releases\/tag\/v0\.9\.1-rc\.2/u,
-      `${name} must link the published 0.9.1-rc.2 prerelease`,
+      /releases\/tag\/v0\.9\.2-rc\.1(?![\w.-])/u,
+      `${name} must link the published v0.9.2-rc.1 prerelease`,
     );
     assert.doesNotMatch(
       text,
-      /releases\/tag\/v0\.9\.1-rc\.3|dsh-ssh-tui@0\.9\.1-rc\.3/u,
-      `${name} must not present the unpublished 0.9.1-rc.3 candidate as a release`,
-    );
-    assert.doesNotMatch(
-      text,
-      /v0\.9\.2|releases\/tag\/v0\.9\.2/u,
-      `${name} must not invent a v0.9.2 release`,
+      /v0\.9\.2-rc\.2(?![\w.-])|v0\.9\.3(?:-rc\.\d+)?(?![\w.-])/u,
+      `${name} must not invent an unauthorized later release`,
     );
     assert.match(
       text,
-      /`?next`?[^\n]{0,80}`?0\.9\.1-rc\.1`?/u,
-      `${name} must record the current next = 0.9.1-rc.1 readback`,
+      /`?latest`?[^\n]{0,40}`0\.9\.2`(?![\w.-])/u,
+      `${name} must record latest = 0.9.2`,
     );
     assert.match(
       text,
-      /`?latest`?[^\n]{0,40}`?0\.9\.0`?/u,
-      `${name} must record latest = 0.9.0`,
+      /`?next`?[^\n]{0,40}`0\.9\.2-rc\.1`/u,
+      `${name} must record next = 0.9.2-rc.1`,
+    );
+    assert.match(
+      text,
+      /`?latest`?[^\n]{0,40}`0\.9\.1`(?![\w.-])/u,
+      `${name} must keep the historical latest = 0.9.1 readback`,
+    );
+    assert.match(
+      text,
+      /`?next`?[^\n]{0,40}`0\.9\.1`(?![\w.-])/u,
+      `${name} must keep the historical next = 0.9.1 readback`,
+    );
+    assert.match(
+      text,
+      /`?next`?[^\n]{0,80}`?0\.9\.1-rc\.3`?/u,
+      `${name} must record the historical next = 0.9.1-rc.3 readback`,
     );
   }
 
-  // Old candidate wording is gone.
+  // Old candidate / stale release wording is gone.
+  assert.doesNotMatch(
+    zh,
+    /`0\.9\.1`[^\n]{0,20}(?:尚未发布|未发布)/,
+    'README.md still marks 0.9.1 unreleased',
+  );
+  assert.doesNotMatch(
+    en,
+    /`0\.9\.1`[^\n]{0,30}(?:unreleased|not yet published|future)/i,
+    'README.en.md still marks 0.9.1 unreleased',
+  );
+  assert.doesNotMatch(
+    zh,
+    /0\.9\.1-rc\.3[^\n]{0,30}(?:未发布|unpublished)/u,
+    'README.md still calls 0.9.1-rc.3 an unpublished candidate',
+  );
+  assert.doesNotMatch(
+    en,
+    /0\.9\.1-rc\.3[^\n]{0,40}(?:unpublished|not yet published)/i,
+    'README.en.md still calls 0.9.1-rc.3 an unpublished candidate',
+  );
+  assert.doesNotMatch(
+    zh,
+    /`0\.9\.2-rc\.1`[^\n]{0,100}(?:尚未发布|未发布)/u,
+    'README.md still marks 0.9.2-rc.1 unreleased',
+  );
+  assert.doesNotMatch(
+    en,
+    /`0\.9\.2-rc\.1`[^\n]{0,120}(?:unreleased|not yet published|future)/i,
+    'README.en.md still marks 0.9.2-rc.1 unreleased',
+  );
+  assert.doesNotMatch(
+    zh,
+    /`?next`?[^\n]{0,40}0\.9\.1-rc\.2/u,
+    'README.md still records stale next = 0.9.1-rc.2',
+  );
+  assert.doesNotMatch(
+    en,
+    /`?next`?[^\n]{0,40}0\.9\.1-rc\.2/u,
+    'README.en.md still records stale next = 0.9.1-rc.2',
+  );
   assert.doesNotMatch(zh, /尚未公开发布的 `0\.9\.0` 稳定候选/, 'README.md still calls 0.9.0 unpublished');
   assert.doesNotMatch(en, /unreleased[^\n]{0,40}`0\.9\.0` stable candidate/i, 'README.en.md still calls 0.9.0 unpublished');
   assert.doesNotMatch(zh, /stable candidate in preparation/, 'README.md still carries candidate status');
@@ -262,8 +421,10 @@ test('READMEs distinguish the 0.9.1-rc.2 candidate from published 0.9.0 / rc.1, 
 test('READMEs carry the conspicuous Chinese + English Windows Server exclusion', () => {
   for (const name of ['README.md', 'README.en.md']) {
     const text = read(name);
-    assert.ok(text.includes(ZH_DISCLOSURE), `${name} is missing the exact Chinese OS disclosure`);
-    assert.ok(text.includes(EN_DISCLOSURE), `${name} is missing the exact English OS disclosure`);
+    assert.ok(text.includes(ZH_092_DISCLOSURE), `${name} is missing the exact Chinese 0.9.2 OS disclosure`);
+    assert.ok(text.includes(EN_092_DISCLOSURE), `${name} is missing the exact English 0.9.2 OS disclosure`);
+    assert.ok(!text.includes(ZH_091_DISCLOSURE), `${name} must not keep the stale 0.9.1 OS exclusion as current`);
+    assert.ok(!text.includes(EN_091_DISCLOSURE), `${name} must not keep the stale 0.9.1 OS exclusion as current`);
     assert.ok(text.includes(RED_RUN), `${name} must link the original Windows Server 2025 RED`);
     assert.ok(text.includes(D5_AUDIT), `${name} must link the bounded D5 audit`);
   }
@@ -434,8 +595,91 @@ test('release notes record the immutable published 0.9.0 release and exact evide
   );
 });
 
-test('CHANGELOG records published 0.9.0, published rc.1 and the unreleased 0.9.1-rc.2 / 0.9.1 line', () => {
+test('CHANGELOG records the 0.9.2 stable, published 0.9.2-rc.1 / 0.9.1 stable / rc.3 / rc.2 / rc.1 and 0.9.0', () => {
   const changelog = read('CHANGELOG.md');
+  assert.match(
+    changelog,
+    /## 0\.9\.2 — 稳定版（2026-12-21）/,
+    'CHANGELOG.md must record 0.9.2 as the published stable',
+  );
+  assert.match(
+    changelog,
+    /## 0\.9\.2-rc\.1 — 已发布预发布 \/ 历史（2026-12-20）/,
+    'CHANGELOG.md must mark 0.9.2-rc.1 as the published historical prerelease',
+  );
+  assert.match(
+    changelog,
+    /MITNC-1\.0/,
+    'CHANGELOG.md must record the MITNC-1.0 license inheritance',
+  );
+  assert.match(
+    changelog,
+    /SEE LICENSE IN LICENSE/,
+    'CHANGELOG.md must record the SEE LICENSE IN LICENSE package field',
+  );
+  assert.match(
+    changelog,
+    /八条精确 Host/,
+    'CHANGELOG.md must keep the exact eight-Host window for 0.9.2',
+  );
+  assert.match(
+    changelog,
+    /`latest` = `0\.9\.2`/,
+    'CHANGELOG.md must record the 0.9.2 latest readback',
+  );
+  assert.match(
+    changelog,
+    /`next`[^\n]{0,20}`0\.9\.2-rc\.1`/,
+    'CHANGELOG.md must record next remains 0.9.2-rc.1',
+  );
+  assert.doesNotMatch(
+    changelog,
+    /0\.3\.0-rc\.4/,
+    'CHANGELOG.md must not claim support for an undeclared Host',
+  );
+  assert.match(
+    changelog,
+    /## 0\.9\.1 — 稳定版（2026-12-15）/,
+    'CHANGELOG.md must record 0.9.1 as the published stable',
+  );
+  for (const token of [
+    STABLE_EVIDENCE.tag,
+    STABLE_EVIDENCE.tagObject,
+    STABLE_EVIDENCE.commit,
+    STABLE_EVIDENCE.npmShasum,
+    STABLE_EVIDENCE.npmIntegrity,
+  ]) {
+    assert.ok(
+      changelog.includes(token),
+      `CHANGELOG.md must record the ${token} 0.9.1 publication evidence`,
+    );
+  }
+  assert.match(
+    changelog,
+    /`latest` = `0\.9\.1`/,
+    'CHANGELOG.md must record the 0.9.1 latest readback',
+  );
+  assert.match(
+    changelog,
+    /`next` = `0\.9\.1`/,
+    'CHANGELOG.md must record the 0.9.1 next readback',
+  );
+  assert.match(
+    changelog,
+    /## 0\.9\.1-rc\.3 — 已发布预发布 \/ 历史（2026-12-13）/,
+    'CHANGELOG.md must mark 0.9.1-rc.3 as the published historical prerelease',
+  );
+  for (const token of [
+    RC3_EVIDENCE.tagObject,
+    RC3_EVIDENCE.commit,
+    RC3_EVIDENCE.npmShasum,
+    RC3_EVIDENCE.npmIntegrity,
+  ]) {
+    assert.ok(
+      changelog.includes(token),
+      `CHANGELOG.md must record the ${token} rc.3 publication evidence`,
+    );
+  }
   assert.match(
     changelog,
     /## 0\.9\.1-rc\.2 — 发布候选（冻结于 2026-12-10）/,
@@ -459,11 +703,6 @@ test('CHANGELOG records published 0.9.0, published rc.1 and the unreleased 0.9.1
   ]) {
     assert.ok(changelog.includes(token), `CHANGELOG.md must record the ${token} rc.1 publication evidence`);
   }
-  assert.match(
-    changelog,
-    /## 0\.9\.1 — 开发中（未发布）/,
-    'CHANGELOG.md must mark 0.9.1 as unreleased development',
-  );
   assert.match(
     changelog,
     /## 0\.9\.0 — 稳定版（2026-11-26）/,
@@ -509,15 +748,65 @@ test('CHANGELOG records published 0.9.0, published rc.1 and the unreleased 0.9.1
     /## 0\.9\.0 — 稳定版$/m,
     'CHANGELOG.md must not invent a second, undated 0.9.0 stable section',
   );
+  assert.doesNotMatch(
+    changelog,
+    /## 0\.9\.1 — 开发中（未发布）/,
+    'CHANGELOG.md still labels published 0.9.1 as unreleased development',
+  );
 
+  const stable092Start = changelog.indexOf('## 0.9.2 — 稳定版');
+  const candidateStart = changelog.indexOf('## 0.9.2-rc.1');
+  const stableStart = changelog.indexOf('## 0.9.1 — 稳定版');
+  const rc3Start = changelog.indexOf('## 0.9.1-rc.3');
   const rc2Start = changelog.indexOf('## 0.9.1-rc.2');
   const rc1Start = changelog.indexOf('## 0.9.1-rc.1');
-  const devStart = changelog.indexOf('## 0.9.1 — 开发中');
-  const stableStart = changelog.indexOf('## 0.9.0 — 稳定版');
+  const previousStableStart = changelog.indexOf('## 0.9.0 — 稳定版');
   assert.ok(
-    rc2Start >= 0 && rc1Start > rc2Start && devStart > rc1Start && stableStart > devStart,
-    'the rc.2, rc.1, 0.9.1 and 0.9.0 sections must stay in that order',
+    stable092Start >= 0 &&
+      candidateStart > stable092Start &&
+      stableStart > candidateStart &&
+      rc3Start > stableStart &&
+      rc2Start > rc3Start &&
+      rc1Start > rc2Start &&
+      previousStableStart > rc1Start,
+    'the 0.9.2 stable, 0.9.2-rc.1, 0.9.1 stable, rc.3, rc.2, rc.1 and 0.9.0 sections must stay in that order',
   );
+  const stable092Section = changelog.slice(stable092Start, candidateStart);
+  assert.match(stable092Section, /2026-12-21/, 'the 0.9.2 stable section must record its date');
+  assert.match(stable092Section, /八条/, 'the 0.9.2 stable section must record the eight-Host window');
+  assert.match(
+    stable092Section,
+    /`latest` = `0\.9\.2`/,
+    'the 0.9.2 stable section must record latest = 0.9.2',
+  );
+  assert.match(
+    stable092Section,
+    /`next` 保留 `0\.9\.2-rc\.1`/,
+    'the 0.9.2 stable section must record next = 0.9.2-rc.1',
+  );
+  assert.doesNotMatch(
+    stable092Section,
+    /0\.3\.0-rc\.4/,
+    'the 0.9.2 stable section must not declare an undeclared Host',
+  );
+  const rc092Section = changelog.slice(candidateStart, stableStart);
+  assert.match(rc092Section, /已发布/, 'the 0.9.2-rc.1 section must record its publication');
+  assert.match(rc092Section, /2026-12-20/, 'the 0.9.2-rc.1 section must record its publication date');
+  const stableSection = changelog.slice(stableStart, rc3Start);
+  assert.match(stableSection, /2026-12-15/, 'the 0.9.1 stable section must record its date');
+  assert.match(
+    stableSection,
+    /`latest` = `0\.9\.1`/,
+    'the 0.9.1 stable section must record latest = 0.9.1',
+  );
+  assert.match(
+    stableSection,
+    /六 Host|六条/,
+    'the 0.9.1 stable section must record the six-Host window',
+  );
+  const rc3Section = changelog.slice(rc3Start, rc2Start);
+  assert.match(rc3Section, /已发布/, 'the 0.9.1-rc.3 section must record its publication');
+  assert.match(rc3Section, /2026-12-13/, 'the 0.9.1-rc.3 section must record the publication date');
   const rc2Section = changelog.slice(rc2Start, rc1Start);
   assert.match(rc2Section, /未发布/, 'the 0.9.1-rc.2 section must say it is unreleased');
   assert.doesNotMatch(
@@ -525,15 +814,171 @@ test('CHANGELOG records published 0.9.0, published rc.1 and the unreleased 0.9.1
     /已发布|published stable|release id/i,
     'the 0.9.1-rc.2 section must not claim a publication',
   );
-  const rc1Section = changelog.slice(rc1Start, devStart);
+  const rc1Section = changelog.slice(rc1Start, previousStableStart);
   assert.match(rc1Section, /已发布/, 'the 0.9.1-rc.1 section must record its publication');
   assert.match(rc1Section, /2026-12-07/, 'the 0.9.1-rc.1 section must record the publication date');
-  const devSection = changelog.slice(devStart, stableStart);
-  assert.match(devSection, /未发布/, 'the 0.9.1 development line must stay unreleased');
+});
+
+test('release docs record published 0.9.2 stable / 0.9.2-rc.1 prerelease history and 0.9.1 stable', () => {
+  const release = read('docs/release.md');
+  assert.match(
+    release,
+    /0\.9\.2 稳定版发布（2026-12-21）/,
+    'docs/release.md must record the 0.9.2 stable publication',
+  );
+  assert.match(
+    release,
+    /MITNC-1\.0/,
+    'docs/release.md must record the MITNC-1.0 inheritance',
+  );
+  assert.match(
+    release,
+    /SEE LICENSE IN LICENSE/,
+    'docs/release.md must record the SEE LICENSE IN LICENSE package field',
+  );
+  assert.match(
+    release,
+    /release-notes-0\.9\.2\.md/,
+    'docs/release.md must link the 0.9.2 stable release notes',
+  );
+  assert.match(release, /`latest` = `0\.9\.2`/, 'docs/release.md must record latest = 0.9.2');
+  assert.match(
+    release,
+    /`next` 保留 `0\.9\.2-rc\.1`/,
+    'docs/release.md must record next remains 0.9.2-rc.1',
+  );
+  assert.match(
+    release,
+    /0\.9\.2-rc\.1`? 于 2026-12-20 发布为[\s\S]{0,80}GitHub Pre-release/,
+    'docs/release.md must record 0.9.2-rc.1 as published prerelease history',
+  );
+  assert.match(
+    release,
+    /0\.9\.1 稳定版发布（2026-12-15）/,
+    'docs/release.md must record the 0.9.1 stable publication',
+  );
+  assert.match(release, /`latest` = `0\.9\.1`/, 'docs/release.md must record latest = 0.9.1');
+  assert.match(release, /`next` = `0\.9\.1`/, 'docs/release.md must record next = 0.9.1');
+  assert.match(
+    release,
+    /0\.9\.2 开发线（`dev\/relay-0\.9\.2`，当时未发布 RC `0\.9\.2-rc\.1`；后于 2026-12-20 发布为预发布历史）/,
+    'docs/release.md must keep the 0.9.2 development line tied to the historical 0.9.2-rc.1 RC',
+  );
+  assert.match(release, /npm publish --tag next/, 'docs/release.md must name the proposed next channel');
+  assert.match(
+    release,
+    /`latest` 当时保持 `0\.9\.1`/,
+    'docs/release.md must record that latest stayed on 0.9.1 for the prerelease',
+  );
+  assert.match(
+    release,
+    /npm dist-tag add dsh-ssh-tui@0\.9\.1 next/,
+    'docs/release.md must record the next rollback anchor',
+  );
   assert.doesNotMatch(
-    devSection,
-    /已发布|published stable|release id/i,
-    'the 0.9.1 line must not claim a publication',
+    release,
+    /不越过\s*\n?>?\s*待定的前一版本发布顺序/,
+    'docs/release.md must not claim the previous release order is still pending',
+  );
+  assert.doesNotMatch(
+    release,
+    /本候选尚未跑完整 CI，也未发布/,
+    'docs/release.md must not claim 0.9.1-rc.3 was never published',
+  );
+
+  const card = read('docs/windows-0.9.2-test-card.md');
+  assert.match(
+    card,
+    /当前已发布 Stable 是 `0\.9\.2`（2026-12-21/,
+    'the Windows test card must record 0.9.2 as the current stable',
+  );
+  assert.match(
+    card,
+    /`?latest`? = `?0\.9\.2`?/,
+    'the Windows test card must record latest = 0.9.2',
+  );
+  assert.match(
+    card,
+    /`?next`? = `?0\.9\.2-rc\.1`?/,
+    'the Windows test card must record next = 0.9.2-rc.1',
+  );
+  assert.match(card, /0\.9\.2-rc\.1/, 'the Windows test card must name the published 0.9.2-rc.1 prerelease');
+  assert.doesNotMatch(
+    card,
+    /0\.9\.2-rc\.1` 当前未冻结|当前未发布 RC `0\.9\.2-rc\.1`/,
+    'the Windows test card must not call 0.9.2-rc.1 the current unreleased RC',
+  );
+  assert.match(
+    card,
+    /dsh-ssh-tui-0\.9\.2-rc\.1\.tgz/,
+    'the Windows test card must name the RC tarball for future manual testing',
+  );
+  assert.match(
+    card,
+    /dsh-ssh-tui-0\.9\.2\.tgz/,
+    'the Windows test card must keep the old 0.9.2 tarball as history',
+  );
+  assert.match(
+    card,
+    /未.*改名.*重打.*RC/,
+    'the Windows test card must say the old tarball was not renamed/repacked as the RC',
+  );
+  assert.match(card, /NOT_MEASURED/, 'the Windows test card must keep Windows NOT_MEASURED');
+  assert.doesNotMatch(
+    card,
+    /0\.9\.1 正式版尚未出现/,
+    'the Windows test card must not claim 0.9.1 is unpublished',
+  );
+  assert.doesNotMatch(
+    card,
+    /没有 `v0\.9\.1` 正式 tag/,
+    'the Windows test card must not claim v0.9.1 tag is missing',
+  );
+});
+
+test('0.9.2-rc.1 prerelease notes stay pending and record scope, compatibility, gates and rollback', () => {
+  const path = 'docs/release-notes-0.9.2-rc.1.md';
+  assert.ok(existsSync(new URL(`../${path}`, import.meta.url)), `${path} must exist`);
+  const notes = read(path);
+
+  assert.match(notes, /RELEASE CANDIDATE — NOT_RELEASE \/ NOT_FROZEN/, `${path} must stay a preparation document`);
+  assert.match(notes, /现行 Stable = `0\.9\.1`/, `${path} must name the current published stable`);
+  assert.match(notes, /当前未发布 RC = `0\.9\.2-rc\.1`/, `${path} must name the current unreleased RC`);
+  for (const token of ['0.9.0', '0.9.1-rc.1', '0.9.1-rc.2', '0.9.1-rc.3']) {
+    assert.ok(notes.includes(token), `${path} must record historical release ${token}`);
+  }
+  assert.ok(notes.includes(UNION), `${path} must carry the exact eight-Host union`);
+  assert.match(notes, /Windows Server 不在 `0\.9\.2-rc\.1` 支持范围/, `${path} must carry the Windows Server exclusion`);
+  assert.match(notes, /npm publish --tag next/, `${path} must name the proposed next channel`);
+  assert.match(notes, /`latest` 保持 `0\.9\.1`/, `${path} must keep latest on 0.9.1`);
+  assert.match(
+    notes,
+    /npm dist-tag add dsh-ssh-tui@0\.9\.1 next/,
+    `${path} must record the next rollback anchor`,
+  );
+  for (const token of [
+    'EVIDENCE_LIMITED',
+    'NOT_MEASURED',
+    'NOT_ADMITTED',
+    'HOLD',
+    '17/17',
+    'Linux 8',
+    'Windows 8',
+    'rc5-characterization',
+    '2290bbaaecd68759a15d2035546df29b22b1913746692787f84a5769fe305884',
+  ]) {
+    assert.ok(notes.includes(token), `${path} must document ${token}`);
+  }
+  assert.match(notes, /不是正式冻结或发布/, `${path} must qualify the local evidence archive`);
+  assert.doesNotMatch(
+    notes,
+    /0\.9\.2-rc\.1\s*(?:已发布|published)/i,
+    `${path} must not claim 0.9.2-rc.1 was published`,
+  );
+  assert.doesNotMatch(
+    notes,
+    /npm publish --tag latest/,
+    `${path} must not propose publishing the RC to latest`,
   );
 });
 
@@ -710,4 +1155,3 @@ test('rc.2 notes append a 2026-12-12 closeout without rewriting the frozen histo
   assert.doesNotMatch(closeout, /本候选[^\n]{0,20}已发布/,
     `${path} must not claim the candidate was published`);
 });
-

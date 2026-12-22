@@ -230,17 +230,41 @@ export type DiagnosticsErrorCode =
   | 'DESTINATION_CHANGED'
   | 'UNSUPPORTED'
 
+export type SpoolFailReason =
+  | 'lock-wait-timeout'
+  | 'transition-timeout'
+  | 'unknown-owner'
+  | 'io-error'
+  | 'capacity'
+  | 'lock-release'
+  | 'spool'
+
 export class DiagnosticsError extends Error {
   readonly code: DiagnosticsErrorCode
   readonly retryable: boolean
+  readonly reason?: SpoolFailReason
+  readonly inspectKind?: string
+  readonly elapsedMs?: number
+  readonly lockName?: string
 
-  constructor(code: DiagnosticsErrorCode, options: { retryable?: boolean; cause?: unknown } = {}) {
+  constructor(code: DiagnosticsErrorCode, options: {
+    retryable?: boolean
+    cause?: unknown
+    reason?: SpoolFailReason
+    inspectKind?: string
+    elapsedMs?: number
+    lockName?: string
+  } = {}) {
     // Fixed messages only: never interpolate a URL, token, path or response body.
     super(code)
     this.name = 'DiagnosticsError'
     this.code = code
     this.retryable = options.retryable === true
     if (options.cause !== undefined) this.cause = options.cause
+    if (options.reason !== undefined) this.reason = options.reason
+    if (options.inspectKind !== undefined) this.inspectKind = options.inspectKind
+    if (options.elapsedMs !== undefined) this.elapsedMs = options.elapsedMs
+    if (options.lockName !== undefined) this.lockName = options.lockName
   }
 }
 

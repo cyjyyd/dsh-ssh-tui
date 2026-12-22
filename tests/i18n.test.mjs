@@ -101,6 +101,21 @@ test('colored tool headers keep zh and en titles after the status dot', () => {
   }
 })
 
+test('recovery states have distinct copy in zh and en', () => {
+  assert.equal(zh['picker.attachFree'].includes('可重新接入'), true)
+  assert.equal(en['picker.attachFree'].includes('reattach'), true)
+  assert.equal(zh['picker.history'], '仅可回读历史')
+  assert.equal(en['picker.history'], 'history only')
+  assert.equal(zh['picker.pending'].includes('{pid}') && zh['picker.pending'].includes('{reason}'), true)
+  assert.equal(en['picker.pending'].includes('{pid}') && en['picker.pending'].includes('{reason}'), true)
+  assert.equal(zh['boot.historyOnly'].includes('仅历史'), true)
+  assert.equal(en['boot.historyOnly'].includes('history only'), true)
+  assert.equal(zh['picker.pendingReason.health-unverified'].includes('健康'), true)
+  assert.equal(zh['picker.pendingReason.identity-mismatch'].includes('身份'), true)
+  assert.equal(en['picker.pendingReason.health-unverified'].includes('health'), true)
+  assert.equal(en['picker.pendingReason.identity-mismatch'].includes('identity'), true)
+})
+
 test('zh and en catalogs share every key including the resume picker strings', () => {
   assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort())
   assert.equal(zh['resume.unreadable'].includes('⚠'), true)
