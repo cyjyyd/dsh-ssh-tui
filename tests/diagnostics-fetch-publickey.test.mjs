@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { generateKeyPairSync } from 'node:crypto'
 import { prepareBundle } from '../lib/diagnostics/bundle.js'
 import { fetchDiagnosticBundle } from '../lib/diagnostics/index.js'
-import { configFor, createDiagnosticsFixture } from './helpers/diagnostics-fixture.mjs'
+import { configFor, createDiagnosticsFixture, dumpAdmissionLockArtifacts } from './helpers/diagnostics-fixture.mjs'
 
 const NOW = Date.UTC(2026, 10, 28, 12, 0, 0)
 const RANDOM = Buffer.from('0011223344556677', 'hex')
@@ -44,12 +44,21 @@ test('fetch verifies the sender manifest with a public key, not the sender priva
       async fetchManifest() { return bundle.manifest },
       async fetchEnvelope() { return bundle.envelope },
     }
-    const result = await fetchDiagnosticBundle(bundle.bundleId, {
-      config: withPublic,
-      transport: fake,
-      expectedManifestSha256: bundle.manifestSha256,
-      expectedEnvelopeSha256: bundle.envelopeSha256,
-    })
+    let result
+    try {
+      result = await fetchDiagnosticBundle(bundle.bundleId, {
+        config: withPublic,
+        transport: fake,
+        expectedManifestSha256: bundle.manifestSha256,
+        expectedEnvelopeSha256: bundle.envelopeSha256,
+      })
+    } catch (error) {
+      await dumpAdmissionLockArtifacts([withPublic.spoolDir, withPublic.verifiedDir], 'fetch-publickey')
+      if (error !== null && typeof error === 'object') {
+        console.error(`fetch-publickey: code=${error.code ?? 'none'} reason=${error.reason ?? 'none'} inspect=${error.inspectKind ?? 'none'} elapsedMs=${error.elapsedMs ?? 'none'} lock=${error.lockName ?? 'none'}`)
+      }
+      throw error
+    }
     assert.equal(result.state, 'verified')
     assert.equal(result.verifiedContent, true)
     assert.equal(result.manifest.exitCode, 1)

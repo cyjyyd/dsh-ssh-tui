@@ -5,7 +5,7 @@
  * carries a private key. Files written to the temp dir are 0600 to exercise the
  * production config loader's permission checks.
  */
-import { mkdtemp, writeFile, chmod, rm } from 'node:fs/promises'
+import { mkdtemp, writeFile, chmod, rm, readdir, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { generateKeyPairSync, X509Certificate } from 'node:crypto'
@@ -132,6 +132,27 @@ export function envFor(fixture, overrides = {}) {
     DSH_DIAGNOSTICS_VERIFIED_DIR: join(fixture.dir, 'verified'),
     ...overrides,
   }
+}
+
+/**
+ * Dump admission-lock filenames and owner records after a spool failure.
+ * Bundle bodies stay out of the log: only `.admission.lock*` names and the
+ * small owner JSON are printed.
+ */
+export async function dumpAdmissionLockArtifacts(dirs, label = 'admission-lock') {
+  const lines = [`${label}:`]
+  for (const dir of dirs) {
+    if (typeof dir !== 'string' || dir === '') continue
+    const names = await readdir(dir).catch(() => [])
+    const locks = names.filter(name => name.includes('.admission.lock')).sort()
+    lines.push(`  ${locks.join(', ') || '(none)'}`)
+    for (const name of locks) {
+      if (!name.includes('owner') && !name.endsWith('.json')) continue
+      const body = await readFile(join(dir, name), 'utf8').catch(() => '')
+      if (body !== '' && body.length <= 4096) lines.push(`    ${name}: ${body.trim()}`)
+    }
+  }
+  console.error(lines.join('\n'))
 }
 
 export async function configFor(fixture, overrides = {}) {
