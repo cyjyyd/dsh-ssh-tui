@@ -55,13 +55,19 @@ tarball 的 `0.9.2` 标注是历史本地候选，不是本版产物，也未改
 
 ## 4. Host 版本覆盖与验证边界
 
-声明兼容窗口在 2026-12-17 兼容补丁扩为**八条精确 Host**，新增 `0.3.0-rc.3`（上游 tag
-`dsh-v0.3.0-rc.3`；Host 自身要求 Node `^24.22.3 || >=26.13.1`）；窗口之外仍是 `NOT_ADMITTED`。
-`0.3.0-rc.3` 的 Cordis / plugin / timer / `schemastery` 补丁位抬到 4.2.1 / 1.2.1 / 1.3.1 /
-3.20.1，取自它自己的 published peers。
+声明兼容窗口在 2026-12-17 兼容补丁扩为**八条精确 Host**（新增 `0.3.0-rc.3`，上游 tag
+`dsh-v0.3.0-rc.3`；Host 自身要求 Node `^24.22.3 || >=26.13.1`）；2026-12-22 的 `0.9.3`
+开发线 C0 补丁在不改 package version、不发布的前提下新增第 9 条 `0.3.0-rc.4`（上游 tag
+`dsh-v0.3.0-rc.4`，commit `22a53e17f6b4c38096bfa655da76c46f2f9887b3`；Host 自身要求 Node
+`^24.22.3 || >=26.13.1`），窗口扩为**九条精确 Host**；窗口之外仍是 `NOT_ADMITTED`。
+`0.3.0-rc.3` 与 `0.3.0-rc.4` 的 Cordis / plugin / timer / `schemastery` 补丁位均为
+4.2.1 / 1.2.1 / 1.3.1 / 3.20.1，取自各自 published peers。`0.3.0-rc.4` 还允许 Bash 省略
+`description`，本插件补了对应 tool-card/结果语义与结构断言（见 §6 与
+`tests/tool-card-bash-description.test.mjs`）。已发布 `0.9.2` 的八条精确 Host 范围是历史
+事实，不因本开发分支写成九条。
 
 ```text
-0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3
+0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4
 ```
 
 | Host 精确版本 | Linux（本地实测 / 待验证） | Windows ConPTY（实测 / 待验证） |
@@ -74,11 +80,14 @@ tarball 的 `0.9.2` 标注是历史本地候选，不是本版产物，也未改
 | `0.3.0-rc.1` | 待验证（本工作区未安装该线） | **待验证 / NOT_MEASURED** |
 | `0.3.0-rc.2` | **已实测**（2026-12-16，Linux：`dsh@0.3.0-rc.2` + Node v24.24.0 安装当时开发候选 0.9.2 tarball，PTY 驱动 Picker 三态见 §5） | **待验证 / NOT_MEASURED** |
 | `0.3.0-rc.3` | **已实测**（2026-12-17，Linux：`dsh@0.3.0-rc.3` + Node v24.24.0 安装当时开发候选 0.9.2 tarball，PTY 验证卡片折叠与恢复三态见 §5） | **待验证 / NOT_MEASURED** |
+| `0.3.0-rc.4` | **已实测**（2026-12-22，Linux：rc.4 strict install 单一 Cordis、packed artifact smoke、unmodified-pack 与 drop probe 均通过，见 §6） | **待验证 / NOT_MEASURED** |
 
 Windows ConPTY 的恢复行为（尤其是 PowerShell 身份探针不可用时的 **待确认** 路径、命名
 管道与 ConPTY 拆窗后的重连）**不能用 Linux PTY、mock 或本文件替代实测**；本地结果不构成
-Windows 通过结论。CI 声明矩阵仍保留 Linux 八条 + Windows ConPTY 八条，等推送后由真正的
-Windows leg 更新为实测证据。既有 `EVIDENCE_LIMITED` 边界不变。
+Windows 通过结论。CI 声明矩阵在本开发分支为 Linux 九条 + Windows ConPTY 九条 +
+`rc5-characterization`（共 19 legs），等推送后由真正的 Windows leg 更新为实测证据；
+已发布 `0.9.2` 的历史矩阵为 Linux 八条 + Windows 八条 + characterization（17 legs）。
+既有 `EVIDENCE_LIMITED` 边界不变。
 
 ## 5. 本地验证记录（本目录，Linux，默认线 `0.2.2-rc.5`）
 
@@ -212,3 +221,44 @@ Windows leg 更新为实测证据。既有 `EVIDENCE_LIMITED` 边界不变。
   `.tmp/rc3-pack/recovery-result.json`（均为工作区 `.tmp` 临时证据，不入库）。
 - **Windows ConPTY**：以上全部是 Linux PTY 与 loopback mock 结果，**不是 Windows 实测**；
   `0.3.0-rc.3` 的 Windows ConPTY leg 与真机验证仍为 **待验证 / NOT_MEASURED**。
+
+### 0.3.0-rc.4 C0 兼容补丁：Linux 严格安装、packed install 与回归（2026-12-22）
+
+- **Host / Node / 上游身份**：`@deepseek-ai/dsh@0.3.0-rc.4`（npm dist-tags `latest` =
+  `next` = `0.3.0-rc.4`；上游 tag `dsh-v0.3.0-rc.4`，commit
+  `22a53e17f6b4c38096bfa655da76c46f2f9887b3`；Host engines
+  `^24.22.3 || >=26.13.1`，本地 Node `v24.24.0` 满足）。该 RC 允许 Bash 省略
+  `description`；插件 tool-card/结果语义结构断言见
+  `tests/tool-card-bash-description.test.mjs`。
+- **严格安装（无 `--force` / `--legacy-peer-deps`）**：在工作区 `.probe-tree/rc4-repo`
+  复制当前树，`node scripts/ci-pin-line.mjs 0.3.0-rc.4` 删除 lock 后执行
+  `npm install --no-audit --no-fund`（隔离 `HOME`/`TMPDIR`/npm cache）。结果 exit 0；
+  `@deepseek-ai/dsh 0.3.0-rc.4`、Cordis `4.2.1`、cordis-plugin include/loader/group
+  `1.2.1`、timer `1.3.1`、`schemastery 3.20.1`；扫描 `node_modules` 仅 **1 份**
+  Cordis（`4.2.1`）。日志 `.dispatch/logs/c0-rc4-strict-install.log`。
+- **全量单元测试**（默认线与 rc.4 线分别运行）：默认 `0.2.2-rc.5` 线
+  **2184 tests / 2169 pass / 0 fail / 15 skipped**（`npm test`，exit 0；`npm run freeze`
+  exit 0；日志 `.dispatch/logs/c0-npm-test-default.log`）；rc.4 线
+  **2177 tests / 2162 pass / 0 fail / 15 skipped**（exit 0；`npm run freeze` exit 0；
+  日志 `.dispatch/logs/c0-rc4-npm-test-short-tmpdir.log`）。rc.4 首次本地测试曾因
+  `TMPDIR` 设在嵌套 `.probe-tree/rc4-repo/.tmp` 使 Unix socket 路径超 107 字节出现 22 条
+  环境性 RED（日志 `.dispatch/logs/c0-rc4-npm-test.log`）；改用工作区内短 `TMPDIR=.tmp`
+  后 0 失败，产品代码未因此改动。
+- **Packed artifact（rc.4 Host）**：`scripts/artifact-smoke.mjs` 在 rc.4 隔离树以
+  提交 manifest 打包（`311 files / 1,807,021 B`，LICENSE SHA-256 不变），经
+  `dsh plugin add <tarball>` 严格安装到隔离 `DSH_HOME`（无 allow-version / force /
+  legacy），通过首存向导、workspace/`/doctor`/`/diag`、partial-profile repair、paste
+  等探针，exit 0；日志 `.dispatch/logs/c0-rc4-artifact-smoke.log`。
+- **Unmodified pack / 单 Cordis 门（rc.4 Host）**：
+  `scripts/packed-unmodified-host.mjs --json` 通过：host `0.3.0-rc.4`、host Cordis
+  `4.2.1`、packed peer `4.1.0 || 4.2.0 || 4.2.1`、Cordis copies **1**、problems `[]`；
+  日志 `.dispatch/logs/c0-rc4-packed-unmodified-host.log`。
+- **真实 PTY 恢复探针（rc.4 Host）**：`scripts/probe-home.mjs --probe --script
+  tui-drop-probe.mjs` 通过（witness 落盘/断线/同会话 ID 恢复、`crashRecovered: true`、
+  `workspaceBack: true`、exit 0）；日志 `.dispatch/logs/c0-rc4-drop-probe.log`。
+- **#137 回归范围**：上述两套全量测试覆盖排障（`/doctor`、`findScopeCopies` 边界）、
+  首存（`tui-setup-probe` 经 packed artifact smoke 实跑）、恢复三态
+  （`session-recovery` / `session-lock` / `picker*` 测试与 rc.4 真 PTY drop probe）及
+  reminder 行为（`system-reminder-card.test.mjs`）；默认线 0 失败，rc.4 线 0 失败。
+- **Windows ConPTY**：仍为 **待验证 / NOT_MEASURED**；本轮只在 Linux 与本地隔离环境验证，
+  Windows 结论等待精确 SHA 的 CI `test-windows` 各 leg。

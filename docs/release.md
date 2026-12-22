@@ -2,6 +2,22 @@
 
 > 本文件是**规则**，不是建议。任何自动化助手、脚本或维护者在发版前都必须先读它。
 
+> **0.9.3 开发线 C0 兼容补丁（2026-12-22，未发布 / 未冻结）**：新增第 9 条精确 Host
+> `@deepseek-ai/dsh@0.3.0-rc.4`（上游 tag `dsh-v0.3.0-rc.4`，commit
+> `22a53e17f6b4c38096bfa655da76c46f2f9887b3`，npm `0.3.0-rc.4`；Host 自身要求 Node
+> `^24.22.3 || >=26.13.1`）。其 published peers 与 CLI 依赖保持 Cordis 4.2.1 / plugin
+> 1.2.1 / timer 1.3.1 / `schemastery` 3.20.1；该 RC 允许 Bash 省略 `description`，
+> 本插件补对应 tool-card/结果语义与结构断言。`package.json`、`package-lock.json` 根 peer、
+> `dsh.compatibility.dsh`、`dshReleases` 与 15 个 `@deepseek-ai/dsh-*` peer 扩为**九条
+> 精确并集**（原八条 + `0.3.0-rc.4`），默认开发线仍为 `0.2.2-rc.5`；
+> `scripts/ci-pin-line.mjs` 新增 rc.4 表项；CI 矩阵为 **Linux 九条 + Windows ConPTY 九条
+> + `rc5-characterization` = 19 legs**，packed-artifact smoke 与 unmodified-pack 门覆盖
+> rc.4。已发布 `0.9.2` 的八条精确 Host 范围是历史事实，不因本开发分支改写。本补丁不改
+> package 版本，不创建 tag / GitHub Release / npm 版本，不改 dist-tag。验证边界见
+> [session-recovery.md](session-recovery.md)；完整 19-leg CI 证据由精确 SHA 的 Draft PR
+> run 记录。本地严格安装、packed artifact、unmodified-pack 单 Cordis 与 rc.4 恢复探针
+> 证据见 [session-recovery.md §6](session-recovery.md#6-0300-rc4-c0-兼容补丁linux-严格安装packed-install-与回归2026-12-22)。
+
 > **0.9.2 稳定版发布（2026-12-21）**：从已发布的 `0.9.2-rc.1` 转正，Stable 来源是
 > `release/relay-0.9.2-stable` 的冻结功能树（基线
 > `ab32a81ae7aba3296e8f346df8dc1720e7ca7aac`，即已发布 RC 的提交），不是 `main`。包版本

@@ -552,6 +552,7 @@ import {
   type DiffDisplayLine,
   READ_TOOL_NAMES,
   SHELL_TOOL_NAMES,
+  shellResultMode,
   SUBAGENT_TOOL_NAMES,
   toolBodyFitsWorkspace,
   toolBodyLines,
@@ -8893,6 +8894,7 @@ export class SshTui {
               summary: present.summary,
               ...present.command === undefined ? {} : { command: present.command },
               ...present.cwd === undefined ? {} : { cwd: present.cwd },
+              ...present.background === undefined ? {} : { background: present.background },
               ...present.diff === undefined ? {} : { diff: present.diff },
               expanded: false,
             }
@@ -8958,17 +8960,41 @@ export class SshTui {
               : metaDiffs
           }
           const isShell = SHELL_TOOL_NAMES.has(row.name)
+          let shellExitFailed = false
           if (isShell) {
-            const parsed = parseExitStatus(output)
-            row.output = parsed.body
-            if (parsed.signal !== undefined) row.signal = parsed.signal
-            else row.exitCode = parsed.exitCode
+            const result = shellResultMode(row.name, row.args, event.data.meta)
+            if (result.mode === 'generic') {
+              // No description (0.3.0-rc.4 Bash) and no recorded absolute cwd:
+              // a persistent shell has no single exit status. Keep the result
+              // generic instead of inferring success from a bare body.
+              row.command = undefined
+              row.cwd = undefined
+              row.background = undefined
+              row.exitCode = undefined
+              row.signal = undefined
+              row.output = output
+            } else if (result.mode === 'background') {
+              // A background shell result acknowledges a job, not its exit.
+              if (result.cwd !== undefined) row.cwd = result.cwd
+              row.background = true
+              row.exitCode = undefined
+              row.signal = undefined
+              row.output = output
+            } else {
+              if (result.cwd !== undefined) row.cwd = result.cwd
+              row.background = undefined
+              const parsed = parseExitStatus(output)
+              row.output = parsed.body
+              if (parsed.signal !== undefined) row.signal = parsed.signal
+              else row.exitCode = parsed.exitCode
+              shellExitFailed = (row.exitCode !== undefined && row.exitCode !== 0) || row.signal !== undefined
+            }
           } else {
             row.output = output
           }
           const failed = event.data.error !== undefined
             || toolResultFailed(event.data.message)
-            || (isShell && ((row.exitCode !== undefined && row.exitCode !== 0) || row.signal !== undefined))
+            || (isShell && shellExitFailed)
           row.status = failed ? 'error' : 'ok'
           if (READ_TOOL_NAMES.has(row.name)) {
             row.totalChars = (row.totalChars ?? 0) + row.output.length

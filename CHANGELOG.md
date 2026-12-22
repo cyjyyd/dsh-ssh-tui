@@ -12,6 +12,34 @@
 
 ---
 
+## 0.9.3 开发线 — C0 兼容补丁（未发布，2026-12-22）
+
+> 本开发分支只做 `0.3.0-rc.4` 兼容准备；package identity 仍为 `0.9.2`（已发布 Stable），
+> 不创建 tag / GitHub Release / npm 版本，不改 dist-tag，不合并 `main`。
+
+### Added
+
+- **Host 覆盖**：声明窗口在已发布 `0.9.2` 的八条精确 Host 基础上新增第 9 条
+  `@deepseek-ai/dsh@0.3.0-rc.4`（上游 tag `dsh-v0.3.0-rc.4`，commit
+  `22a53e17f6b4c38096bfa655da76c46f2f9887b3`，npm `0.3.0-rc.4`，Node
+  `^24.22.3 || >=26.13.1`）；`dsh.compatibility.dsh`、`dshReleases`、根 peer 与
+  `package-lock.json` 根 peer 同步为**九条精确并集**，默认开发线仍为 `0.2.2-rc.5`。
+- **CI**：Linux 九条 + Windows ConPTY 九条 + `rc5-characterization` = **19 legs**；
+  `scripts/ci-pin-line.mjs` 新增 rc.4 表项（Cordis 4.2.1 / plugin 1.2.1 / timer 1.3.1 /
+  `schemastery` 3.20.1，来自 rc.4 自身 published peers）；packed-artifact smoke 与
+  unmodified-pack 门覆盖 rc.4。
+- **Bash 可选 description**：0.3.0-rc.4 允许 Bash 省略 `description`。插件 tool-card 在
+  该情况下继续显示 `$ command`；结果无 description 时仅当 recorded result `cwd` 为绝对路径
+  才按一次性命令解析退出码，否则走通用结果且不推断退出状态；后台 Bash 结果为任务确认
+  （不按退出码处理）；显式非法 description 等走通用兜底。新增
+  `tests/tool-card-bash-description.test.mjs` 结构/渲染断言，保留既有卡片行为。
+
+### Docs
+
+- README 中英文、`docs/release.md`、`docs/session-recovery.md`、`docs/windows.md` 同步九条
+  声明窗口与 rc.4 验证边界；历史 `0.9.2` 发布记录仍为八条 Host。
+- 本 C0 仅在隔离工作区/隔离 `DSH_HOME` 验证；不改变 `/root/.dsh`、生产入口或发布状态。
+
 ## 0.9.2 — 稳定版（2026-12-21）
 
 发版说明：[docs/release-notes-0.9.2.md](docs/release-notes-0.9.2.md)。

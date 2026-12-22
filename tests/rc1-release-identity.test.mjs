@@ -7,8 +7,9 @@
 // published as a GitHub Pre-release + npm next on 2026-12-20, and 0.9.2 was
 // promoted to Stable on 2026-12-21 (latest = 0.9.2; next = 0.9.2-rc.1). The
 // stable release on this branch keeps the historical facts this test protects:
-//   - package/lock identity 0.9.2, license MITNC-1.0, and the exact eight-Host union (0.9.1-rc.3
-//     dropped the 0.2.0 and 0.2.1 lines and added 0.3.0-rc.1; the 0.9.2 line adds rc.2 / rc.3);
+//   - package/lock identity 0.9.2, license MITNC-1.0, and the exact nine-Host union (0.9.1-rc.3
+//     dropped the 0.2.0 and 0.2.1 lines and added 0.3.0-rc.1; 0.9.2 added rc.2 / rc.3; the
+//     0.9.3 development branch adds rc.4 without changing the package identity);
 //   - the immutable published 0.9.1 stable release, its exact GitHub/npm
 //     readback evidence, and the published 0.9.0 release evidence;
 //   - 0.8.6 and 0.9.0-rc.1 as historical, never current; 0.9.0 as previous stable;
@@ -31,7 +32,8 @@ import { existsSync, readFileSync } from 'node:fs';
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
 
 // 0.9.1-rc.3 dropped the 0.2.0 and 0.2.1 lines (their `dshReleases` verdicts stay
-// explicit) and added upstream's newest line, 0.3.0-rc.1; the 0.9.2 line adds rc.2 / rc.3.
+// explicit) and added upstream's newest line, 0.3.0-rc.1; 0.9.2 added rc.2 / rc.3
+// and this development branch adds rc.4.
 const HOSTS = [
   '0.2.2-rc.1',
   '0.2.2-rc.2',
@@ -41,12 +43,16 @@ const HOSTS = [
   '0.3.0-rc.1',
   '0.3.0-rc.2',
   '0.3.0-rc.3',
+  '0.3.0-rc.4',
 ];
 const DROPPED_HOSTS = ['0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.5'];
 const UNION = HOSTS.join(' || ');
+// The published 0.9.2 stable and its release notes carry the historical
+// eight-host union; this development branch adds the ninth Host on top.
+const HISTORICAL_8_UNION = HOSTS.filter(host => host !== '0.3.0-rc.4').join(' || ');
 // The nine Hosts the earlier candidates declared. Their release notes are history:
 // they listed all nine at the time, so the historical-note checks read this set,
-// not the eight-version window this candidate declares.
+// not the nine-version window this candidate declares.
 const HISTORICAL_HOSTS = [...DROPPED_HOSTS, ...HOSTS.filter(host => host.startsWith('0.2.2'))];
 const RELEASE = '0.9.2';
 const STABLE_DATE = '2026-12-21';
@@ -152,7 +158,7 @@ const EN_092_DISCLOSURE =
 const LICENSE_SHA256 =
   '3604cc73ccb1f5f316f94df35fef7adb4b4f8b73faa94071f18368139a474101';
 
-test('package identity is the 0.9.2 stable release with eight Hosts and MITNC-1.0 license', () => {
+test('package identity is the 0.9.2 stable release with nine Hosts and MITNC-1.0 license', () => {
   const pkg = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
   const license = read('LICENSE');
@@ -190,7 +196,7 @@ test('package identity is the 0.9.2 stable release with eight Hosts and MITNC-1.
   assert.equal(
     compat.dsh,
     UNION,
-    'dsh.compatibility.dsh must stay the exact eight-Host union, with no declared Host dropped',
+    'dsh.compatibility.dsh must stay the exact nine-Host union, with no declared Host dropped',
   );
   assert.equal(
     pkg.peerDependencies['@deepseek-ai/dsh-agent'],
@@ -206,7 +212,7 @@ test('package identity is the 0.9.2 stable release with eight Hosts and MITNC-1.
     );
     assert.ok(
       UNION.split(' || ').includes(host),
-      `${host} must be in the declared eight-Host union`,
+      `${host} must be in the declared nine-Host union`,
     );
   }
   // The dropped lines keep an explicit refusal rather than disappearing: a store
@@ -221,13 +227,13 @@ test('package identity is the 0.9.2 stable release with eight Hosts and MITNC-1.
     assert.equal(
       UNION.split(' || ').includes(dropped),
       false,
-      `${dropped} must not be in the declared eight-Host union`,
+      `${dropped} must not be in the declared nine-Host union`,
     );
   }
   assert.equal(
     Object.values(compat.dshReleases).filter((state) => state === 'compatible').length,
-    8,
-    `exactly eight Host releases are compatible for the ${RELEASE} stable release`,
+    9,
+    `exactly nine Host releases are compatible for the ${RELEASE} candidate`,
   );
 });
 
@@ -632,10 +638,15 @@ test('CHANGELOG records the 0.9.2 stable, published 0.9.2-rc.1 / 0.9.1 stable / 
     /`next`[^\n]{0,20}`0\.9\.2-rc\.1`/,
     'CHANGELOG.md must record next remains 0.9.2-rc.1',
   );
-  assert.doesNotMatch(
+  assert.match(
+    changelog,
+    /## 0\.9\.3 开发线 — C0 兼容补丁（未发布，2026-12-22）/,
+    'CHANGELOG.md must record the unreleased 0.9.3 C0 compatibility patch',
+  );
+  assert.match(
     changelog,
     /0\.3\.0-rc\.4/,
-    'CHANGELOG.md must not claim support for an undeclared Host',
+    'CHANGELOG.md must record the added ninth Host 0.3.0-rc.4',
   );
   assert.match(
     changelog,
@@ -947,7 +958,7 @@ test('0.9.2-rc.1 prerelease notes stay pending and record scope, compatibility, 
   for (const token of ['0.9.0', '0.9.1-rc.1', '0.9.1-rc.2', '0.9.1-rc.3']) {
     assert.ok(notes.includes(token), `${path} must record historical release ${token}`);
   }
-  assert.ok(notes.includes(UNION), `${path} must carry the exact eight-Host union`);
+  assert.ok(notes.includes(HISTORICAL_8_UNION), `${path} must carry the exact eight-Host union`);
   assert.match(notes, /Windows Server 不在 `0\.9\.2-rc\.1` 支持范围/, `${path} must carry the Windows Server exclusion`);
   assert.match(notes, /npm publish --tag next/, `${path} must name the proposed next channel`);
   assert.match(notes, /`latest` 保持 `0\.9\.1`/, `${path} must keep latest on 0.9.1`);

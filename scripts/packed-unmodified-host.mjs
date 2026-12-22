@@ -130,8 +130,8 @@ async function main(argv) {
     check(copies.length === 1, `expected one Cordis copy, found ${copies.length}: ${JSON.stringify(copies)}`)
     check(versions.length === 1 && versions[0] === hostCordis,
       `Cordis copies: ${JSON.stringify(copies)} (host ${hostCordis})`)
-    if (hostVersion === '0.3.0-rc.3') {
-      check(hostCordis === '4.2.1', `rc.3 must resolve Cordis 4.2.1, got ${hostCordis}`)
+    if (hostVersion === '0.3.0-rc.3' || hostVersion === '0.3.0-rc.4') {
+      check(hostCordis === '4.2.1', `${hostVersion} must resolve Cordis 4.2.1, got ${hostCordis}`)
       check(
         String(committed.peerDependencies['@deepseek-ai/cordis']).split('||').map(part => part.trim()).includes('4.2.1'),
         'the committed peer must admit Cordis 4.2.1',

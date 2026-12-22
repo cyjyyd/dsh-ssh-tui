@@ -61,6 +61,8 @@ type RowShape =
       summary: string
       command?: string
       cwd?: string
+      /** A shell call launched as a background job (job acknowledgement, no exit status). */
+      background?: boolean
       diff?: ToolDiffHunk[]
       exitCode?: number
       signal?: string

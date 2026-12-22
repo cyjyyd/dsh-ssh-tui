@@ -360,22 +360,105 @@ export function diffHunksFromArgs(name: string, argsRaw: string): ToolDiffHunk[]
   return null
 }
 
+/**
+ * Validate the shell tools' argument shape.
+ *
+ * 0.3.0-rc.4 made Bash's `description` optional. A shell call is a real
+ * command only when `command` is a non-empty string and every other field that
+ * is present has the expected type: a present-but-blank/non-string description
+ * is malformed and must fall back to the generic tool card rather than being
+ * papered over. `description` may be absent.
+ */
+export interface ShellCallArgs {
+  command: string
+  description: string | undefined
+  workdir: string | undefined
+  background: boolean
+}
+
+export function shellCallArgs(name: string, args: string): ShellCallArgs | null {
+  if (!SHELL_TOOL_NAMES.has(name)) return null
+  const parsed = parseJsonArgs(args)
+  if (parsed === null) return null
+  const { command, description, timeoutMs, workdir, run_in_background: background } = parsed
+  if (typeof command !== 'string' || command.trim() === '') return null
+  if (timeoutMs !== undefined && (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0)) return null
+  if (workdir !== undefined && typeof workdir !== 'string') return null
+  if (background !== undefined && typeof background !== 'boolean') return null
+  if (description !== undefined && (typeof description !== 'string' || description.trim() === '')) return null
+  return {
+    command,
+    description,
+    workdir,
+    background: background === true,
+  }
+}
+
+/** Whether a string is an absolute POSIX or Windows workspace path. */
+export function isAbsoluteWorkspacePath(value: string): boolean {
+  if (value === '') return false
+  if (value.startsWith('/') || value.startsWith('\\')) return true
+  return /^[A-Za-z]:[\\/]/u.test(value)
+}
+
+/**
+ * Read one recorded absolute location from opaque tool-result metadata.
+ * Malformed or relative metadata is ignored, never guessed into a path.
+ */
+export function recordedAbsolutePath(meta: unknown, field: 'path' | 'cwd' = 'cwd'): string | undefined {
+  if (typeof meta !== 'object' || meta === null || Array.isArray(meta)) return undefined
+  const value = (meta as Record<string, unknown>)[field]
+  return typeof value === 'string' && isAbsoluteWorkspacePath(value) ? value : undefined
+}
+
+export type ShellResultMode = 'shell' | 'background' | 'generic'
+
+/**
+ * How a settled Bash/PowerShell result should be presented.
+ *
+ * A present description keeps the existing shell-card behavior. When Bash
+ * omits `description` (0.3.0-rc.4), only an absolute recorded result `cwd`
+ * identifies a one-shot command; without it the result is generic to avoid
+ * inferring an exit status for a persistent shell. A background shell result
+ * is a job acknowledgement, not an exit status.
+ */
+export function shellResultMode(
+  name: string,
+  args: string,
+  meta: unknown,
+): { mode: ShellResultMode; cwd?: string } {
+  const call = shellCallArgs(name, args)
+  if (call === null) return { mode: 'generic' }
+  const resultCwd = recordedAbsolutePath(meta, 'cwd')
+  if (call.description === undefined) {
+    const oneShotBash = name === 'bash' && resultCwd !== undefined
+    if (!oneShotBash) return { mode: 'generic' }
+  }
+  const cwd = resultCwd ?? call.workdir
+  if (call.background) return { mode: 'background', ...(cwd === undefined ? {} : { cwd }) }
+  return { mode: 'shell', ...(cwd === undefined ? {} : { cwd }) }
+}
+
 /** One-line friendly tool-call presentation (command / path / arg summary). */
 export function presentToolCall(name: string, args: string): {
   title: string
   summary: string
   command?: string
   cwd?: string
+  background?: boolean
   diff?: ToolDiffHunk[]
 } {
   const parsed = parseJsonArgs(args)
   if (SHELL_TOOL_NAMES.has(name)) {
-    const command = typeof parsed?.command === 'string' ? parsed.command : sliceCodePoints(args, 80)
-    return {
-      title: toolTitle(name),
-      summary: `$ ${command}`,
-      command,
-      cwd: typeof parsed?.workdir === 'string' ? parsed.workdir : undefined,
+    const call = shellCallArgs(name, args)
+    if (call !== null) {
+      return {
+        title: toolTitle(name),
+        summary: `$ ${call.command}`,
+        command: call.command,
+        cwd: call.workdir,
+        ...(call.background ? { background: true } : {}),
+      }
     }
   }
   if (DIFF_TOOL_NAMES.has(name)) {
