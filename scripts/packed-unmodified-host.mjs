@@ -36,10 +36,23 @@ function committedManifest() {
 function packUnmodified() {
   const manifestPath = join(REPO, 'package.json')
   const working = readFileSync(manifestPath)
+  const reuseBuild = process.env.DSH_REUSE_JOB_BUILD === '1'
+  if (reuseBuild) {
+    for (const name of ['index.js', 'tui.js']) {
+      if (statSync(join(REPO, 'lib', name), { throwIfNoEntry: false }) === undefined) {
+        throw new Error(`DSH_REUSE_JOB_BUILD=1 but lib/${name} is missing; build the exact SHA before packing`)
+      }
+    }
+  }
   writeFileSync(manifestPath, committedManifest())
   const packDir = mkdtempSync(join(tmpdir(), 'dsh-unmodified-pack-'))
   try {
-    const packed = spawnSync('npm', ['pack', '--pack-destination', packDir, '--cache', join(REPO, '.npm-cache-tmp')], {
+    const packed = spawnSync('npm', [
+      'pack',
+      '--pack-destination', packDir,
+      '--cache', join(REPO, '.npm-cache-tmp'),
+      ...(reuseBuild ? ['--ignore-scripts'] : []),
+    ], {
       cwd: REPO, encoding: 'utf8', windowsHide: true, shell: process.platform === 'win32',
     })
     if (packed.status !== 0) {

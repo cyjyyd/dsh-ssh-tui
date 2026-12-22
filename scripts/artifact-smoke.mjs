@@ -247,6 +247,17 @@ async function main(argv) {
   //    Host line; that rewrite is not the published peer contract. `--cache`
   //    because a sandbox with a read-only shared cache fails `npm pack` before
   //    it writes anything, and that reads like a packaging defect.
+  //    CI sets DSH_REUSE_JOB_BUILD=1 after `npm install` already built this exact
+  //    checkout: prepack would only rebuild the same lib from the same SHA.
+  const reuseBuild = process.env.DSH_REUSE_JOB_BUILD === '1'
+  if (reuseBuild) {
+    for (const name of ['index.js', 'tui.js']) {
+      if (statSync(join(REPO, 'lib', name), { throwIfNoEntry: false }) === undefined) {
+        console.error(`FAIL: DSH_REUSE_JOB_BUILD=1 but lib/${name} is missing; build the exact SHA before packing`)
+        return 1
+      }
+    }
+  }
   const packDir = mkdtempSync(join(tmpdir(), 'dsh-artifact-pack-'))
   const manifestPath = join(REPO, 'package.json')
   const workingManifest = readFileSync(manifestPath)
@@ -261,7 +272,12 @@ async function main(argv) {
   // reads like a packaging defect.
   let status
   try {
-    status = spawnSync('npm', ['pack', '--pack-destination', packDir, '--cache', join(REPO, '.npm-cache-tmp')], {
+    status = spawnSync('npm', [
+      'pack',
+      '--pack-destination', packDir,
+      '--cache', join(REPO, '.npm-cache-tmp'),
+      ...(reuseBuild ? ['--ignore-scripts'] : []),
+    ], {
       cwd: REPO, encoding: 'utf8', windowsHide: true, shell: process.platform === 'win32',
     })
   } finally {
