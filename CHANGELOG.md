@@ -43,11 +43,24 @@
   `notify`、`notifySmtpUser`、`notifySmtpPassword` 与 `notifyTurnCompleted` / `notifyTurnFailed` /
   `notifyWaitingUser` live fields，旧 `settings.yaml` 的 `ssh-tui` 段落可导入；缺失事件字段
   保持未设置/关闭，不强制改写旧配置。
-- **测试覆盖**：新增 `tests/notify-lifecycle.test.mjs`（7 tests）覆盖默认关闭、旧配置迁移、
+- **测试覆盖**：新增 `tests/notify-lifecycle.test.mjs`（9 tests / 223 asserts）覆盖默认关闭、旧配置迁移、
   显式开启、完成/失败/waiting 触发、重复事件/轮询/重连/重放去重、最小脱敏载荷中英、后端
-  失败/超时/退出码、窄屏 44 列与中英交互、legacy question 保留与 opt-in waiting 通道、
+  失败/超时/退出码、fake spawn 旧 question 环境认证/transport 继承与显式 SMTP 覆盖、新
+  lifecycle 剥离旧 question/lifecycle payload 且保留 transport 回退、凭据不输出、窄屏 44 列
+  与中英交互、legacy question 保留与 opt-in waiting 通道、
   通知失败不影响回合；`tests/helpers.test.mjs` 补 system reminder followup 抛错回滚专项
   （撤销 queued notice、`plan.nudged=false`、`planNudgePending=false`、错误可见、可重试）。
+
+### Fixed
+
+- **旧 question 通知环境兼容修复（REVIEW1，评论 `7954072451`）**：恢复基线 `...process.env`
+  继承语义——未显式传入 settings SMTP 时继续继承已配置的 `DSH_TUI_NOTIFY_SMTP_USER` /
+  `DSH_TUI_NOTIFY_SMTP_PASSWORD`，旧自定义命令依赖的同前缀 transport 参数也继续传入，仅覆盖
+  本次提问事实（`SESSION` / `COUNT` / `QUESTION` / `WAITED_MS` / `RESUME` / `SUBJECT`）与显式
+  SMTP；生命周期入口仅剥离已知旧 question/lifecycle payload 字段（如 `QUESTION` / `COUNT` /
+  `WAITED_MS` 等）防止串线，仍保留既有 transport/SMTP 回退与显式 SMTP 覆盖。新增 fake spawn
+  用例覆盖旧环境认证值保留（F4 默认关闭）、显式当次 SMTP 优先、新 lifecycle 不继承旧
+  question payload/计数、凭据不进入消息/参数/主题；文档明确支持边界。
 
 ### Changed
 

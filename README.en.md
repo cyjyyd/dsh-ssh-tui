@@ -436,7 +436,14 @@ pending/subagent counts, resume command) — never prompts, question text, tool
 arguments, error messages, full paths, credentials/keys or private logs. With
 the minimal `waiting` event enabled, a waiting question is announced by that
 redacted event instead of the legacy question body; with it off, the legacy
-body keeps its original semantics. Delivery is asynchronous on the existing
+body keeps its original semantics. Legacy question notifications keep the
+existing environment contract: they inherit configured
+`DSH_TUI_NOTIFY_SMTP_USER` / `DSH_TUI_NOTIFY_SMTP_PASSWORD` and other
+same-prefix transport settings from `process.env`, overriding only the current
+question facts and explicit SMTP values; lifecycle events strip only known old
+question/lifecycle payload fields while preserving configured transport/SMTP
+fallback and explicit SMTP overrides (support boundary in
+[docs/remote-ops.md](docs/remote-ops.md)). Delivery is asynchronous on the existing
 shell-command backend (no built-in Slack/mail service, no public ingress, no
 auto-approval, no second session writer); spawn errors, timeouts or non-zero
 exits are recorded to Host stderr and shown as the last result in `/notify`

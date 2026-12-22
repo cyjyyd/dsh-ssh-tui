@@ -389,6 +389,35 @@ export function wecomPayload(context: NotifyContext): string {
 }
 
 /**
+ * Known notify payload variables that belong to one notification kind.
+ *
+ * Legacy question notifications inherit the whole process env (plus their own
+ * overrides), matching the pre-F4 contract. Lifecycle events strip only these
+ * known payload fields from the inherited env so a stale question body, count
+ * or event field cannot leak; user-configured transport settings
+ * (`DSH_TUI_NOTIFY_SMTP_USER` / `DSH_TUI_NOTIFY_SMTP_PASSWORD` and any other
+ * same-prefix transport tokens) keep their existing fallback.
+ */
+const LIFECYCLE_STRIPPED_NOTIFY_ENV = new Set<string>([
+  'DSH_TUI_NOTIFY_SESSION',
+  'DSH_TUI_NOTIFY_COUNT',
+  'DSH_TUI_NOTIFY_QUESTION',
+  'DSH_TUI_NOTIFY_WAITED_MS',
+  'DSH_TUI_NOTIFY_RESUME',
+  'DSH_TUI_NOTIFY_SUBJECT',
+  'DSH_TUI_NOTIFY_EVENT',
+  'DSH_TUI_NOTIFY_TURN',
+  'DSH_TUI_NOTIFY_TASK',
+  'DSH_TUI_NOTIFY_TURN_STATE',
+  'DSH_TUI_NOTIFY_OUTCOME',
+  'DSH_TUI_NOTIFY_OBSERVED_AT',
+  'DSH_TUI_NOTIFY_TURN_STARTED_AT',
+  'DSH_TUI_NOTIFY_TURN_ENDED_AT',
+  'DSH_TUI_NOTIFY_PENDING_QUESTIONS',
+  'DSH_TUI_NOTIFY_SUBAGENTS',
+])
+
+/**
  * Run the user's notify command once.
  *
  * The message goes to stdin and the facts go to the environment, so a command
@@ -409,7 +438,11 @@ export async function runNotify(
   deps: { spawnFn?: typeof spawn; platform?: NodeJS.Platform; timeoutMs?: number } = {},
 ): Promise<NotifyOutcome> {
   const message = notifyMessage(context)
-  const env: Record<string, string> = {
+  // Keep the pre-F4 contract: inherit process.env (including configured
+  // DSH_TUI_NOTIFY_SMTP_* and custom same-prefix transport settings), then
+  // override only this question's facts and any explicit per-call SMTP values.
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
     DSH_TUI_NOTIFY_SESSION: context.sessionId,
     DSH_TUI_NOTIFY_COUNT: String(context.count),
     DSH_TUI_NOTIFY_QUESTION: context.question,
@@ -426,7 +459,10 @@ export async function runNotify(
  * Run one lifecycle event notification through the same existing backend.
  *
  * The message and environment come from `lifecycle-notify.ts`: only stable
- * ids/states/times/counts, never prompt/question/error/tool/path content.
+ * ids/states/times/counts, never prompt/question/error/tool/path content. Known
+ * payload fields inherited from process.env are removed first, while configured
+ * transport settings and SMTP fallback stay available (explicit per-call SMTP
+ * values override them).
  * @param command - the configured command.
  * @param context - the lifecycle event being announced.
  * @param deps - injectable process spawn, platform, timeout and clock.
@@ -437,7 +473,13 @@ export async function runLifecycleNotify(
   context: NotifyEventContext,
   deps: { spawnFn?: typeof spawn; platform?: NodeJS.Platform; timeoutMs?: number } = {},
 ): Promise<NotifyOutcome> {
-  return await spawnNotifyCommand(command, lifecycleNotifyMessage(context), lifecycleNotifyEnv(context), deps)
+  const env: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined || LIFECYCLE_STRIPPED_NOTIFY_ENV.has(key)) continue
+    env[key] = value
+  }
+  Object.assign(env, lifecycleNotifyEnv(context))
+  return await spawnNotifyCommand(command, lifecycleNotifyMessage(context), env, deps)
 }
 
 /**
@@ -445,24 +487,17 @@ export async function runLifecycleNotify(
  *
  * The child's stdout/stderr never reach the transcript and are ignored. A spawn
  * error, stdin error, timeout or non-zero exit becomes `{ ok: false }`; the
- * timer and all errors are contained here so callers can fire-and-forget.
+ * timer and all errors are contained here so callers can fire-and-forget. The
+ * caller supplies the complete child environment.
  */
 async function spawnNotifyCommand(
   command: string,
   message: string,
-  extraEnv: Record<string, string>,
+  env: NodeJS.ProcessEnv,
   deps: { spawnFn?: typeof spawn; platform?: NodeJS.Platform; timeoutMs?: number } = {},
 ): Promise<NotifyOutcome> {
   const spawnFn = deps.spawnFn ?? spawn
   const shell = notifyShell(deps.platform)
-  // Start from the process env but strip any inherited notify variables, so a
-  // lifecycle event cannot inherit a stale question payload (or vice versa).
-  const env: NodeJS.ProcessEnv = {}
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value === undefined || key.startsWith('DSH_TUI_NOTIFY_')) continue
-    env[key] = value
-  }
-  Object.assign(env, extraEnv)
   return await new Promise<NotifyOutcome>(resolve => {
     let child: ReturnType<typeof spawn>
     try {

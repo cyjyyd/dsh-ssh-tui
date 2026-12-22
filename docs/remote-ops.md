@@ -58,6 +58,8 @@
 
 **一条命令，可选。** `ssh-tui.notify`（或 `DSH_TUI_NOTIFY`，环境变量优先）放一条命令，提问开始等待时跑一次。消息从标准输入进去，细节在环境变量里：`DSH_TUI_NOTIFY_SESSION`、`DSH_TUI_NOTIFY_COUNT`、`DSH_TUI_NOTIFY_QUESTION`、`DSH_TUI_NOTIFY_WAITED_MS`、`DSH_TUI_NOTIFY_RESUME`（接回这条会话的命令）。10 秒不返回就杀掉，失败不进转录、不拖回合。只在**开始等待时**发一次，不是每分钟一次。
 
+旧 question 入口保持基线环境兼容：子进程继承 `process.env` 中用户已配置的 `DSH_TUI_NOTIFY_SMTP_USER` / `DSH_TUI_NOTIFY_SMTP_PASSWORD` 与其它同前缀 transport 参数（例如自定义命令自设的 SMTP/中继 token），只覆盖本次提问事实字段（`SESSION`、`COUNT`、`QUESTION`、`WAITED_MS`、`RESUME`、`SUBJECT`）以及 settings 显式传入的 SMTP 值；未显式传入时继续使用环境 SMTP 回退。F4 三类事件默认关闭不会改变这一旧行为。**支持边界**：这是既有 legacy 兼容，不是新增凭据通道；自定义命令只应把同前缀 transport 参数当作环境配置，凭据仍不得进入命令行、消息、主题、日志或 `/notify` 状态。
+
 不用手写 settings。`/notify` 直接配，三种走邮件的方式：
 
 ```text
@@ -112,16 +114,25 @@ opt-in；旧配置（只有 `ssh-tui.notify` 命令）迁移后缺字段仍视�
   为会话 id、turn 编号、task/turn 状态、安全 outcome、ISO 时间、计数与接回命令。**不包含**
   提示词、提问原文、工具参数/名称、错误文本、完整路径、凭据/密钥或私有日志。SMTP 用户名/
   密码仍只经既有 `DSH_TUI_NOTIFY_SMTP_USER` / `DSH_TUI_NOTIFY_SMTP_PASSWORD` 交给后端，
-  不进消息、主题、命令行、日志或 `/notify` 状态；生命周期发送前会剥离继承的旧
-  `DSH_TUI_NOTIFY_*` 变量，避免串用旧的提问载荷。
+  不进消息、主题、命令行、日志或 `/notify` 状态。生命周期发送前仅从继承环境移除已知旧
+  question/lifecycle payload 字段（`SESSION`、`COUNT`、`QUESTION`、`WAITED_MS`、`RESUME`、
+  `SUBJECT`、`EVENT`、`TURN`、`TASK`、`TURN_STATE`、`OUTCOME`、`OBSERVED_AT`、
+  `TURN_STARTED_AT`、`TURN_ENDED_AT`、`PENDING_QUESTIONS`、`SUBAGENTS`），避免旧问题正文/
+  计数或旧事件字段串线；用户已配置的既有 transport 参数（环境 `SMTP_USER` / `SMTP_PASSWORD`
+  回退与其它同前缀自设 transport token）继续按旧边界继承，显式传入的当次 SMTP 值覆盖继承值。
+  **支持边界**：只保证上述已知 payload 字段被隔离；用户自设的同前缀 transport 变量按既有
+  兼容继续传入，因此应把敏感值留在环境而不是命令行/消息/日志，且不要依赖未列出的旧 payload
+  字段。
 - **不阻塞与失败可观测**：发送异步执行（`sh -c` / Windows `cmd /c`，10 秒超时终止），不等待、
   不进转录、不影响回合结果、UI 或重连。启动失败、超时、非 0 退出或 stdin 失败只返回结果并
   记录到 Host stderr（`dsh-ssh-tui: notify <event> failed: ...`），`/notify` 状态显示最近一次
   通知结果/退出码；下一回合或下一次通知照常工作。后端仍是用户配置的 shell 命令，不内置
   Slack/邮件服务、无公网入口、无自动审批、无第二 session writer。
-- **验证**：`tests/notify-lifecycle.test.mjs`（7 tests）覆盖默认关闭/旧配置迁移、显式开启、
+- **验证**：`tests/notify-lifecycle.test.mjs`（9 tests / 223 asserts）覆盖默认关闭/旧配置迁移、显式开启、
   完成/失败/waiting 触发、重复事件/轮询/重连/重放去重、最小脱敏载荷中英、后端失败/超时/退出
-  码、44 列窄屏与中英交互、legacy question 保留与 opt-in waiting 通道、通知失败不影响回合；
+  码、fake spawn 旧 question 环境认证/transport 继承与显式 SMTP 覆盖、新 lifecycle 剥离旧
+  question/lifecycle payload 且保留 transport 回退、凭据不输出、44 列窄屏与中英交互、
+  legacy question 保留与 opt-in waiting 通道、通知失败不影响回合；
   `tests/helpers.test.mjs` 覆盖 system reminder followup 抛错回滚（撤销 queued notice、允许
   重试）。
 

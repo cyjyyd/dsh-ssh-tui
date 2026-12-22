@@ -29,7 +29,7 @@ import {
   safeNotifyOutcome,
 } from '../lib/lifecycle-notify.js'
 import { buildHostStatusPayload } from '../lib/host-status.js'
-import { runLifecycleNotify } from '../lib/question-wait.js'
+import { runLifecycleNotify, runNotify } from '../lib/question-wait.js'
 import { SshTui } from '../lib/tui.js'
 import { errorText, feedbackText, waitFor, waitForFeedback } from './wait.mjs'
 
@@ -466,11 +466,22 @@ test('the lifecycle notify backend reports failures/timeouts as outcomes without
   assert.equal(epipe.ok, true, 'stdin EPIPE after a command exits 0 is not a failed send')
   assert.equal(epipe.reason, 'sent')
 
-  // Stale inherited notify vars are stripped, and the child env carries only the
-  // event's own safe fields plus the existing SMTP credentials.
-  await withEnv(['DSH_TUI_NOTIFY_QUESTION', 'DSH_TUI_NOTIFY_SMTP_PASSWORD'], async () => {
+  // Known stale question payload fields are stripped from the inherited env,
+  // while configured transport/SMTP fallback values stay available.
+  await withEnv([
+    'DSH_TUI_NOTIFY_QUESTION',
+    'DSH_TUI_NOTIFY_COUNT',
+    'DSH_TUI_NOTIFY_WAITED_MS',
+    'DSH_TUI_NOTIFY_SMTP_USER',
+    'DSH_TUI_NOTIFY_SMTP_PASSWORD',
+    'DSH_TUI_NOTIFY_SMTP_HOST',
+  ], async () => {
     process.env.DSH_TUI_NOTIFY_QUESTION = 'LEAKED_OLD_QUESTION'
-    delete process.env.DSH_TUI_NOTIFY_SMTP_PASSWORD
+    process.env.DSH_TUI_NOTIFY_COUNT = '99'
+    process.env.DSH_TUI_NOTIFY_WAITED_MS = '123456'
+    process.env.DSH_TUI_NOTIFY_SMTP_USER = 'env-mailer'
+    process.env.DSH_TUI_NOTIFY_SMTP_PASSWORD = 'env-secret'
+    process.env.DSH_TUI_NOTIFY_SMTP_HOST = 'smtp.example.test'
     const child = fakeChild()
     let captured
     await runLifecycleNotify('exit 0', context, {
@@ -481,7 +492,243 @@ test('the lifecycle notify backend reports failures/timeouts as outcomes without
       },
     })
     assert.equal(captured.env.DSH_TUI_NOTIFY_QUESTION, undefined)
-    assert.equal(captured.env.DSH_TUI_NOTIFY_SMTP_PASSWORD, undefined)
+    assert.equal(captured.env.DSH_TUI_NOTIFY_COUNT, undefined)
+    assert.equal(captured.env.DSH_TUI_NOTIFY_WAITED_MS, undefined)
+    assert.equal(captured.env.DSH_TUI_NOTIFY_SMTP_USER, 'env-mailer')
+    assert.equal(captured.env.DSH_TUI_NOTIFY_SMTP_PASSWORD, 'env-secret')
+    assert.equal(captured.env.DSH_TUI_NOTIFY_SMTP_HOST, 'smtp.example.test')
+  })
+})
+
+test('legacy question notify keeps inherited transport env and explicit SMTP precedence with F4 off by default', async () => {
+  // Old configs only carry the legacy target; F4 lifecycle events stay off by
+  // default, and that must not change the legacy question environment contract.
+  const legacy = Config({ notify: 'mail old@example.com' })
+  assert.deepEqual(parseNotifyEventSettings(legacy), NO_EVENTS)
+
+  await withEnv([
+    'DSH_TUI_NOTIFY_SMTP_USER',
+    'DSH_TUI_NOTIFY_SMTP_PASSWORD',
+    'DSH_TUI_NOTIFY_SMTP_HOST',
+    'DSH_TUI_NOTIFY_TRANSPORT_TOKEN',
+    'DSH_TUI_NOTIFY_SESSION',
+    'DSH_TUI_NOTIFY_COUNT',
+    'DSH_TUI_NOTIFY_QUESTION',
+    'DSH_TUI_NOTIFY_WAITED_MS',
+    'DSH_TUI_NOTIFY_RESUME',
+    'DSH_TUI_NOTIFY_SUBJECT',
+  ], async () => {
+    process.env.DSH_TUI_NOTIFY_SMTP_USER = 'env-smtp-user'
+    process.env.DSH_TUI_NOTIFY_SMTP_PASSWORD = 'env-smtp-password'
+    process.env.DSH_TUI_NOTIFY_SMTP_HOST = 'relay.example.test'
+    process.env.DSH_TUI_NOTIFY_TRANSPORT_TOKEN = 'transport-token'
+    process.env.DSH_TUI_NOTIFY_SESSION = 'stale-session'
+    process.env.DSH_TUI_NOTIFY_COUNT = '99'
+    process.env.DSH_TUI_NOTIFY_QUESTION = 'stale question'
+    process.env.DSH_TUI_NOTIFY_WAITED_MS = '999999'
+    process.env.DSH_TUI_NOTIFY_RESUME = 'stale resume'
+    process.env.DSH_TUI_NOTIFY_SUBJECT = 'stale subject'
+
+    const seen = []
+    const facts = {
+      sessionId: 'legacy-session',
+      count: 2,
+      question: 'fresh question',
+      waitedMs: 5000,
+      resumeCommand: 'dsh --profile tui --resume legacy-session',
+    }
+    const child = fakeChild()
+    const spawnArgs = []
+    const outcome = await runNotify('mail -s x a@b', facts, {
+      platform: 'linux',
+      spawnFn: (command, args, options) => {
+        seen.push({ command, args, options })
+        spawnArgs.push(args)
+        queueMicrotask(() => child.finish(0))
+        return child
+      },
+    })
+    assert.equal(outcome.ok, true)
+    assert.equal(seen.length, 1)
+    const env = seen[0].options.env
+    assert.equal(env.DSH_TUI_NOTIFY_SMTP_USER, 'env-smtp-user', 'legacy question inherits configured SMTP user')
+    assert.equal(env.DSH_TUI_NOTIFY_SMTP_PASSWORD, 'env-smtp-password', 'legacy question inherits configured SMTP password')
+    assert.equal(env.DSH_TUI_NOTIFY_SMTP_HOST, 'relay.example.test', 'other same-prefix transport settings stay inherited')
+    assert.equal(env.DSH_TUI_NOTIFY_TRANSPORT_TOKEN, 'transport-token', 'custom same-prefix transport tokens stay inherited')
+    assert.equal(env.DSH_TUI_NOTIFY_SESSION, 'legacy-session')
+    assert.equal(env.DSH_TUI_NOTIFY_COUNT, '2')
+    assert.equal(env.DSH_TUI_NOTIFY_QUESTION, 'fresh question')
+    assert.equal(env.DSH_TUI_NOTIFY_WAITED_MS, '5000')
+    assert.equal(env.DSH_TUI_NOTIFY_RESUME, facts.resumeCommand)
+    assert.notEqual(env.DSH_TUI_NOTIFY_SUBJECT, 'stale subject')
+
+    const explicitChild = fakeChild()
+    let explicitEnv
+    await runNotify('mail -s x a@b', {
+      ...facts,
+      smtpUser: 'call-smtp-user',
+      smtpPassword: 'call-smtp-password',
+    }, {
+      platform: 'linux',
+      spawnFn: (_command, _args, options) => {
+        spawnArgs.push(_args)
+        explicitEnv = options.env
+        queueMicrotask(() => explicitChild.finish(0))
+        return explicitChild
+      },
+    })
+    assert.equal(explicitEnv.DSH_TUI_NOTIFY_SMTP_USER, 'call-smtp-user', 'explicit per-call SMTP user wins')
+    assert.equal(explicitEnv.DSH_TUI_NOTIFY_SMTP_PASSWORD, 'call-smtp-password', 'explicit per-call SMTP password wins')
+    assert.equal(explicitEnv.DSH_TUI_NOTIFY_SMTP_HOST, 'relay.example.test')
+    assert.equal(explicitEnv.DSH_TUI_NOTIFY_TRANSPORT_TOKEN, 'transport-token')
+
+    const partialChild = fakeChild()
+    let partialEnv
+    await runNotify('mail -s x a@b', { ...facts, smtpUser: 'partial-smtp-user' }, {
+      platform: 'linux',
+      spawnFn: (_command, _args, options) => {
+        spawnArgs.push(_args)
+        partialEnv = options.env
+        queueMicrotask(() => partialChild.finish(0))
+        return partialChild
+      },
+    })
+    assert.equal(partialEnv.DSH_TUI_NOTIFY_SMTP_USER, 'partial-smtp-user')
+    assert.equal(partialEnv.DSH_TUI_NOTIFY_SMTP_PASSWORD, 'env-smtp-password', 'unset SMTP password still inherits env')
+
+    // Credentials only travel through the child environment, never stdin,
+    // command arguments or the subject.
+    const secrets = [
+      'env-smtp-user', 'env-smtp-password', 'transport-token',
+      'call-smtp-user', 'call-smtp-password', 'partial-smtp-user',
+    ]
+    for (const secret of secrets) {
+      assert.equal(String(child.stdin.__written ?? '').includes(secret), false)
+      assert.equal(String(explicitChild.stdin.__written ?? '').includes(secret), false)
+      assert.equal(String(partialChild.stdin.__written ?? '').includes(secret), false)
+      for (const args of spawnArgs) {
+        assert.equal(args.join(' ').includes(secret), false)
+      }
+      assert.equal(String(env.DSH_TUI_NOTIFY_SUBJECT).includes(secret), false)
+      assert.equal(String(explicitEnv.DSH_TUI_NOTIFY_SUBJECT).includes(secret), false)
+      assert.equal(String(partialEnv.DSH_TUI_NOTIFY_SUBJECT).includes(secret), false)
+    }
+  })
+})
+
+test('lifecycle notify strips stale question and event payload while keeping transport fallback', async () => {
+  const context = {
+    event: 'completed',
+    sessionId: 'fresh-session',
+    task: 'idle',
+    turnState: 'ended',
+    observedAt: NOW,
+    resumeCommand: 'dsh --profile tui --resume fresh-session',
+  }
+  await withEnv([
+    'DSH_TUI_NOTIFY_QUESTION',
+    'DSH_TUI_NOTIFY_COUNT',
+    'DSH_TUI_NOTIFY_WAITED_MS',
+    'DSH_TUI_NOTIFY_SESSION',
+    'DSH_TUI_NOTIFY_RESUME',
+    'DSH_TUI_NOTIFY_SUBJECT',
+    'DSH_TUI_NOTIFY_EVENT',
+    'DSH_TUI_NOTIFY_TURN',
+    'DSH_TUI_NOTIFY_OUTCOME',
+    'DSH_TUI_NOTIFY_TURN_STARTED_AT',
+    'DSH_TUI_NOTIFY_TURN_ENDED_AT',
+    'DSH_TUI_NOTIFY_PENDING_QUESTIONS',
+    'DSH_TUI_NOTIFY_SUBAGENTS',
+    'DSH_TUI_NOTIFY_SMTP_USER',
+    'DSH_TUI_NOTIFY_SMTP_PASSWORD',
+    'DSH_TUI_NOTIFY_SMTP_HOST',
+    'DSH_TUI_NOTIFY_TRANSPORT_TOKEN',
+  ], async () => {
+    process.env.DSH_TUI_NOTIFY_QUESTION = 'stale secret question'
+    process.env.DSH_TUI_NOTIFY_COUNT = '88'
+    process.env.DSH_TUI_NOTIFY_WAITED_MS = '7777'
+    process.env.DSH_TUI_NOTIFY_SESSION = 'stale-session'
+    process.env.DSH_TUI_NOTIFY_RESUME = 'stale resume'
+    process.env.DSH_TUI_NOTIFY_SUBJECT = 'stale subject'
+    process.env.DSH_TUI_NOTIFY_EVENT = 'failed'
+    process.env.DSH_TUI_NOTIFY_TURN = '99'
+    process.env.DSH_TUI_NOTIFY_OUTCOME = 'failed'
+    process.env.DSH_TUI_NOTIFY_TURN_STARTED_AT = '111'
+    process.env.DSH_TUI_NOTIFY_TURN_ENDED_AT = '222'
+    process.env.DSH_TUI_NOTIFY_PENDING_QUESTIONS = '42'
+    process.env.DSH_TUI_NOTIFY_SUBAGENTS = '9'
+    process.env.DSH_TUI_NOTIFY_SMTP_USER = 'env-user'
+    process.env.DSH_TUI_NOTIFY_SMTP_PASSWORD = 'env-pass'
+    process.env.DSH_TUI_NOTIFY_SMTP_HOST = 'relay.example.test'
+    process.env.DSH_TUI_NOTIFY_TRANSPORT_TOKEN = 'custom-token'
+
+    const child = fakeChild()
+    const seenArgs = []
+    const spawnArgs = []
+    let env
+    const outcome = await runLifecycleNotify('mail -s x a@b', context, {
+      platform: 'linux',
+      spawnFn: (command, args, options) => {
+        seenArgs.push({ command, args })
+        spawnArgs.push(args)
+        env = options.env
+        queueMicrotask(() => child.finish(0))
+        return child
+      },
+    })
+    assert.equal(outcome.ok, true)
+    assert.equal(seenArgs.length, 1)
+    assert.equal(env.DSH_TUI_NOTIFY_QUESTION, undefined)
+    assert.equal(env.DSH_TUI_NOTIFY_COUNT, undefined)
+    assert.equal(env.DSH_TUI_NOTIFY_WAITED_MS, undefined)
+    assert.equal(env.DSH_TUI_NOTIFY_EVENT, 'completed')
+    assert.equal(env.DSH_TUI_NOTIFY_SESSION, 'fresh-session')
+    assert.equal(env.DSH_TUI_NOTIFY_RESUME, context.resumeCommand)
+    assert.notEqual(env.DSH_TUI_NOTIFY_SUBJECT, 'stale subject')
+    assert.equal(env.DSH_TUI_NOTIFY_TURN, undefined, 'stale optional lifecycle payload is stripped')
+    assert.equal(env.DSH_TUI_NOTIFY_OUTCOME, undefined, 'stale outcome is stripped when the event has none')
+    assert.equal(env.DSH_TUI_NOTIFY_TURN_STARTED_AT, undefined)
+    assert.equal(env.DSH_TUI_NOTIFY_TURN_ENDED_AT, undefined)
+    assert.equal(env.DSH_TUI_NOTIFY_PENDING_QUESTIONS, undefined)
+    assert.equal(env.DSH_TUI_NOTIFY_SUBAGENTS, undefined)
+    assert.equal(env.DSH_TUI_NOTIFY_SMTP_USER, 'env-user', 'lifecycle keeps configured SMTP fallback user')
+    assert.equal(env.DSH_TUI_NOTIFY_SMTP_PASSWORD, 'env-pass', 'lifecycle keeps configured SMTP fallback password')
+    assert.equal(env.DSH_TUI_NOTIFY_SMTP_HOST, 'relay.example.test')
+    assert.equal(env.DSH_TUI_NOTIFY_TRANSPORT_TOKEN, 'custom-token')
+
+    const explicitChild = fakeChild()
+    let explicitEnv
+    await runLifecycleNotify('mail -s x a@b', {
+      ...context,
+      smtpUser: 'call-user',
+      smtpPassword: 'call-pass',
+    }, {
+      platform: 'linux',
+      spawnFn: (_command, _args, options) => {
+        spawnArgs.push(_args)
+        explicitEnv = options.env
+        queueMicrotask(() => explicitChild.finish(0))
+        return explicitChild
+      },
+    })
+    assert.equal(explicitEnv.DSH_TUI_NOTIFY_SMTP_USER, 'call-user', 'explicit lifecycle SMTP user wins')
+    assert.equal(explicitEnv.DSH_TUI_NOTIFY_SMTP_PASSWORD, 'call-pass', 'explicit lifecycle SMTP password wins')
+    assert.equal(explicitEnv.DSH_TUI_NOTIFY_SMTP_HOST, 'relay.example.test')
+    assert.equal(explicitEnv.DSH_TUI_NOTIFY_TRANSPORT_TOKEN, 'custom-token')
+
+    const secrets = [
+      'env-user', 'env-pass', 'call-user', 'call-pass', 'custom-token',
+      'stale secret question', 'stale-session', 'stale resume',
+    ]
+    for (const secret of secrets) {
+      assert.equal(String(child.stdin.__written ?? '').includes(secret), false)
+      assert.equal(String(explicitChild.stdin.__written ?? '').includes(secret), false)
+      for (const args of spawnArgs) {
+        assert.equal(args.join(' ').includes(secret), false)
+      }
+      assert.equal(String(env.DSH_TUI_NOTIFY_SUBJECT).includes(secret), false)
+      assert.equal(String(explicitEnv.DSH_TUI_NOTIFY_SUBJECT).includes(secret), false)
+    }
   })
 })
 

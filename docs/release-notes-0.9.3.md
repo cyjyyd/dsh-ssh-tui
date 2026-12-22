@@ -51,6 +51,10 @@
   - 保留既有 `.waiting` marker、旧 question 通知与 `mail`/`smtp`/`local` 语义；旧配置迁移后
     缺事件字段保持关闭，不强制改写。显式开启 `waiting` 时，等待中的提问由最小脱敏 waiting
     事件承担而非旧提问正文；未开启时旧正文照旧。
+  - 旧 question 通知保留既有环境兼容（继承已配置 `DSH_TUI_NOTIFY_SMTP_USER/PASSWORD` 与其它
+    同前缀 transport 参数，仅覆盖本次提问事实与显式 SMTP）；新 lifecycle 入口仅剥离已知旧
+    question/lifecycle payload 字段，仍保留用户已配置 transport/SMTP 回退与显式覆盖，支持
+    边界见 `docs/remote-ops.md`（REVIEW1 评论 `7954072451` 最小修正）。
   - 两个 settings schema 补齐 `notify` / `notifySmtpUser` / `notifySmtpPassword` /
     `notifyTurnCompleted` / `notifyTurnFailed` / `notifyWaitingUser`，确保旧
     `settings.yaml` 的 `ssh-tui:` 段落可导入。
