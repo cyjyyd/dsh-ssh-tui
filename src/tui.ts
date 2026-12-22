@@ -232,6 +232,7 @@ import {
   windowTranscript,
 } from './rows.js'
 import { detachFromSshSession, DisplayHost, isTuiHostProcess, resolveDshHome, sessionSockPath } from './display-sock.js'
+import { buildHostStatusPayload, type HostStatusPayload } from './host-status.js'
 import {
   displayHomePath,
   envFileName,
@@ -2267,6 +2268,11 @@ export class SshTui {
   private authRetryArmed = false
   private pendingMessages = new Map<string, string>()
   private lastActivity = Date.now()
+  /** Start/end and outcome of the current or most recent turn (read-only status). */
+  private turnStartedAt: number | undefined
+  private turnEndedAt: number | undefined
+  private turnOutcome: string | undefined
+  private turnNumber: number | undefined
   private lastIdleCtrlCAt = 0
   private stalledWarningShown = false
   private lastPaintAt = 0
@@ -4139,6 +4145,7 @@ export class SshTui {
         this.markDirty()
         this.refreshTerminalReport()
       },
+      onStatus: ({ attached }) => this.hostStatusPayload({ attached }),
       onDetach: (info) => {
         this.terminalEvidence.detach()
         this.refreshTerminalReport()
@@ -9105,6 +9112,7 @@ export class SshTui {
         // A new turn starts a new failure occurrence: every pairing token from
         // the previous turn is dead. Replay must not touch live pairing state.
         if (!this.replaying) this.beginDiagnosticTurn()
+        this.recordTurnStart(event)
         // A new turn is new thinking: the live reasoning block starts collapsed
         // again, and with its clock reset. The reader's expansion choice belongs to
         // the turn that was on screen when they made it, so it goes with the block:
@@ -9127,6 +9135,7 @@ export class SshTui {
         break
       case 'turn/end': {
         const reason = event.data.reason
+        this.recordTurnEnd(event, reason.kind)
         this.openToolCalls.clear()
         this.toolCallNames.clear()
         this.statsTracker.noteTurnEnd()
@@ -10201,6 +10210,73 @@ export class SshTui {
     if (this.disposed || this.exiting) return false
     if (this.headlessDisplay || this.displayDetached) return this.displayHost?.attached === true
     return true
+  }
+
+  private recordTurnStart(event: { time?: number; data?: { turn?: unknown } }): void {
+    const time = typeof event.time === 'number' && Number.isFinite(event.time) && event.time > 0
+      ? event.time
+      : Date.now()
+    this.turnStartedAt = time
+    this.turnEndedAt = undefined
+    this.turnOutcome = undefined
+    const turn = event.data?.turn
+    this.turnNumber = typeof turn === 'number' && Number.isInteger(turn) && turn >= 0 ? turn : undefined
+  }
+
+  private recordTurnEnd(event: { time?: number; data?: { turn?: unknown } }, outcome: unknown): void {
+    const time = typeof event.time === 'number' && Number.isFinite(event.time) && event.time > 0
+      ? event.time
+      : Date.now()
+    this.turnEndedAt = time
+    this.turnOutcome = typeof outcome === 'string' && outcome !== '' ? outcome : 'unknown'
+    const turn = event.data?.turn
+    if (typeof turn === 'number' && Number.isInteger(turn) && turn >= 0) this.turnNumber = turn
+  }
+
+  /** Pending question cards: the same count `/status` reports for waiting questions. */
+  private waitingQuestionCount(): number {
+    const cards = this.rows.filter(row =>
+      row.kind === 'question' && row.status === 'waiting' && row.continued !== true).length
+    return Math.max(cards, this.queuedQuestions)
+  }
+
+  /** Whether a human's answer/approval is what the task is currently waiting on. */
+  private waitingForUser(count = this.waitingQuestionCount()): boolean {
+    const ask = this.dialogRole.kind === 'interaction' ? this.dialogRole.ask : undefined
+    return ask === 'question' || ask === 'approval' || ask === 'plan-review' || count > 0
+  }
+
+  /**
+   * The read-only Host status payload used by FRAME_STATUS_QUERY.
+   *
+   * This reads only the live TuiController fields (and the two passed in) — no
+   * transcript scan, no session-file write, no model call, no lifecycle change.
+   */
+  hostStatusPayload(options: { attached?: boolean; now?: number } = {}): HostStatusPayload {
+    const attached = options.attached ?? this.statusDisplayAttached()
+    const pendingQuestions = this.waitingQuestionCount()
+    return buildHostStatusPayload({
+      sessionId: String(this.agent.id),
+      pid: process.pid,
+      displayAttached: attached,
+      agentStatus: this.agent.status,
+      waitingUser: this.waitingForUser(pendingQuestions),
+      pendingQuestions,
+      subagents: this.activeSubagents.size,
+      turn: {
+        ...(this.turnNumber === undefined ? {} : { number: this.turnNumber }),
+        ...(this.turnStartedAt === undefined ? {} : { startedAt: this.turnStartedAt }),
+        ...(this.turnEndedAt === undefined ? {} : { endedAt: this.turnEndedAt }),
+        ...(this.turnOutcome === undefined ? {} : { outcome: this.turnOutcome }),
+      },
+      lastActivityAt: this.lastActivity,
+      ...(options.now === undefined ? {} : { now: options.now }),
+    })
+  }
+
+  private statusDisplayAttached(): boolean {
+    if (this.displayHost !== undefined) return this.displayHost.attached === true
+    return !this.headlessDisplay && !this.displayDetached
   }
 
   /**
