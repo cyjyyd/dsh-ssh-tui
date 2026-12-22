@@ -494,7 +494,10 @@ async function spawnNotifyCommand(
         ? { ok: true, reason: 'sent', exitCode: 0 }
         : { ok: false, reason: 'exit', exitCode: code })
     })
-    child.stdin?.on('error', () => finish({ ok: false, reason: 'stdin-error' }))
+    // A fast command may exit without reading stdin, closing the pipe while
+    // the write is still in flight (EPIPE). That is not a failed send: the
+    // exit code (or the timeout) owns the outcome.
+    child.stdin?.on('error', () => {})
     try {
       child.stdin?.end(message)
     } catch {

@@ -449,6 +449,23 @@ test('the lifecycle notify backend reports failures/timeouts as outcomes without
   assert.equal(thrown.ok, false)
   assert.equal(thrown.reason, 'spawn-error')
 
+  // A fast command that exits 0 without reading stdin can close the pipe while
+  // the message write is in flight (EPIPE); the exit status still decides success.
+  const epipeChild = fakeChild()
+  epipeChild.stdin = new EventEmitter()
+  epipeChild.stdin.end = () => {
+    queueMicrotask(() => {
+      epipeChild.stdin.emit('error', Object.assign(new Error('EPIPE'), { code: 'EPIPE' }))
+      epipeChild.finish(0)
+    })
+    return epipeChild.stdin
+  }
+  const epipe = await runLifecycleNotify('exit 0', context, {
+    spawnFn: () => epipeChild,
+  })
+  assert.equal(epipe.ok, true, 'stdin EPIPE after a command exits 0 is not a failed send')
+  assert.equal(epipe.reason, 'sent')
+
   // Stale inherited notify vars are stripped, and the child env carries only the
   // event's own safe fields plus the existing SMTP credentials.
   await withEnv(['DSH_TUI_NOTIFY_QUESTION', 'DSH_TUI_NOTIFY_SMTP_PASSWORD'], async () => {
