@@ -25,11 +25,21 @@ import {
 } from './session-list.js'
 import { composePaintOutput, isEscapePrefix, pickerWindowStart } from './paint.js'
 import { queryDisplayAttachment } from './display-sock.js'
+import {
+  formatSessionStatusBadgeText,
+  historySessionStatus,
+  probeAttachedHostStatus,
+  withObservedDisplay,
+  type SessionStatusBadge,
+} from './host-status.js'
 import { terminalCapabilities, type TerminalCapabilities } from './terminal-caps.js'
 import { truncateToWidth } from './term-text.js'
 import { TerminalInputGuard } from './terminal-input.js'
 import { t } from './i18n/index.js'
 import { activeTheme, themeExtraToken, themeThresholdToken, themeToken } from './theme.js'
+
+/** Upper bound on the independent status badge, in terminal cells. */
+export const PICKER_STATUS_BADGE_MAX_WIDTH = 18
 
 /** What the launch picker decided. */
 export type SessionPickerResult =
@@ -134,6 +144,20 @@ export function sessionMatchesQuery(session: ResumableSession, query: string): b
  */
 export function sessionAttachedElsewhere(session: ResumableSession): boolean {
   return session.attach?.state === 'attached'
+}
+
+/**
+ * The independent, bounded status badge for one row.
+ *
+ * The four recovery states (`attachFree`/`attachHeld`/`history`/`pending`) and
+ * the takeover/confirmation prompt keep their own vocabulary and actions. This
+ * badge only summarizes the read-only Host status and never upgrades a history
+ * row to online.
+ */
+export function pickerStatusBadge(session: ResumableSession): string {
+  const badge: SessionStatusBadge = session.status?.badge
+    ?? (session.attach === undefined ? 'history' : 'unknown')
+  return truncateToWidth(formatSessionStatusBadgeText(badge), PICKER_STATUS_BADGE_MAX_WIDTH)
 }
 
 /** Sessions still visible under the current filter, in list order. */
@@ -642,7 +666,8 @@ export async function showSessionPicker(
               ? t('picker.attachHeld', { pid: session.attach.pid })
               : t('picker.attachFree', { pid: session.attach?.pid ?? 0 })
         const meta = `${session.unreadable === true ? t('resume.unreadable') : ''}${formatSessionTime(session.updatedAt)} · ${session.cwd}`
-        const detail = recoveryNote === '' ? meta : `${recoveryNote} · ${meta}`
+        const stateSummary = `${recoveryNote === '' ? '' : `${recoveryNote} · `}${meta}`
+        const detail = `[${pickerStatusBadge(session)}] ${stateSummary}`
         const detailColor = recovery.kind === 'pending'
           ? themeThresholdToken(activeTheme(), 'warn')
           : recovery.kind === 'reattach'
@@ -844,6 +869,7 @@ export async function showSessionPicker(
         cursor: retainCursor(focusedId, nextFiltered, state.cursor),
       }
       await resolveAttachedRows()
+      await resolveStatusRows()
       if (done) return
       render()
     }
@@ -886,6 +912,38 @@ export async function showSessionPicker(
         }
         session.recovery = sessionRecovery(session)
       }
+    }
+
+    /**
+     * Read the independent status badge for every row on the page.
+     *
+     * This reuses F1: live rows ask their own Host over the read-only status
+     * frame, history rows get a history-only snapshot without any probe. The
+     * page is settled before the first frame, exactly like the recovery verdict,
+     * so a badge never appears as `running` and then corrects itself to busy.
+     */
+    const resolveStatusRows = async (): Promise<void> => {
+      if (state.sessions.length === 0) return
+      const settledRows = await Promise.all(state.sessions.map(async session => {
+        if (session.attach === undefined) {
+          return { session, snapshot: historySessionStatus(session.id, { observedAt: Date.now() }) }
+        }
+        const attach = session.attach
+        const snapshot = await probeAttachedHostStatus({
+          sessionId: session.id,
+          pid: attach.pid,
+          sock: attach.sock,
+          ...(attach.state === undefined ? {} : { state: attach.state }),
+          ...(attach.identity === undefined ? {} : { identity: attach.identity }),
+          ...(attach.health === undefined ? {} : { health: attach.health }),
+        })
+        return {
+          session,
+          snapshot: withObservedDisplay(snapshot, sessionAttachedElsewhere(session) ? 'attached' : 'detached'),
+        }
+      }))
+      if (done) return
+      for (const { session, snapshot } of settledRows) session.status = snapshot
     }
 
     const loadPage = async (): Promise<void> => {

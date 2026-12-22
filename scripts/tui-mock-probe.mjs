@@ -450,7 +450,13 @@ async function runBusyDrop({ pty, CLI, env, home, sessionId, firstWindow, crash,
     }
   }
 
-  const second = pty.spawn(process.execPath, [CLI, '--profile', 'tui', `--resume=${sessionId}`], {
+  // On the keep-alive path, come back through the real launch picker first:
+  // the F2 status badge must say the same Host is busy-detached while the turn
+  // is still running, without replacing the existing recovery state/action.
+  const secondArgs = bootstrapped
+    ? [CLI, '--profile', 'tui', 'resume']
+    : [CLI, '--profile', 'tui', `--resume=${sessionId}`]
+  const second = pty.spawn(process.execPath, secondArgs, {
     name: 'xterm-256color',
     cols: 110,
     rows: 32,
@@ -462,6 +468,26 @@ async function runBusyDrop({ pty, CLI, env, home, sessionId, firstWindow, crash,
   try {
     await waitFor(() => secondOutput.includes('DeepSeek Harness'), 60_000, 'the boot banner in the new window')
     if (bootstrapped) {
+      try {
+        await waitFor(
+          () => plain(secondOutput).includes('忙 · 已断线')
+            && plain(secondOutput).includes(`可重新接入 · pid ${lockPid}`),
+          30_000,
+          'the picker busy badge and original recovery note',
+        )
+      } catch (error) {
+        console.error(`--- picker window output so far ---\n${plain(secondOutput).slice(-4000)}`)
+        throw error
+      }
+      check(
+        plain(secondOutput).includes('忙 · 已断线'),
+        'the picker must show the same live Host as busy and detached during the long turn',
+      )
+      check(
+        plain(secondOutput).includes(`可重新接入 · pid ${lockPid}`),
+        'the F1 recovery note must stay independent of the new status badge',
+      )
+      second.write('\r')
       // The Host is still there, so this window re-attaches to the process that
       // kept working: it reports the gap, and the turn that finished meanwhile is
       // in the transcript it repaints.
@@ -587,6 +613,10 @@ async function runProbe({ keep, busy, crash, cols, rows }) {
     // behaviour for a monochrome terminal and the wrong assertion for this one.
     NO_COLOR: '',
     DSH_TUI_COLOR_DEPTH: 'truecolor',
+    // The busy-drop scenario is about a long turn still running after the window
+    // goes away. The default pause policy cancels it; continue keeps the same
+    // live Host busy-detached through the gap, which is what F2/F3 assert.
+    ...(busy ? { DSH_TUI_DISCONNECT: 'continue' } : {}),
   }
   console.log(`probe home: ${home}${keep ? ' (kept)' : ''}`)
   console.log(`probe session: ${sessionId}`)

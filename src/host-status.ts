@@ -348,7 +348,37 @@ export function deriveSessionStatusBadge(input: {
 
 /** Localized, bounded status badge text. */
 export function formatSessionStatusBadge(snapshot: SessionStatusSnapshot): string {
-  return t(`picker.badge.${snapshot.badge}`)
+  return formatSessionStatusBadgeText(snapshot.badge)
+}
+
+/** Localized badge label from the badge token alone. */
+export function formatSessionStatusBadgeText(badge: SessionStatusBadge): string {
+  return t(`picker.badge.${badge}`)
+}
+
+/** Observed display state from the picker's own terminal probe. */
+export function withObservedDisplay(
+  snapshot: SessionStatusSnapshot,
+  display: HostDisplayState,
+): SessionStatusSnapshot {
+  if (snapshot.classification !== 'live') return snapshot
+  return {
+    ...snapshot,
+    display,
+    badge: deriveSessionStatusBadge({ classification: 'live', task: snapshot.task, display }),
+  }
+}
+
+/** A safe history-only snapshot for a row the lister already proved has no Host. */
+export function historySessionStatus(
+  sessionId: string,
+  options: { observedAt?: number; reason?: string } = {},
+): SessionStatusSnapshot {
+  return historySnapshot(sessionId, {
+    observedAt: options.observedAt ?? Date.now(),
+    health: 'unknown',
+    reason: options.reason ?? 'host-gone',
+  })
 }
 
 export interface ProbeSessionStatusOptions {
