@@ -469,13 +469,61 @@ async function runBusyDrop({ pty, CLI, env, home, sessionId, firstWindow, crash,
     console.log(`host detach observed: ${observed ? 'yes' : 'no (lock still attached)'}`)
   }
 
-  // On the keep-alive path, come back through the real launch picker first:
-  // the F2 status badge must say the same Host is busy-detached while the turn
-  // is still running, without replacing the existing recovery state/action.
-  const secondArgs = bootstrapped
-    ? [CLI, '--profile', 'tui', 'resume']
-    : [CLI, '--profile', 'tui', `--resume=${sessionId}`]
-  const second = pty.spawn(process.execPath, secondArgs, {
+  // On the keep-alive path, observe the real launch picker first: the F2
+  // status badge must say the same Host is busy-detached while the turn is
+  // still running, without replacing the existing recovery state/action.
+  // This window only observes the picker; the reconnect below keeps the
+  // existing direct `--resume=<id>` path, so the probe does not depend on
+  // ConPTY delivering a synthetic Enter to a full-screen picker.
+  if (bootstrapped) {
+    const picker = pty.spawn(process.execPath, [CLI, '--profile', 'tui', 'resume'], {
+      name: 'xterm-256color',
+      cols: 110,
+      rows: 32,
+      cwd: home,
+      env,
+    })
+    let pickerOutput = ''
+    picker.onData(chunk => { pickerOutput += chunk })
+    try {
+      await waitFor(() => pickerOutput.includes('DeepSeek Harness'), 60_000, 'the picker banner')
+      try {
+        await waitFor(
+          () => plain(pickerOutput).includes('忙 · 已断线')
+            && plain(pickerOutput).includes(`可重新接入 · pid ${lockPid}`),
+          30_000,
+          'the picker busy badge and original recovery note',
+        )
+      } catch (error) {
+        console.error(`--- picker window output so far ---\n${plain(pickerOutput).slice(-4000)}`)
+        throw error
+      }
+      check(
+        plain(pickerOutput).includes('忙 · 已断线'),
+        'the picker must show the same live Host as busy and detached during the long turn',
+      )
+      check(
+        plain(pickerOutput).includes(`可重新接入 · pid ${lockPid}`),
+        'the F1 recovery note must stay independent of the new status badge',
+      )
+    } finally {
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, 1_500)
+        picker.onExit(() => {
+          clearTimeout(timer)
+          resolve()
+        })
+        try {
+          picker.kill()
+        } catch {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+    }
+  }
+
+  const second = pty.spawn(process.execPath, [CLI, '--profile', 'tui', `--resume=${sessionId}`], {
     name: 'xterm-256color',
     cols: 110,
     rows: 32,
@@ -487,27 +535,6 @@ async function runBusyDrop({ pty, CLI, env, home, sessionId, firstWindow, crash,
   try {
     await waitFor(() => secondOutput.includes('DeepSeek Harness'), 60_000, 'the boot banner in the new window')
     if (bootstrapped) {
-      try {
-        await waitFor(
-          () => plain(secondOutput).includes('忙 · 已断线')
-            && plain(secondOutput).includes(`可重新接入 · pid ${lockPid}`),
-          30_000,
-          'the picker busy badge and original recovery note',
-        )
-      } catch (error) {
-        console.error(`--- picker window output so far ---\n${plain(secondOutput).slice(-4000)}`)
-        throw error
-      }
-      check(
-        plain(secondOutput).includes('忙 · 已断线'),
-        'the picker must show the same live Host as busy and detached during the long turn',
-      )
-      check(
-        plain(secondOutput).includes(`可重新接入 · pid ${lockPid}`),
-        'the F1 recovery note must stay independent of the new status badge',
-      )
-      await delay(150)
-      second.write('\r')
       // The Host is still there, so this window re-attaches to the process that
       // kept working: it reports the gap, and the turn that finished meanwhile is
       // in the transcript it repaints.

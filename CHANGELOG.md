@@ -44,9 +44,10 @@
   `tests/status-detail.test.mjs`（4 tests），覆盖真/假活 Host、pid reuse、未知/过期、
   读取不改 lock/socket、旧 Host 缺能力、并发/断连恢复、Picker 同活 Host busy 断线重连
   与窄屏/ASCII、`/status` 多状态/旧 Host/双语/窄屏。
-- `scripts/tui-mock-probe.mjs --busy` 真实 PTY 探针改为断开后先经真实 Picker 进入并断言
-  `忙 · 已断线` 与原恢复文案，再接回同一 Host pid；重连后打开 `/status` 断言运行中任务/
-  回合、开始时间、耗时与状态来源。busy 场景使用 `/disconnect continue` 让长回合真正继续。
+- `scripts/tui-mock-probe.mjs --busy` 真实 PTY 探针在断开后先用独立真实 Picker 窗口断言
+  `忙 · 已断线` 与原恢复文案；重连窗口继续走既有 `--resume=<id>` 直连并断言接回同一 Host
+  pid；重连后打开 `/status` 断言运行中任务/回合、开始时间、耗时与状态来源。busy 场景使用
+  `/disconnect continue` 让长回合真正继续。
 - 本地默认线 `npm test`：**2202 tests / 2187 pass / 0 fail / 15 skipped**（exit 0）；
   `npm run typecheck`、`npm run freeze`、`node scripts/tui-mock-probe.mjs --busy` exit 0。
   Windows ConPTY 真机/CI 结论仍以精确 SHA 的 CI 结果为准（本地不冒充 Windows 通过）。

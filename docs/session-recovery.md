@@ -297,8 +297,9 @@ Windows 通过结论。CI 声明矩阵在本开发分支为 Linux 九条 + Windo
     同活 Host 断开→busy-detached→重连 running、等待用户/旧 Host/待确认/历史、48 列
     窄屏与 ASCII fallback、actions/sorting/filter 不变）。
   - 真实 PTY：`node scripts/tui-mock-probe.mjs --busy`（`DSH_TUI_DISCONNECT=continue`
-    保持长回合继续）窗口断开后经真实 `resume` Picker 断言 `忙 · 已断线` 与原
-    `可重新接入 · pid N`，再 Enter 接回同一 Host pid。
+    保持长回合继续）窗口断开后先由独立真实 Picker 窗口断言 `忙 · 已断线` 与原
+    `可重新接入 · pid N`；重连窗口继续走既有 `--resume=<id>` 直连并断言接回同一
+    Host pid。
 - **F3 `/status` 详情**：`/status` 复用 F1 本地 `hostStatusPayload()` /
   `snapshotFromHostPayload`（不读全量 transcript、不另起判定），在既有报告后追加双语
   段：状态判定、任务、回合（含编号/outcome）、回合开始时间、回合耗时、最近活动、
