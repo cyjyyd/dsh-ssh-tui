@@ -232,7 +232,7 @@ import {
   windowTranscript,
 } from './rows.js'
 import { detachFromSshSession, DisplayHost, isTuiHostProcess, resolveDshHome, sessionSockPath } from './display-sock.js'
-import { buildHostStatusPayload, type HostStatusPayload } from './host-status.js'
+import { buildHostStatusPayload, snapshotFromHostPayload, type HostStatusPayload } from './host-status.js'
 import {
   displayHomePath,
   envFileName,
@@ -16692,6 +16692,7 @@ export class SshTui {
           const quota = this.quotaSnapshot !== undefined && this.quotaSnapshot.provider === provider
             ? this.quotaSnapshot
             : undefined
+          const hostStatus = snapshotFromHostPayload(this.hostStatusPayload({ now: Date.now() }))
           const lines = formatStatusReport({
             sessionId: this.agent.id,
             pluginVersion: PLUGIN_VERSION,
@@ -16716,6 +16717,7 @@ export class SshTui {
             // where they live now, and `/diag` keeps its own copy.
             stats: statsRowOf(this.statsTracker.snapshot()),
             throughput: this.statsTracker.throughput(),
+            hostStatus,
           })
           this.openReport('status', lines)
         }

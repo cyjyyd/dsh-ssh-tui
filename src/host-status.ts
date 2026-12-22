@@ -381,6 +381,149 @@ export function historySessionStatus(
   })
 }
 
+/** Build a live snapshot from a Host runtime payload (used by `/status` locally). */
+export function snapshotFromHostPayload(
+  payload: HostStatusPayload,
+  options: { sock?: string; state?: SessionLockState } = {},
+): SessionStatusSnapshot {
+  const display: HostDisplayState = payload.displayAttached ? 'attached' : 'detached'
+  const state = validLockState(options.state)
+  return {
+    sessionId: payload.sessionId,
+    classification: 'live',
+    badge: deriveSessionStatusBadge({ classification: 'live', task: payload.task, display }),
+    source: 'host-status',
+    trust: {
+      identity: 'verified',
+      health: 'reachable',
+      protocol: 'status-v1',
+      observedAt: payload.observedAt,
+      evidenceAt: payload.observedAt,
+    },
+    observedAt: payload.observedAt,
+    host: {
+      pid: payload.pid,
+      ...(state === undefined ? {} : { state }),
+      ...(options.sock === undefined || options.sock === '' ? {} : { sock: options.sock }),
+    },
+    display,
+    task: payload.task,
+    turn: payload.turn,
+    ...(payload.lastActivityAt === undefined ? {} : { lastActivityAt: payload.lastActivityAt }),
+    ...(payload.pendingQuestions === undefined ? {} : { pendingQuestions: payload.pendingQuestions }),
+    ...(payload.subagents === undefined ? {} : { subagents: payload.subagents }),
+  }
+}
+
+/** Local timestamp used by the `/status` detail section. */
+export function formatStatusTimestamp(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return t('status.state.unknown')
+  const date = new Date(ms)
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+/** Whole-unit duration used by the `/status` detail section. */
+export function formatStatusDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return t('status.state.unknown')
+  const seconds = ms / 1_000
+  if (seconds < 60) return `${Math.round(seconds * 10) / 10}s`
+  const whole = Math.round(seconds)
+  return `${Math.floor(whole / 60)}m${whole % 60}s`
+}
+
+function statusStateLabel(state: HostTaskState | HostTurnState): string {
+  const safe = state === 'running' || state === 'waiting-user' || state === 'idle'
+    || state === 'failed' || state === 'ended'
+    ? state
+    : 'unknown'
+  return t(`status.state.${safe}`)
+}
+
+function statusTrustLabel(value: string): string {
+  const known = value === 'verified' || value === 'unverified' || value === 'unverifiable'
+    || value === 'mismatch' || value === 'reachable' || value === 'unreachable'
+    ? value
+    : 'unknown'
+  return t(`status.trust.${known}`)
+}
+
+function statusSourceLabel(source: SessionStatusSource): string {
+  return t(`status.source.${source}`)
+}
+
+function statusClassLabel(classification: SessionStatusClassification): string {
+  return t(`status.class.${classification}`)
+}
+
+function turnDurationMs(snapshot: SessionStatusSnapshot, now: number): number | undefined {
+  if (snapshot.classification !== 'live') return undefined
+  const started = snapshot.turn.startedAt
+  if (started === undefined || !Number.isFinite(started)) return undefined
+  const ended = snapshot.turn.endedAt
+  if (ended !== undefined && Number.isFinite(ended) && ended >= started) return ended - started
+  const active = snapshot.task === 'running' || snapshot.task === 'waiting-user'
+    || snapshot.turn.state === 'running' || snapshot.turn.state === 'waiting-user'
+  if (active && Number.isFinite(now) && now >= started) return now - started
+  return undefined
+}
+
+/**
+ * Lines for `/status` reusing the F1 snapshot.
+ *
+ * Live Host runtime is shown when proven; old Host / missing fields are
+ * `unknown`, never a guessed zero or stale lock value. No percentages exist in
+ * this section at all.
+ */
+export function formatHostStatusLines(
+  snapshot: SessionStatusSnapshot,
+  options: { now?: number } = {},
+): string[] {
+  const now = options.now ?? Date.now()
+  const live = snapshot.classification === 'live'
+  const unknown = t('status.state.unknown')
+  const task = live ? snapshot.task : 'unknown'
+  const turnState = live ? snapshot.turn.state : 'unknown'
+  const number = live && snapshot.turn.number !== undefined ? ` · #${snapshot.turn.number}` : ''
+  const startedAt = live ? snapshot.turn.startedAt : undefined
+  const started = startedAt === undefined ? unknown : formatStatusTimestamp(startedAt)
+  const duration = live ? turnDurationMs(snapshot, now) : undefined
+  const lastActivity = live && snapshot.lastActivityAt !== undefined
+    ? formatStatusTimestamp(snapshot.lastActivityAt)
+    : unknown
+  const pending = live && snapshot.pendingQuestions !== undefined
+    ? String(snapshot.pendingQuestions)
+    : unknown
+  const subagents = live && snapshot.subagents !== undefined
+    ? String(snapshot.subagents)
+    : unknown
+  const observed = formatStatusTimestamp(snapshot.trust.observedAt)
+  const evidence = snapshot.trust.evidenceAt === undefined
+    ? undefined
+    : formatStatusTimestamp(snapshot.trust.evidenceAt)
+  const lines = [
+    t('status.classLine', { value: statusClassLabel(snapshot.classification) }),
+    t('status.taskLine', { state: statusStateLabel(task) }),
+    t('status.turnLine', { state: statusStateLabel(turnState), number }),
+    t('status.turnStartedLine', { time: started }),
+    t('status.turnDurationLine', {
+      duration: duration === undefined ? unknown : formatStatusDuration(duration),
+    }),
+    t('status.lastActivityLine', { time: lastActivity }),
+    t('status.pendingQuestionsLine', { count: pending }),
+    t('status.subagentsLine', { count: subagents }),
+    t('status.sourceLine', {
+      source: statusSourceLabel(snapshot.source),
+      identity: statusTrustLabel(snapshot.trust.identity),
+      health: statusTrustLabel(snapshot.trust.health),
+      protocol: snapshot.trust.protocol,
+      observed,
+    }),
+  ]
+  if (evidence !== undefined) lines.push(t('status.evidenceLine', { time: evidence }))
+  return lines
+}
+
 export interface ProbeSessionStatusOptions {
   dshHome?: string
   timeoutMs?: number

@@ -371,6 +371,16 @@ does not start a new Host. When a row says occupied, `--resume <session-id>` is
 refused rather than kicking that window: take it over from the **picker** instead
 — select the row and confirm with `y` / Enter, and the other window exits.
 
+The 0.9.3 development line (unreleased, read-only status F1–F3) adds an
+independent status badge beside those four recovery states: picker rows can show
+**busy · detached**, **waiting for you**, **history only**, **needs
+confirmation** or **status unknown** without changing the recovery text,
+takeover confirmation, sorting/filtering/paging/keys or history actions; `/status`
+appends the verified task/turn state, turn start, duration, last activity,
+pending questions, active subagents and source/trust tier. Missing old-Host
+capability or unhealthy fields read **unknown** — never a fake percentage and
+never history treated as online. See [session recovery](docs/session-recovery.md).
+
 **A cut link does not block you.** When SSH dies the server usually does not
 know yet: sshd waits for TCP keepalive (which can be hours), the launcher stays
 connected to the display channel, and the lock still reads `attached`. So the

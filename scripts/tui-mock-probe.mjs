@@ -521,6 +521,40 @@ async function runBusyDrop({ pty, CLI, env, home, sessionId, firstWindow, crash,
         afterDropLock?.state === 'attached',
         `the re-attached busy Host lock must be attached (got ${afterDropLock?.state ?? 'unknown'})`,
       )
+      // F3: `/status` after reattaching to the same Host shows the verified
+      // task/turn detail from the F1 snapshot (not a transcript rescan).
+      const statusAt = secondOutput.length
+      second.write('/status\r')
+      await waitFor(
+        () => /任务：|task:/u.test(plain(secondOutput.slice(statusAt))),
+        10_000,
+        'the /status detail screen',
+      )
+      // The new detail section lands after the existing stats block; on a
+      // 32-row terminal its final source/trust lines need one page down.
+      second.write('\x1b[6~')
+      await waitFor(
+        () => /状态来源：|status source:/u.test(plain(secondOutput.slice(statusAt))),
+        5_000,
+        'the /status source detail after scrolling',
+      )
+      const statusText = plain(secondOutput.slice(statusAt))
+      const statusExpectations = [
+        [/任务：运行中|task: running/u, 'task running'],
+        [/回合：运行中|turn: running/u, 'turn running'],
+        [/回合开始：\d|turn started: \d/u, 'turn start time'],
+        [/回合耗时：\d|turn duration: \d/u, 'turn duration'],
+        [/最近活动：\d|last activity: \d/u, 'last activity'],
+        [/待答问题：0|pending questions: 0/u, 'pending questions'],
+        [/活动子代理：0|active subagents: 0/u, 'active subagents'],
+        [/状态来源：Host 实时应答|status source: live Host reply/u, 'status source'],
+      ]
+      for (const [pattern, label] of statusExpectations) {
+        check(pattern.test(statusText), `/status after reconnect must show ${label}`)
+      }
+      console.log('status detail after reconnect: running turn with start/duration and source')
+      second.write('\x1b')
+      await delay(300)
     } else {
       // Nothing to re-attach to: this window boots a Host from the log, so there
       // is no gap for a "reconnected" line to report and the partial stream

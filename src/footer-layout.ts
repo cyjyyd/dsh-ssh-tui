@@ -24,6 +24,7 @@ import {
 import { formatRate, type ThroughputView } from './throughput.js'
 import { sessionTokenTotal, type SessionStatsRow } from './stats.js'
 import type { DisconnectPolicyName } from './transcript-types.js'
+import { formatHostStatusLines, type SessionStatusSnapshot } from './host-status.js'
 import {
   CONTEXT_IDLE_COMPACT_RATIO,
   CONTEXT_PRESSURE_DANGER_RATIO,
@@ -476,6 +477,8 @@ export interface StatusReportInput {
   stats?: SessionStatsRow
   /** Throughput accounting: exact rate and the running estimate. */
   throughput?: ThroughputView
+  /** F1 read-only snapshot for the `/status` runtime detail section. */
+  hostStatus?: SessionStatusSnapshot
 }
 
 /**
@@ -497,7 +500,7 @@ export function formatStatusReport(input: StatusReportInput): string[] {
     subProvider: input.subProvider,
     subModel: input.subModel,
   })
-  return [
+  const lines = [
     `session: ${input.sessionId}`,
     `plugin: dsh-ssh-tui ${input.pluginVersion}`,
     `cwd: ${input.cwd ?? ''}`,
@@ -516,6 +519,8 @@ export function formatStatusReport(input: StatusReportInput): string[] {
     `disconnect: ${input.disconnect ?? 'pause'}`,
     input.waitingQuestions > 0 ? `questions: waiting ${input.waitingQuestions}` : 'questions: none',
   ]
+  if (input.hostStatus !== undefined) lines.push(...formatHostStatusLines(input.hostStatus))
+  return lines
 }
 
 /**

@@ -12,6 +12,50 @@
 
 ---
 
+## 0.9.3 开发线 — 只读会话状态（未发布，2026-12-22，`RELAY-093-F1-F2-F3`）
+
+> 本开发分支只做 F1–F3 的纯只读会话状态与展示；package identity 仍为 `0.9.2`
+> （已发布 Stable），不创建 tag / GitHub Release / npm 版本，不改 dist-tag，不合并
+> `main`；不包含 F4 通知、F5 全量收口或 0.10 外部 API。
+
+### Added
+
+- **F1 只读状态基座**：新增 `host-status` typed model 与只读探测函数
+  （`probeSessionStatus` / `probeAttachedHostStatus` / `queryHostStatus`）。严格区分
+  已验证且可达的 live Host、仅历史、待确认；live Host 内记录任务状态与回合状态
+  （`running` / `busy-detached` / `waiting-user` / `idle` / `failed` / `ended` /
+  `unknown`）及回合开始/结束时间；`lastActivity` / `pendingQuestions` / `subagents`
+  仅在 Host 提供时显示，旧 Host 缺能力、不健康或未核实明确为 `unknown`，不伪造进度
+  百分比。新增只读显示帧 `FRAME_STATUS_QUERY=13` / `FRAME_STATUS_REPLY=14`（协议 v1，
+  增量兼容；不 claim display、不改变生命周期）。观察路径不调用会 unlink stale
+  lock/socket 的 `inspectLiveHost`，不写文件、不清锁、不接管、不唤醒模型。
+- **F2 Picker 状态徽标**：在原有四种恢复状态（可重新接入 / 已占用 / 仅可回读历史 /
+  待确认）与接管/确认动作之外，增加独立有界双语徽标（`忙 · 已断线`、`等待用户`、
+  `仅历史`、`待确认`、`状态未知` 等）。不改变排序/筛选/分页/按键/原恢复提示/动作
+  语义，不把历史当在线；窄屏截断/列对齐与 ASCII fallback 保持。
+- **F3 `/status` 详情**：复用 F1 快照（不读全量 transcript、不另起判定），在既有
+  `/status` 报告后追加双语的已验证任务/回合状态、回合开始时间、耗时、最近活动、
+  待答问题、活动子代理、状态判定/来源/身份/健康/协议/观测时间。旧 Host/缺字段准确
+  显示未知，不显示假 0 或假百分比。
+
+### Internal
+
+- 新增 `tests/host-status.test.mjs`（8 tests）、`tests/picker-status.test.mjs`（4 tests）、
+  `tests/status-detail.test.mjs`（4 tests），覆盖真/假活 Host、pid reuse、未知/过期、
+  读取不改 lock/socket、旧 Host 缺能力、并发/断连恢复、Picker 同活 Host busy 断线重连
+  与窄屏/ASCII、`/status` 多状态/旧 Host/双语/窄屏。
+- `scripts/tui-mock-probe.mjs --busy` 真实 PTY 探针改为断开后先经真实 Picker 进入并断言
+  `忙 · 已断线` 与原恢复文案，再接回同一 Host pid；重连后打开 `/status` 断言运行中任务/
+  回合、开始时间、耗时与状态来源。busy 场景使用 `/disconnect continue` 让长回合真正继续。
+- 本地默认线 `npm test`：**2202 tests / 2187 pass / 0 fail / 15 skipped**（exit 0）；
+  `npm run typecheck`、`npm run freeze`、`node scripts/tui-mock-probe.mjs --busy` exit 0。
+  Windows ConPTY 真机/CI 结论仍以精确 SHA 的 CI 结果为准（本地不冒充 Windows 通过）。
+
+### Docs
+
+- `README.md` / `README.en.md`、`docs/session-recovery.md`、`docs/release.md` 同步只读状态
+  基座、Picker 徽标与 `/status` 详情行为、旧 Host fallback 及验证边界。
+
 ## 0.9.3 开发线 — C0 兼容补丁（未发布，2026-12-22）
 
 > 本开发分支只做 `0.3.0-rc.4` 兼容准备；package identity 仍为 `0.9.2`（已发布 Stable），

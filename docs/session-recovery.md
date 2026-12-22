@@ -12,6 +12,12 @@ tarball 的 `0.9.2` 标注是历史本地候选，不是本版产物，也未改
 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)）；Windows 结果仍待验证，本轮
 不重测 Windows。
 
+> **0.9.3 开发线 F1–F3 只读会话状态（2026-12-22，`RELAY-093-F1-F2-F3`，未发布）**：
+> 在既有四种 Picker 恢复状态之外新增独立的只读 Host 状态基座、Picker 状态徽标与
+> `/status` 详情段。不改 package identity（仍 `0.9.2`），不创建 tag / GitHub Release /
+> npm 版本，不改 dist-tag，不合并 `main`，不包含 F4 通知、F5 全量收口或 0.10 外部 API。
+> 详见文末「0.9.3 F1–F3 只读会话状态」。
+
 ## 1. 四种 Picker 状态
 
 | Picker 文案 | 条件 | 选中后的行为 | 恢复状态文案 |
@@ -262,3 +268,52 @@ Windows 通过结论。CI 声明矩阵在本开发分支为 Linux 九条 + Windo
   reminder 行为（`system-reminder-card.test.mjs`）；默认线 0 失败，rc.4 线 0 失败。
 - **Windows ConPTY**：仍为 **待验证 / NOT_MEASURED**；本轮只在 Linux 与本地隔离环境验证，
   Windows 结论等待精确 SHA 的 CI `test-windows` 各 leg。
+
+### 0.9.3 F1–F3 只读会话状态（2026-12-22，RELAY-093-F1-F2-F3）
+
+- **F1 只读状态基座**：`src/host-status.ts` 提供 typed status model 与只读探测函数
+  （`probeSessionStatus` / `probeAttachedHostStatus` / `queryHostStatus`）。顶层严格区分
+  `live`（身份 verified 且健康 reachable）、`history`（无活 Host/过期/pid reuse）与
+  `pending`（身份或健康未核实）；live 内任务状态与回合状态分离，记录
+  `running` / `busy-detached` / `waiting-user` / `idle` / `failed` / `ended` /
+  `unknown`，回合含 number/startedAt/endedAt/outcome；`lastActivityAt` /
+  `pendingQuestions` / `subagents` 仅在 Host 应答中可读时出现。旧 Host 缺能力时回退为
+  `source=legacy-lock`、`protocol=legacy`、task/turn `unknown`，不拿旧锁字段伪造当前
+  状态；不健康/未核实 Host 的 task/turn 强制 `unknown`；模型无 progress/percent 字段。
+  - 新显示协议帧：`FRAME_STATUS_QUERY=13`、`FRAME_STATUS_REPLY=14`（v1 JSON）；旧 Host
+    忽略未知帧，prober 有界超时后走保守 fallback。`DisplayHost` 只读应答，
+    **不 claim display、不踢已接入 relay、不改变 idle-exit/Host 生命周期**。
+  - 观察路径复算 lock 读取、socket 连接探测与身份判定，但**不调用会 unlink stale
+    lock/socket 的 `inspectLiveHost`/`inspectHeldLock`**；不写文件、不清锁、不接管、
+    不唤醒模型、不改消息/approval/恢复契约；无全历史扫描与高频轮询。
+  - 覆盖：`tests/host-status.test.mjs`（真/假活 Host、已连接 relay 不被抢、旧 Host 缺
+    能力、zombie/identity mismatch、pid reuse/stale lock、读取前后 lock/socket 逐字节
+    不变、并发与断连/再接恢复、`SshTui.hostStatusPayload` 回合/计数）。
+- **F2 Picker 状态徽标**：`src/picker.ts` 在原有四种恢复状态与接管/确认动作之外增加独立
+  有界（`PICKER_STATUS_BADGE_MAX_WIDTH=18`）双语徽标：`忙 · 已断线` / `等待用户` /
+  `仅历史` / `待确认` / `状态未知` 等。不改变原恢复文案、排序/筛选/分页/按键/动作
+  语义，不把 history 当 online；窄屏截断/列对齐与既有 ASCII chrome 映射保持。
+  - 覆盖：`tests/picker-status.test.mjs`（真实 `DisplayHost` + socket 的 live busy、
+    同活 Host 断开→busy-detached→重连 running、等待用户/旧 Host/待确认/历史、48 列
+    窄屏与 ASCII fallback、actions/sorting/filter 不变）。
+  - 真实 PTY：`node scripts/tui-mock-probe.mjs --busy`（`DSH_TUI_DISCONNECT=continue`
+    保持长回合继续）窗口断开后经真实 `resume` Picker 断言 `忙 · 已断线` 与原
+    `可重新接入 · pid N`，再 Enter 接回同一 Host pid。
+- **F3 `/status` 详情**：`/status` 复用 F1 本地 `hostStatusPayload()` /
+  `snapshotFromHostPayload`（不读全量 transcript、不另起判定），在既有报告后追加双语
+  段：状态判定、任务、回合（含编号/outcome）、回合开始时间、回合耗时、最近活动、
+  待答问题、活动子代理、状态来源/身份/健康/协议/观测时间（legacy 另列证据时间）。
+  旧 Host 缺能力或字段缺失显示 `未知`，不显示假 0 或假百分比；既有 `/status` 行、
+  `/diag`、`/doctor`、`/notify` 交互与 Screen 行为保持。
+  - 覆盖：`tests/status-detail.test.mjs`（运行中/等待用户/已结束/失败/空闲、真实旧 Host
+    F1 probe 后全部未知、中英文、44 列窄屏、`/status` 后 `/diag`/`/doctor` 仍可打开）；
+    真实 PTY busy 重连后 `/status` 断言运行中任务/回合、开始时间、耗时、来源；
+    `tests/system-reminder-card.test.mjs`、`tests/screen-contract.test.mjs`、
+    `tests/away-state.test.mjs`、`tests/question-wait.test.mjs` 与全量测试覆盖 reminder
+    折叠、通知/提问与既有 Screen 行为。
+- **本地实测（Linux，默认线 `0.2.2-rc.5`）**：`npm run typecheck` exit 0；全量
+  `npm test` **2202 tests / 2187 pass / 0 fail / 15 skipped**；`npm run freeze` exit 0；
+  `node scripts/tui-mock-probe.mjs --busy` exit 0。慢链路/不测量探针与 rc.4 严格安装/
+  packed smoke/19-leg CI 结果见最终交付报告与精确候选 SHA 的 CI run。
+- **Windows ConPTY**：本机无 Windows；Linux PTY 与单元测试不构成 Windows 通过结论，
+  由精确候选 SHA 的 CI `test-windows` 各 leg 运行同一 `--busy` 脚本覆盖。
