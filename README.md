@@ -32,6 +32,8 @@ dsh --profile tui
 
 当前已发布的稳定版是 `0.9.2`（2026-12-21），覆盖八条精确 Host（`0.2.2-rc.1` … `0.2.2-rc.5` 与 `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3`）；上一稳定版 `0.9.1`（2026-12-15，六条精确 Host）为历史版本（[Release v0.9.1](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1)），`0.9.0`（2026-11-26，九条精确 Host）与更早的 `0.8.6`（七个冻结 Host）、`0.9.0-rc.1`（2026-11-24）均为历史版本。`0.9.1-rc.1`（2026-12-07）、`0.9.1-rc.2`（2026-12-12）、`0.9.1-rc.3`（2026-12-13）与 `0.9.2-rc.1`（2026-12-20）已发布为 GitHub Pre-release（[rc.1](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1-rc.1) / [rc.2](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1-rc.2) / [rc.3](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1-rc.3) / [0.9.2-rc.1](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.2-rc.1)）并保留为预发布历史；**截至本文档读回（2026-12-21）**，npm `latest` 指向 `0.9.2`、`next` 保留指向 `0.9.2-rc.1`；`0.9.2-rc.1` 是已发布预发布历史（package identity `0.9.2-rc.1`；此前 `0.9.2` 开发候选身份从未作为版本发布），`0.9.2` Stable 的 package identity 为 `0.9.2`。`0.2.2-rc.5` + `0.9.2` 是一个已知的精确组合，两者都要求 Node.js `>=24.9.0`。不要省略 Host 版本，也不要把未准入的新 Host 当成默认；已发布 `0.9.2` 的八条精确 pin、本开发分支新增 `0.3.0-rc.4` 后的九条声明窗口与 `NOT_ADMITTED` 边界见[兼容范围](#harness-本身仍在快速变化)。断开后接回来：`dsh --profile tui --resume`。
 
+> **本开发分支的版本身份（2026-12-22，未发布）**：`release/relay-0.9.3-dev` 的 tracked package identity 为 `0.9.3`（未发布开发候选；**不是**已发布版本，不创建 tag/GitHub Release/npm 版本，不作为 `@0.9.3` 安装源）。当前已发布 Stable 仍是 `0.9.2`，npm `latest` = `0.9.2`、`next` = `0.9.2-rc.1` 均保持不变；正式发布需另行授权。
+
 > **通道现状（2026-12-21 发布读回）**：`@latest` 指向已发布的 `0.9.2`
 > （[Release v0.9.2](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.2)）；
 > `@next` 保留指向已发布的预发布 `0.9.2-rc.1`
@@ -188,12 +190,12 @@ TTY 是一种能力，不是宿主存在的前提。
 
 | DeepSeek Harness | 状态 |
 |---|---|
-| `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` | ✅ 已发布 `0.9.2` 的精确目标；Node `>=24.9.0`，各自单一 DSH family strict graph；rc.2/rc.3 来源为 `EVIDENCE_LIMITED` |
-| `0.2.2-rc.4` / `0.2.2-rc.5` | ✅ 已发布 `0.9.2` 的精确目标；Node `>=24.9.0`，各自单一 DSH family strict graph；来源均为 `EVIDENCE_LIMITED`。按**已发布范围**保留有限技术准入（qualified technical admission），不等于所有组合都已实测；rc.5 的 Windows 尾换行 flake 仍记 `INCONCLUSIVE` |
-| `0.3.0-rc.1` | ✅ `0.9.1-rc.3` 新增、随 `0.9.1` 与 `0.9.2` Stable 发布：上游 0.3.0 线 RC。**该 Host 自身要求 Node `^24.22.3 || >=26.13.1`**（插件下限仍是 `>=24.9.0`，但装这条 Host 必须满足 Host 的 engines）；Cordis 4.2 / 单一 family strict graph；上游移除了声明式 agent 列表，本插件改走自己的 `ctx.agents` 创建路径 |
-| `0.3.0-rc.2` | ✅ `0.9.2-rc.1` 新增、随 `0.9.2` Stable 发布：上游新 RC（tag `dsh-v0.3.0-rc.2`）。同样要求 Node `^24.22.3 || >=26.13.1`，Cordis 4.2 / plugin 1.2 / timer 1.3 / `schemastery` 3.20，单一 family strict graph；Linux 与 Windows 验证边界见 [session-recovery.md](docs/session-recovery.md) |
-| `0.3.0-rc.3` | ✅ `0.9.2-rc.1` 新增、随 `0.9.2` Stable 发布：上游新 RC（tag `dsh-v0.3.0-rc.3`），同样要求 Node `^24.22.3 || >=26.13.1`。该 RC 把根依赖补丁位抬到 Cordis 4.2.1 / plugin 1.2.1 / timer 1.3.1 / `schemastery` 3.20.1（来自其 published peers，不是猜测），仍是单一 family strict graph；Linux 与 Windows 验证边界见 [session-recovery.md](docs/session-recovery.md) |
-| `0.3.0-rc.4` | ✅ 本开发分支（`0.9.3` 线，未发布）新增：上游最新 RC（tag `dsh-v0.3.0-rc.4`，commit `22a53e1`），同样要求 Node `^24.22.3 || >=26.13.1`。Cordis 4.2.1 / plugin 1.2.1 / timer 1.3.1 / `schemastery` 3.20.1（取自 rc.4 自身 published peers）；该 Host 允许 Bash 省略 `description`，本插件 tool-card 与结果语义已补结构断言；Linux 与 Windows 验证边界见 [session-recovery.md](docs/session-recovery.md) |
+| `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` | ✅ 已发布 `0.9.2` 的精确目标；Node `>=24.9.0`，各自单一 DSH family strict graph（Cordis `4.1.0` / plugin include+loader+group `1.1.0` / timer `1.2.0` / `schemastery 3.19.0`）；rc.2/rc.3 来源为 `EVIDENCE_LIMITED` |
+| `0.2.2-rc.4` / `0.2.2-rc.5` | ✅ 已发布 `0.9.2` 的精确目标；Node `>=24.9.0`，各自单一 DSH family strict graph（Cordis `4.1.0` / plugin include+loader+group `1.1.0` / timer `1.2.0` / `schemastery 3.19.0`）；来源均为 `EVIDENCE_LIMITED`。按**已发布范围**保留有限技术准入（qualified technical admission），不等于所有组合都已实测；rc.5 的 Windows 尾换行 flake 仍记 `INCONCLUSIVE` |
+| `0.3.0-rc.1` | ✅ `0.9.1-rc.3` 新增、随 `0.9.1` 与 `0.9.2` Stable 发布：上游 0.3.0 线 RC。**该 Host 自身要求 Node `^24.22.3 || >=26.13.1`**（插件下限仍是 `>=24.9.0`，但装这条 Host 必须满足 Host 的 engines）；Cordis `4.2.0` / plugin include+loader+group `1.2.0` / timer `1.3.0` / `schemastery 3.20.0`，单一 family strict graph；上游移除了声明式 agent 列表，本插件改走自己的 `ctx.agents` 创建路径 |
+| `0.3.0-rc.2` | ✅ `0.9.2-rc.1` 新增、随 `0.9.2` Stable 发布：上游新 RC（tag `dsh-v0.3.0-rc.2`）。同样要求 Node `^24.22.3 || >=26.13.1`，Cordis `4.2.0` / plugin include+loader+group `1.2.0` / timer `1.3.0` / `schemastery 3.20.0`，单一 family strict graph；Linux 与 Windows 验证边界见 [session-recovery.md](docs/session-recovery.md) |
+| `0.3.0-rc.3` | ✅ `0.9.2-rc.1` 新增、随 `0.9.2` Stable 发布：上游新 RC（tag `dsh-v0.3.0-rc.3`），同样要求 Node `^24.22.3 || >=26.13.1`。该 RC 把根依赖补丁位抬到 Cordis `4.2.1` / plugin include+loader+group `1.2.1` / timer `1.3.1` / `schemastery 3.20.1`（来自其 published peers，不是猜测），仍是单一 family strict graph；Linux 与 Windows 验证边界见 [session-recovery.md](docs/session-recovery.md) |
+| `0.3.0-rc.4` | ✅ 本开发分支（`0.9.3` 线，未发布）新增：上游最新 RC（tag `dsh-v0.3.0-rc.4`，commit `22a53e1`），同样要求 Node `^24.22.3 || >=26.13.1`。Cordis `4.2.1` / plugin include+loader+group `1.2.1` / timer `1.3.1` / `schemastery 3.20.1`（取自 rc.4 自身 published peers）；该 Host 允许 Bash 省略 `description`，本插件 tool-card 与结果语义已补结构断言；Linux 与 Windows 验证边界见 [session-recovery.md](docs/session-recovery.md) |
 | `0.2.1-rc.5` / `0.2.1-rc.2` / `0.2.0-rc.1` / `0.2.0-rc.2` | ❌ 自 `dsh-ssh-tui 0.9.1-rc.3` 起摘除（`dshReleases` 明确表态 `incompatible`，仍给出确定性拒绝而不是沉默） |
 | `0.2.2-rc.5` | ✅ **默认开发线**：提交的 manifest 与锁安装它，默认 Linux leg 跑全量探针；Windows ConPTY leg 覆盖 `0.2.2-rc.1` … `rc.5`、`0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3` 与 `0.3.0-rc.4` |
 | `0.1.7` 整线（含 `0.1.7-rc.1` / `0.1.7-rc.2`） | ❌ 自 `dsh-ssh-tui 0.8.4-rc.1` 起摘除（`dshReleases` 明确表态 `incompatible`） |
@@ -204,6 +206,8 @@ TTY 是一种能力，不是宿主存在的前提。
 ```text
 0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4
 ```
+
+精确依赖矩阵：本插件根 peer `@deepseek-ai/cordis` 为 `4.1.0 || 4.2.0 || 4.2.1`；15 个 `@deepseek-ai/dsh-*` peer（`dsh-agent`、`dsh-agent-default-model`、`dsh-agent-loop`、`dsh-agent-preset`、`dsh-agent-preset-registry`、`dsh-cmdline`、`dsh-commands`、`dsh-credentials`、`dsh-llm`、`dsh-session`、`dsh-session-persistence`、`dsh-settings`、`dsh-subagent`、`dsh-user-approval`、`dsh-user-questions`）与 `dsh.compatibility.dsh` 均为上面的九条精确并集；`dshReleases` 对九条为 `compatible`，其余 25 条历史线显式为 `incompatible`（不沉默接受），profile 仅 `tui`。默认开发线 `0.2.2-rc.5` 的依赖为 `commander` 与 `@deepseek-ai/schemastery 3.19.0`。完整逐 Host 矩阵与验证边界见 [release-notes-0.9.3.md](docs/release-notes-0.9.3.md) 与 [session-recovery.md](docs/session-recovery.md)。
 
 这是精确并集，不是无界 semver 窗口。Node.js 最低版本为 `>=24.9.0`；0.3.0 线 Host 自身要求 `^24.22.3 || >=26.13.1`。**当前已发布的稳定版是 `0.9.2`（2026-12-21），覆盖八条精确 Host（`0.2.2-rc.1` … `0.2.2-rc.5` 与 `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3`）**；`0.9.1`（2026-12-15，六条精确 Host）、`0.9.0`（2026-11-26，九条精确 Host）、`0.8.6`（七个冻结 Host）和 `0.9.0-rc.1`（2026-11-24）均为历史版本。已发布 `0.9.2` 的八条 Host 线保留**已发布范围内的有限技术准入（qualified technical admission，`EVIDENCE_LIMITED`）**；本开发分支声明窗口为九条精确 Host（新增 `0.3.0-rc.4`，尚未发布），不等于所有终端/平台组合都已实测。2026-11-26 发布读回时 npm `latest` / `next` 均为 `0.9.0`；2026-12-07 `0.9.1-rc.1` 发布后 `latest` 保持 `0.9.0`、`next` 指向 `0.9.1-rc.1`；2026-12-13 `0.9.1-rc.3` 发布后 `latest` 保持 `0.9.0`、`next` 指向 `0.9.1-rc.3`；2026-12-15 `0.9.1` 发布读回时 `latest` / `next` 均为 `0.9.1`（2026-12-19 只读复核一致）；2026-12-20 `0.9.2-rc.1` 发布读回时 `latest` 保持 `0.9.1`、`next` 指向 `0.9.2-rc.1`；2026-12-21 `0.9.2` 发布读回时 `latest` = `0.9.2`、`next` = `0.9.2-rc.1`。这些是读回快照，不是永久指针承诺。最终独立 registry/asset 字节读回仍为 HOLD，不能把发布回执当作独立字节验证。
 
@@ -377,7 +381,7 @@ Picker 行可显示「忙 · 已断线」「等待用户」「仅历史」「待
 原恢复文案、接管确认、排序/筛选/分页/按键或历史回读动作；`/status` 追加经过核实的
 任务/回合状态、回合开始时间、耗时、最近活动、待答问题、活动子代理与来源/信任层级。
 旧 Host 缺能力或字段不健康时明确显示「未知」，不伪造进度百分比，也不把历史当作在线。
-详见 [会话恢复状态](docs/session-recovery.md)。
+0.9.3 开发线（未发布，F4）另把 `/notify` 从断线提问通知扩展为**可选**后台生命周期事件通知：`/notify events` 查看开关；`/notify events completed failed waiting` 显式开启「回合完成 / 回合失败 / 等待用户」三类事件（别名 `error`、`waiting-user`；也可用逗号分隔）；`/notify events off` 关闭三类开关；`/notify off` 关闭目标与事件开关。三类新增项**默认全部关闭**，旧配置（只有 `ssh-tui.notify` 命令）和既有提问通知语义保持不变，旧配置迁移后缺字段仍视为关闭；`/notify mail|smtp|local ...` 也只配置目标，不会隐式开启事件。事件基于 F1 同一只读 Host 生命周期模型并区分单个 turn 与 task/Host 状态，仅在无人接入（后台）时通知；同一 turn / 同一等待状态只通知一次，状态轮询、重复事件、断线重连与历史重放都不会重发已通知事实（重连后可继续通知后续新事实）。通知只包含稳定标识/状态/时间/计数（session id、turn 编号、task/turn 状态、安全 outcome token、ISO 时间、待答问题/子代理计数与 resume 命令），不包含提示词、提问原文、工具参数、错误文本、完整路径、凭据/密钥或私有日志；开启最小 `waiting` 事件时，等待中的提问由该脱敏事件承担而非旧提问正文，未开启时旧提问正文仍按原语义发送。发送异步且沿用既有 shell 命令后端（无内置 Slack/邮件服务、无公网入口、无自动审批、无第二 session writer）；子进程启动失败、超时或非 0 退出只记录到 Host stderr 并在 `/notify` 状态显示最近一次结果，不影响回合结果、UI 或连接。完整规则见 [docs/remote-ops.md](docs/remote-ops.md)。
 
 完整生命周期、锁、接管、链路探测与 idle-exit 规则：
 
@@ -407,6 +411,8 @@ dsh --version
 dsh plugin --profile tui add dsh-ssh-tui@0.9.2
 dsh --profile tui
 ```
+
+**Windows 验收边界（Windows Terminal 经 SSH vs 本机原生 ConPTY）**：两条路径不是同一种验收。① **本机原生 ConPTY**：在 Windows Terminal / PowerShell 中直接运行 `dsh --profile tui`，Host 经隐藏 PowerShell + ConPTY 和命名管道运行；CI 的 `test-windows` 九条 leg 只在 GitHub Windows runner 的原生 ConPTY 上覆盖九条 Host 线（单元套件、packed-artifact smoke、unmodified-pack 单 Cordis、真实 PTY 探针、含 `--picker-enter` 真实 Picker Enter 接回同一 Host），该 runner 是测试基础设施，不构成 Windows Server 支持，也不替代真机验收。② **Windows Terminal 经 SSH 到远端**：`ssh host` 后在 Linux Host 上运行 `dsh --profile tui`，远端走 Linux PTY + SSH relay，Windows Terminal 只承担客户端终端能力，不经过本机 ConPTY/隐藏 PowerShell/Host 命名管道；CI 不能证明这条真机组合。③ **真人 Windows Terminal SSH 长任务验收**仍是 `NOT_MEASURED`（清单见 [docs/windows.md](docs/windows.md) 与最终候选冻结报告）；Windows 11、特定终端/IME 组合亦为 `NOT_MEASURED`。`node scripts/tui-mock-probe.mjs --picker-enter` 是独立的真实 Picker Enter 场景，Linux 与 Windows 隔离探针 lane 都保留它，**不用 direct `--resume` 或逻辑 `stepPicker` 覆盖替代**。
 
 完整说明：
 

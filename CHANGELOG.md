@@ -12,11 +12,72 @@
 
 ---
 
+## 0.9.3 开发线 — 候选冻结收口（未发布，2026-12-22，`RELAY-093-F4-F5`）
+
+> 本开发分支只做 F4/F5 收口：可选后台生命周期通知 + 缺省覆盖 + 文档/兼容矩阵/候选冻结准备。
+> tracked package identity 统一为 **`0.9.3`（未发布开发候选）**；**不创建 tag / GitHub Release /
+> npm 版本，不改 dist-tag，不合并 `main`，不切生产**。已发布 Stable 仍为 `0.9.2`，npm
+> `latest` = `0.9.2`、`next` = `0.9.2-rc.1` 保持不变；`0.9.2` 历史发布记录与旧 Windows 手工候选
+> tarball 保持原样。精确候选 SHA/tree、pack tarball hash+文件数、各 leg/run 与失败日志见
+> `.dispatch/RELAY-093-F4-F5-REPORT.md` 与 Draft PR #138。
+
+### Added
+
+- **F4 可选生命周期通知**：扩展现有 `/notify`（保留提问等待 marker、旧 question 通知与
+  `mail`/`smtp`/`local` 目标语义），新增三类默认关闭、需显式 opt-in 的事件：
+  `/notify events completed failed waiting` 开启后台回合完成 / 回合失败 / 等待用户（别名
+  `error`、`waiting-user`，支持逗号分隔）；`/notify events` 查看；`/notify events off`
+  关闭三类开关；`/notify off` 关闭目标与事件开关。事件由 F1 只读 `host-status` 生命周期模型
+  驱动，区分单个 turn 与 task/Host 状态；仅在无人接入的后台路径通知；同 turn/同状态只通知
+  一次，状态轮询、重复事件、断线重连与历史重放均不重发（重连后可继续通知后续新事实）。
+- **最小脱敏载荷**：生命周期消息与子进程环境只携带稳定标识/枚举状态/时间/计数（event、
+  session id、turn 编号、task/turn 状态、白名单 outcome、ISO 观测时间、turn 起止时间、
+  pending questions/subagents 计数、resume 命令）；不含提示词、提问原文、工具参数、错误文本、
+  完整路径、凭据/密钥或私有日志。显式开启 `waiting` 事件时，等待中的提问由该最小事件承担而非
+  旧提问正文；未开启时旧 question 通知正文保持原语义。
+- **失败可观测且不阻塞**：通知后端保留用户配置的 shell 命令（无内置 Slack/邮件服务、无公网
+  入口、无自动审批、无第二 session writer）；发送异步、10s 超时终止；子进程启动失败、超时、
+  非 0 退出或 stdin 失败只记录到 Host stderr 并在 `/notify` 状态显示最近结果，不影响回合结果、
+  UI 或连接。
+- **配置 schema/迁移兼容**：`src/index.ts` 与 `src/i18n/index.ts` 两个 settings schema 补齐
+  `notify`、`notifySmtpUser`、`notifySmtpPassword` 与 `notifyTurnCompleted` / `notifyTurnFailed` /
+  `notifyWaitingUser` live fields，旧 `settings.yaml` 的 `ssh-tui` 段落可导入；缺失事件字段
+  保持未设置/关闭，不强制改写旧配置。
+- **测试覆盖**：新增 `tests/notify-lifecycle.test.mjs`（7 tests）覆盖默认关闭、旧配置迁移、
+  显式开启、完成/失败/waiting 触发、重复事件/轮询/重连/重放去重、最小脱敏载荷中英、后端
+  失败/超时/退出码、窄屏 44 列与中英交互、legacy question 保留与 opt-in waiting 通道、
+  通知失败不影响回合；`tests/helpers.test.mjs` 补 system reminder followup 抛错回滚专项
+  （撤销 queued notice、`plan.nudged=false`、`planNudgePending=false`、错误可见、可重试）。
+
+### Changed
+
+- **版本身份**：`package.json` 与 `package-lock.json` 根版本 `0.9.2` → `0.9.3`（未发布开发候选）；
+  Host 声明窗口、根 peer、`dshReleases` 与 CI 矩阵保持九条精确 Host 并集与 19 legs 不变；
+  不发布、不打 tag、不改 `latest`/`next` dist-tag。
+- **文档与验收边界**：README 中英、`docs/release.md`、`docs/session-recovery.md`、
+  `docs/remote-ops.md`、`docs/windows.md` 与新增 `docs/release-notes-0.9.3.md` 同步 F4/F5
+  范围、精确 Host/peer/Cordis 矩阵、状态与通知条款，以及 **Windows Terminal 经 SSH 到远端**
+  与 **本机原生 Windows ConPTY** 的验收边界；保留真实 `--picker-enter` Picker Enter probe
+  （不以 direct resume 或 `stepPicker` 逻辑覆盖替代）；真人 Windows Terminal SSH 长任务验收
+  仍为 `NOT_MEASURED`。
+- **OPEN 既有问题不改写**：Windows 首存间歇（rc.4 artifact `17539394800`、rc.2/rc.4 job
+  `157662228613`、rc.5 job `157674094398`）继续登记 OPEN，不声称已修或已证实 HMR 根因；
+  Escape timer 等旧异常保留单独证据。
+
+### Internal
+
+- 本地默认线全量 `npm test`：**2211 tests / 2196 pass / 0 fail / 15 skipped**（F4 后，exit 0）；
+  `npm run typecheck`、`npm run freeze` exit 0。rc.4 隔离线、严格 pack/unmodified-host、真实
+  PTY 探针与 full 19-leg Linux+Windows ConPTY CI 的精确候选结果记录在最终交付报告与 PR #138。
+- 本历史段（0.9.3 F1–F3）所述 package identity 在 F5 收口时统一为未发布候选 `0.9.3`；
+  `0.9.2` 已发布身份/标签/npm 历史不变。
+
 ## 0.9.3 开发线 — 只读会话状态（未发布，2026-12-22，`RELAY-093-F1-F2-F3`）
 
-> 本开发分支只做 F1–F3 的纯只读会话状态与展示；package identity 仍为 `0.9.2`
-> （已发布 Stable），不创建 tag / GitHub Release / npm 版本，不改 dist-tag，不合并
-> `main`；不包含 F4 通知、F5 全量收口或 0.10 外部 API。
+> 本开发分支只做 F1–F3 的纯只读会话状态与展示；当时 package identity 仍为 `0.9.2`
+> （已发布 Stable；F5 起统一为未发布开发候选 `0.9.3`，见顶部），不创建 tag / GitHub
+> Release / npm 版本，不改 dist-tag，不合并 `main`；当时不包含 F4 通知、F5 全量收口或
+> 0.10 外部 API。
 
 ### Added
 
@@ -71,8 +132,9 @@
 
 ## 0.9.3 开发线 — C0 兼容补丁（未发布，2026-12-22）
 
-> 本开发分支只做 `0.3.0-rc.4` 兼容准备；package identity 仍为 `0.9.2`（已发布 Stable），
-> 不创建 tag / GitHub Release / npm 版本，不改 dist-tag，不合并 `main`。
+> 本开发分支只做 `0.3.0-rc.4` 兼容准备；当时 package identity 仍为 `0.9.2`（已发布
+> Stable；F5 起统一为未发布候选 `0.9.3`，见顶部），不创建 tag / GitHub Release / npm
+> 版本，不改 dist-tag，不合并 `main`。
 
 ### Added
 

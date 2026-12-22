@@ -7,9 +7,11 @@
 // published as a GitHub Pre-release + npm next on 2026-12-20, and 0.9.2 was
 // promoted to Stable on 2026-12-21 (latest = 0.9.2; next = 0.9.2-rc.1). The
 // stable release on this branch keeps the historical facts this test protects:
-//   - package/lock identity 0.9.2, license MITNC-1.0, and the exact nine-Host union (0.9.1-rc.3
-//     dropped the 0.2.0 and 0.2.1 lines and added 0.3.0-rc.1; 0.9.2 added rc.2 / rc.3; the
-//     0.9.3 development branch adds rc.4 without changing the package identity);
+//   - the released 0.9.2 stable facts stay historical (package identity 0.9.2 when
+//     it was cut, license MITNC-1.0, eight Hosts); this unreleased 0.9.3 development
+//     candidate carries tracked package identity 0.9.3 and the exact nine-Host union
+//     (0.9.1-rc.3 dropped the 0.2.0 and 0.2.1 lines and added 0.3.0-rc.1; 0.9.2
+//     added rc.2 / rc.3; 0.9.3 adds rc.4 without publishing or tagging);
 //   - the immutable published 0.9.1 stable release, its exact GitHub/npm
 //     readback evidence, and the published 0.9.0 release evidence;
 //   - 0.8.6 and 0.9.0-rc.1 as historical, never current; 0.9.0 as previous stable;
@@ -55,6 +57,7 @@ const HISTORICAL_8_UNION = HOSTS.filter(host => host !== '0.3.0-rc.4').join(' ||
 // not the nine-version window this candidate declares.
 const HISTORICAL_HOSTS = [...DROPPED_HOSTS, ...HOSTS.filter(host => host.startsWith('0.2.2'))];
 const RELEASE = '0.9.2';
+const DEV_IDENTITY = '0.9.3';
 const STABLE_DATE = '2026-12-21';
 const RC = '0.9.2-rc.1';
 const RC_DATE = '2026-12-20';
@@ -158,18 +161,20 @@ const EN_092_DISCLOSURE =
 const LICENSE_SHA256 =
   '3604cc73ccb1f5f316f94df35fef7adb4b4f8b73faa94071f18368139a474101';
 
-test('package identity is the 0.9.2 stable release with nine Hosts and MITNC-1.0 license', () => {
+test('package identity is the unreleased 0.9.3 development candidate with nine Hosts and MITNC-1.0 license', () => {
   const pkg = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
   const license = read('LICENSE');
 
-  assert.equal(pkg.version, RELEASE, `package.json must identify the ${RELEASE} stable release`);
-  assert.equal(lock.version, RELEASE, 'package-lock.json root version must match the package');
+  assert.equal(pkg.version, DEV_IDENTITY, `package.json must identify the unreleased ${DEV_IDENTITY} development candidate`);
+  assert.equal(lock.version, DEV_IDENTITY, 'package-lock.json root version must match the package');
   assert.equal(
     lock.packages['']?.version,
-    RELEASE,
+    DEV_IDENTITY,
     'package-lock.json packages[""].version must match the package',
   );
+  assert.notEqual(pkg.version, RELEASE,
+    `the published ${RELEASE} stable must not remain the unreleased development package identity`);
   assert.notEqual(pkg.version, RC,
     `the published ${RC} prerelease must not remain the package identity`);
   assert.notEqual(pkg.version, PREVIOUS_STABLE,

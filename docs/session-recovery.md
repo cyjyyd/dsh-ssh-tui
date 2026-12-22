@@ -1,22 +1,31 @@
 # 会话恢复状态（0.9.2 稳定版线）
 
-本文档说明 0.9.2 线在 Picker 与恢复启动状态中引入的会话恢复分类。它只改变**恢复体验
-与提示**：不改变锁协议、idle-exit、Host 生命周期、诊断格式或 Host 兼容窗口。本仓库
-tracked package identity 已于 2026-12-21 随 `0.9.2` 稳定版转正为 `0.9.2`（来源是
-`release/relay-0.9.2-stable`，从已发布预发布 `0.9.2-rc.1` 转正；`0.9.2-rc.1` 于
-2026-12-20 发布为 GitHub Pre-release 与 npm `next`，是已发布预发布历史；此前 `0.9.2`
-开发候选身份从未发布）。当前已发布 Stable 是 `0.9.2`（2026-12-21，`latest` = `0.9.2`，
-`next` 保留 `0.9.2-rc.1`）；`0.9.1` 是上一 Stable（2026-12-15，六条精确 Host），
-`0.9.0` 与 `0.9.1-rc.1` / `rc.2` / `rc.3` 是已发布历史。旧 Windows 真机手工验收候选
-tarball 的 `0.9.2` 标注是历史本地候选，不是本版产物，也未改名/重打（见
-[windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)）；Windows 结果仍待验证，本轮
-不重测 Windows。
+本文档说明 0.9.2 线在 Picker 与恢复启动状态中引入的会话恢复分类，并记录 0.9.3 开发线的
+F1–F5 收口。恢复分类只改变**恢复体验与提示**：不改变锁协议、idle-exit、Host 生命周期、
+诊断格式或 Host 兼容窗口。已发布 `0.9.2` 于 2026-12-21 从 `0.9.2-rc.1` 转正
+（`0.9.2-rc.1` 于 2026-12-20 发布为 GitHub Pre-release 与 npm `next`，是已发布预发布
+历史；此前 `0.9.2` 开发候选身份从未发布）。当前已发布 Stable 仍是 `0.9.2`（2026-12-21，
+`latest` = `0.9.2`，`next` 保留 `0.9.2-rc.1`）；`0.9.1` 是上一 Stable（2026-12-15，
+六条精确 Host），`0.9.0` 与 `0.9.1-rc.1` / `rc.2` / `rc.3` 是已发布历史。**本开发分支
+（`release/relay-0.9.3-dev`，未发布）的 tracked package identity 为 `0.9.3`**（仅表示
+未发布开发候选；不创建 tag / GitHub Release / npm 版本，不改 dist-tag，不合并 `main`）。
+旧 Windows 真机手工验收候选 tarball 的 `0.9.2` 标注是历史本地候选，不是本版产物，也
+未改名/重打（见 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)）；真机
+Windows Terminal SSH 长任务结果仍待验证，本轮不重测 Windows。
+
+> **0.9.3 开发线 F4–F5 候选冻结收口（2026-12-22，`RELAY-093-F4-F5`，未发布 / 非发布授权）**：
+> 新增 F4 可选后台生命周期通知（`/notify events completed failed waiting`，默认全关、显式
+> opt-in、F1 只读状态模型、同 turn/同状态去重、最小脱敏载荷、异步且失败只记录可观测、不
+> 影响回合/UI/连接）；统一 tracked package identity 为未发布候选 `0.9.3`；`latest`/`next`
+> 保持 `0.9.2` / `0.9.2-rc.1` 不变；文档补齐 exact Host/peer/Cordis 矩阵、状态/通知条款
+> 与 Windows Terminal SSH vs 原生 ConPTY 验收边界；真实 `--picker-enter` probe 保留。详见
+> 文末「0.9.3 F4–F5 通知与候选冻结准备」。
 
 > **0.9.3 开发线 F1–F3 只读会话状态（2026-12-22，`RELAY-093-F1-F2-F3`，未发布）**：
 > 在既有四种 Picker 恢复状态之外新增独立的只读 Host 状态基座、Picker 状态徽标与
-> `/status` 详情段。不改 package identity（仍 `0.9.2`），不创建 tag / GitHub Release /
-> npm 版本，不改 dist-tag，不合并 `main`，不包含 F4 通知、F5 全量收口或 0.10 外部 API。
-> 详见文末「0.9.3 F1–F3 只读会话状态」。
+> `/status` 详情段。当时未改 package identity（仍已发布 `0.9.2`；F5 起统一为未发布候选
+> `0.9.3`），不创建 tag / GitHub Release / npm 版本，不改 dist-tag，不合并 `main`，当时
+> 不包含 F4 通知、F5 全量收口或 0.10 外部 API。详见文末「0.9.3 F1–F3 只读会话状态」。
 
 ## 1. 四种 Picker 状态
 
@@ -87,6 +96,60 @@ tarball 的 `0.9.2` 标注是历史本地候选，不是本版产物，也未改
 | `0.3.0-rc.2` | **已实测**（2026-12-16，Linux：`dsh@0.3.0-rc.2` + Node v24.24.0 安装当时开发候选 0.9.2 tarball，PTY 驱动 Picker 三态见 §5） | **待验证 / NOT_MEASURED** |
 | `0.3.0-rc.3` | **已实测**（2026-12-17，Linux：`dsh@0.3.0-rc.3` + Node v24.24.0 安装当时开发候选 0.9.2 tarball，PTY 验证卡片折叠与恢复三态见 §5） | **待验证 / NOT_MEASURED** |
 | `0.3.0-rc.4` | **已实测**（2026-12-22，Linux：rc.4 strict install 单一 Cordis、packed artifact smoke、unmodified-pack 与 drop probe 均通过，见 §6） | **待验证 / NOT_MEASURED** |
+
+**精确 Host / Node / Cordis / peer 兼容矩阵（本开发分支 `0.9.3`，未发布）**：
+
+| Host 精确版本 | Host Node engines | Cordis 根 / plugin include+loader+group / timer | `schemastery` | 声明 |
+|---|---|---|---|---|
+| `0.2.2-rc.1` | `>=24.9.0` | `4.1.0` / `1.1.0` / `1.2.0` | `3.19.0` | 兼容（已发布 `0.9.2` 的八条历史范围） |
+| `0.2.2-rc.2` | `>=24.9.0` | `4.1.0` / `1.1.0` / `1.2.0` | `3.19.0` | 兼容（同上） |
+| `0.2.2-rc.3` | `>=24.9.0` | `4.1.0` / `1.1.0` / `1.2.0` | `3.19.0` | 兼容（同上） |
+| `0.2.2-rc.4` | `>=24.9.0` | `4.1.0` / `1.1.0` / `1.2.0` | `3.19.0` | 兼容（同上） |
+| `0.2.2-rc.5` | `>=24.9.0` | `4.1.0` / `1.1.0` / `1.2.0` | `3.19.0` | 兼容 + **默认开发线**（manifest 与 lock 提交此线） |
+| `0.3.0-rc.1` | `^24.22.3 || >=26.13.1` | `4.2.0` / `1.2.0` / `1.3.0` | `3.20.0` | 兼容（已发布 `0.9.1`/`0.9.2` 范围） |
+| `0.3.0-rc.2` | `^24.22.3 || >=26.13.1` | `4.2.0` / `1.2.0` / `1.3.0` | `3.20.0` | 兼容（已发布 `0.9.2` 范围） |
+| `0.3.0-rc.3` | `^24.22.3 || >=26.13.1` | `4.2.1` / `1.2.1` / `1.3.1` | `3.20.1` | 兼容（已发布 `0.9.2` 范围） |
+| `0.3.0-rc.4` | `^24.22.3 || >=26.13.1` | `4.2.1` / `1.2.1` / `1.3.1` | `3.20.1` | 兼容（本开发分支新增，未发布） |
+
+插件根依赖：`@deepseek-ai/schemastery 3.19.0`（默认线）与 `commander ^14.0.0 || ^15.0.0`；
+根 peer `@deepseek-ai/cordis` 为 `4.1.0 || 4.2.0 || 4.2.1`。15 个 `@deepseek-ai/dsh-*` peer
+（`dsh-agent`、`dsh-agent-default-model`、`dsh-agent-loop`、`dsh-agent-preset`、
+`dsh-agent-preset-registry`、`dsh-cmdline`、`dsh-commands`、`dsh-credentials`、`dsh-llm`、
+`dsh-session`、`dsh-session-persistence`、`dsh-settings`、`dsh-subagent`、
+`dsh-user-approval`、`dsh-user-questions`）与 `dsh.compatibility.dsh` 均为同一九条精确
+并集；`dshReleases` 对九条为 `compatible`、其余 25 条历史线显式 `incompatible`；profile
+仅 `tui`。Host 线之外（例如 0.3.0 未列出的 alpha/rc）为 `NOT_ADMITTED`，不得用 `--force`
+或 `--legacy-peer-deps` 绕过。packed unmodified-host 门校验单一 Cordis 副本
+（`copies=1`，version 与 host Cordis 一致）。
+
+**Windows Terminal SSH vs 原生 ConPTY 验收边界**：
+- **本机原生 ConPTY**：在 Windows Terminal / PowerShell 直接运行 `dsh --profile tui`，Host
+  走隐藏 PowerShell + ConPTY + 命名管道；CI `test-windows` 九条 leg 运行于 GitHub Windows
+  runner 的原生 ConPTY（单元套件、packed-artifact smoke、unmodified-pack 单 Cordis、真实
+  PTY 探针含 `--busy` / `--picker-enter` / `--picker` 等），该 runner 是测试基础设施，不
+  构成 Windows Server 支持。
+- **Windows Terminal 经 SSH 到远端**：`ssh host` 后在 Linux Host 上运行 `dsh --profile tui`，
+  远端走 Linux PTY + SSH relay，Windows Terminal 只承担客户端终端能力；不经过本机 ConPTY/
+  隐藏 PowerShell/Host 命名管道，因此 Linux PTY + CI 原生 ConPTY 都不能替代这条真机长任务
+  验收。
+- **真机 Windows Terminal SSH 长任务验收清单**（状态 **NOT_MEASURED**，由 Owner 在私人
+  Windows 上执行，见最终候选冻结报告）：
+  1. Windows 10/11 桌面 + Windows Terminal，`ssh` 到远端 Linux 主机，确认远端 `dsh --version`
+     为声明窗口内精确 Host（默认 `0.2.2-rc.5` 或九条之一），安装/解压本次候选 tarball；
+  2. 发起长任务（多步 reasoning + 工具 + 子代理），中途改变窗口大小、最小化/还原，确认无
+     乱码/错位/卡死，状态行与 `/status` 的任务/回合状态合理；
+  3. 配置 `/notify events completed failed waiting` 与测试目标（隔离 home、测试邮箱/命令），
+     保持无人接入（关闭窗口但 Host 保留），让长任务完成/失败/进入等待，确认只收到一次对应
+     事件、内容无提示词/工具参数/路径/凭据，`/notify` 可见结果；重连后不重发旧事实，新事件
+     仍通知；
+  4. 中断 SSH（或关闭窗口）后重新 `dsh --profile tui --resume`，走真实 Picker Enter 接回
+     同一存活 Host，确认锁 `attached`、转录恢复、`/status` 正常；另测 Host 重启后仅历史与
+     身份/健康未核实待确认；
+  5. 记录实际终端/Windows 版本、Host 版本、日期、观察结果（PASS/FAIL/待验证），失败附
+     最小日志（不要上传密钥/完整 env/未脱敏路径）。
+- **既有 OPEN 问题**：Windows 首存间歇（rc.4 artifact `17539394800`、rc.2/rc.4 job
+  `157662228613`、rc.5 job `157674094398`）继续登记 **OPEN**，本候选未声称已修或已证实
+  HMR 根因；Escape timer 120ms 等其他旧异常保留单独失败证据。
 
 Windows ConPTY 的恢复行为（尤其是 PowerShell 身份探针不可用时的 **待确认** 路径、命名
 管道与 ConPTY 拆窗后的重连）**不能用 Linux PTY、mock 或本文件替代实测**；本地结果不构成
@@ -324,3 +387,25 @@ Windows 通过结论。CI 声明矩阵在本开发分支为 Linux 九条 + Windo
 - **Windows ConPTY**：本机无 Windows；Linux PTY 与单元测试不构成 Windows 通过结论，
   由精确候选 SHA 的 CI `test-windows` 各 leg 运行同一 `--busy` 与 `--picker-enter`
   脚本覆盖。
+
+### 0.9.3 F4–F5 通知与候选冻结准备（2026-12-22，RELAY-093-F4-F5）
+
+- **版本身份**：`package.json` / `package-lock.json` 根版本为未发布开发候选 `0.9.3`；不创建
+  tag / GitHub Release / npm 版本，不改 dist-tag，不合并 `main`；已发布 Stable `0.9.2` 的
+  `latest` = `0.9.2`、`next` = `0.9.2-rc.1` 与全部历史发布记录不变。精确候选 SHA/tree、
+  pack tarball hash + 文件数、各 leg/run、失败日志与已验证范围记录在
+  `.dispatch/RELAY-093-F4-F5-REPORT.md` 与 Draft PR #138。
+- **F4 通知**：`/notify events [completed failed waiting|off]` 显式 opt-in，三类事件默认关闭；
+  旧配置/旧 question 通知与 `.waiting` marker 保留；事件基于 F1 只读模型、后台触发、同
+  turn/同状态去重（轮询/重复事件/重连/历史重放不重发）；最小脱敏载荷只含稳定标识/状态/时间/
+  计数；异步发送、失败只记录 stderr 与 `/notify` 状态，不影响回合/UI/连接；无内置 Slack/邮件
+  服务、无公网入口、无自动审批、无第二 writer。schema 补齐 notify/SMTP/事件 live fields 以
+  支持旧 `settings.yaml` 迁移；缺字段默认关闭。详见 `docs/remote-ops.md` §3.1–3.2。
+- **F5 文档/边界**：README 中英、CHANGELOG、release 文档、exact Host/peer/Cordis 矩阵、状态
+  与通知条款、Windows Terminal SSH vs 原生 ConPTY 验收边界已同步；真实 Picker Enter probe
+  `node scripts/tui-mock-probe.mjs --picker-enter` 保留在隔离探针 lane，不以 direct resume 或
+  `stepPicker` 逻辑覆盖替代。
+- **覆盖**：`tests/notify-lifecycle.test.mjs`（7 tests）+ `tests/helpers.test.mjs` rollback
+  专项；默认线全量 `npm test` 2211 tests / 2196 pass / 0 fail / 15 skipped；`typecheck` 与
+  `freeze` 通过；rc.4 隔离线全量、严格 pack/unmodified-host 单 Cordis、真实 PTY probe 与
+  full 19-leg Linux+Windows ConPTY CI 结果见最终报告与 PR #138（本文件不预写未完成的 CI 结论）。

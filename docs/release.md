@@ -2,15 +2,35 @@
 
 > 本文件是**规则**，不是建议。任何自动化助手、脚本或维护者在发版前都必须先读它。
 
+> **0.9.3 开发线 F4–F5 候选冻结收口（2026-12-22，`RELAY-093-F4-F5`，未发布 / 未获发布授权）**：
+> 本单只做 F4 可选后台生命周期通知（`/notify events completed failed waiting`，默认全关、显式 opt-in；
+> 复用 F1 只读状态模型、同 turn/同状态去重、最小脱敏字段、异步发送且失败只记录可观测、不影响回合/UI/连接；
+> 保留旧 question 通知/配置语义与迁移兼容）与 F5 文档/兼容矩阵/候选冻结准备；同时补 system reminder
+> followup 抛错回滚的缺失覆盖。**版本身份**：`package.json` / `package-lock.json` 根版本统一为
+> `0.9.3`（未发布开发候选；**不是**已发布版本，不创建 tag / GitHub Release / npm 版本，不改 dist-tag，
+> 不合并 `main`，不切生产）。已发布 Stable 仍为 `0.9.2`，npm `latest` = `0.9.2`、`next` = `0.9.2-rc.1`
+> 均保持不变；`0.9.2` 的历史包/标签/发布记录不改写，旧 Windows 手工候选 tarball 保持历史。精确
+> Host/peer/Cordis 兼容矩阵、状态与通知条款、Windows Terminal SSH vs 原生 ConPTY 验收边界见
+> [release-notes-0.9.3.md](release-notes-0.9.3.md)、[session-recovery.md](session-recovery.md)、
+> [windows.md](windows.md)；真实 Picker Enter probe（`--picker-enter`）保留，不以 direct resume 等价替代。
+> 完整验证门槛：local default + rc.4 全量测试、`npm run typecheck`、`npm run freeze`、严格 pack +
+> unmodified host 单 Cordis、真实 PTY probe、full 19-leg Linux+Windows ConPTY CI（保留 CI-PERF 与既有门禁）；
+> 精确候选 SHA/tree/pack hash+文件数/各 leg run/失败日志/已验证范围/真人 Windows Terminal SSH 长任务
+> 验收清单记录在 `.dispatch/RELAY-093-F4-F5-REPORT.md` 与 Draft PR #138。**非发布授权**；最终停
+> `READY_FOR_093_OWNER_FREEZE_REVIEW`。既有 Windows 首存间歇（rc.4 artifact `17539394800`、rc.2/rc.4 job
+> `157662228613`、rc.5 job `157674094398`）登记 **OPEN**，不声称已修或已证实 HMR 根因；Escape timer
+> 等旧异常证据单独保留。
+
 > **0.9.3 开发线 F1–F3 只读会话状态（2026-12-22，`RELAY-093-F1-F2-F3`，未发布 / 未冻结）**：
 > 新增纯只读 Host 状态基座（`FRAME_STATUS_QUERY=13` / `FRAME_STATUS_REPLY=14`，协议 v1，
 > 增量兼容；不写文件/不清锁/不接管/不唤醒模型）、Picker 独立状态徽标（保留原四种恢复
 > 状态/接管确认/排序筛选分页按键，不把历史当在线）与 `/status` 详情段（任务/回合状态、
 > 开始时间、耗时、lastActivity/pending/subagents、状态来源/信任层级；旧 Host/缺字段准确
-> `unknown`，不伪造百分比）。不改 package identity（仍 `0.9.2`），不创建 tag / GitHub
-> Release / npm 版本，不改 dist-tag，不合并 `main`，不包含 F4 通知、F5 全量收口或 0.10
-> 外部 API。行为与验证边界见 [session-recovery.md](session-recovery.md)；完整 19-leg CI
-> 由精确候选 SHA 的 Draft PR #138 run 记录，Windows ConPTY 本地仍为 NOT_MEASURED。
+> `unknown`，不伪造百分比）。当时未改 package identity（仍已发布 `0.9.2`），不创建 tag /
+> GitHub Release / npm 版本，不改 dist-tag，不合并 `main`，不包含 F4 通知、F5 全量收口或
+> 0.10 外部 API；F5 起本开发分支统一为未发布候选身份 `0.9.3`（见顶部，仍未发布）。
+> 行为与验证边界见 [session-recovery.md](session-recovery.md)；完整 19-leg CI 由精确候选
+> SHA 的 Draft PR #138 run 记录，Windows ConPTY 本地仍为 NOT_MEASURED。
 
 > **0.9.3 开发线 C0 兼容补丁（2026-12-22，未发布 / 未冻结）**：新增第 9 条精确 Host
 > `@deepseek-ai/dsh@0.3.0-rc.4`（上游 tag `dsh-v0.3.0-rc.4`，commit
