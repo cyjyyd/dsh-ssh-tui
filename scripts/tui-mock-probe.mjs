@@ -450,6 +450,25 @@ async function runBusyDrop({ pty, CLI, env, home, sessionId, firstWindow, crash,
     }
   }
 
+  // Windows ConPTY can take a moment to tear the old relay socket down after
+  // the console closes. Wait until the Host itself has observed the drop (the
+  // lock stops saying `attached`) before the picker/reconnect window starts;
+  // otherwise a fast reconnect can replace a still-claimed display without the
+  // Host ever recording the gap the reconnect notice reports.
+  if (bootstrapped && survived) {
+    const detachDeadline = Date.now() + 10_000
+    let observed = false
+    while (Date.now() < detachDeadline) {
+      const held = (await readLock(sessionId, home))?.lock
+      if (held === undefined || held.state !== 'attached') {
+        observed = true
+        break
+      }
+      await delay(100)
+    }
+    console.log(`host detach observed: ${observed ? 'yes' : 'no (lock still attached)'}`)
+  }
+
   // On the keep-alive path, come back through the real launch picker first:
   // the F2 status badge must say the same Host is busy-detached while the turn
   // is still running, without replacing the existing recovery state/action.
@@ -487,11 +506,17 @@ async function runBusyDrop({ pty, CLI, env, home, sessionId, firstWindow, crash,
         plain(secondOutput).includes(`可重新接入 · pid ${lockPid}`),
         'the F1 recovery note must stay independent of the new status badge',
       )
+      await delay(150)
       second.write('\r')
       // The Host is still there, so this window re-attaches to the process that
       // kept working: it reports the gap, and the turn that finished meanwhile is
       // in the transcript it repaints.
-      await waitFor(() => plain(secondOutput).includes('已重连 1 次'), 30_000, 'the reconnect notice')
+      try {
+        await waitFor(() => plain(secondOutput).includes('已重连 1 次'), 30_000, 'the reconnect notice')
+      } catch (error) {
+        console.error(`--- picker/reconnect window output so far ---\n${plain(secondOutput).slice(-4000)}`)
+        throw error
+      }
       check(plain(secondOutput).includes('已重连 1 次'), 'the resumed window must say the user was away')
       check(
         plain(secondOutput).includes('BUSY-STREAM'),
