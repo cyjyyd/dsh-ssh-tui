@@ -750,9 +750,14 @@ test('a saved wizard paints the workspace before the profile-reload transaction 
     events.push('paint')
     paint()
   }
+  const flush = tui.flushSavedDisplay.bind(tui)
+  tui.flushSavedDisplay = async () => {
+    events.push('flush')
+    await flush()
+  }
   await tui.onboardDone(t('onboard.officialDone', { model: 'deepseek-v4-pro' }))
-  assert.deepEqual(events, ['transaction', 'repair', 'paint', 'released'],
-    'the repair and the paint both happen before HMR is released')
+  assert.deepEqual(events, ['transaction', 'repair', 'paint', 'flush', 'released'],
+    'the repair, the paint and the display flush all happen before HMR is released')
   assert.equal(tui.screen, undefined, 'the setup Screen is gone in the same transaction')
   assert.ok(tui.rows.some(row => String(row.text ?? '').includes('配置完成')),
     'the confirmation is a transcript row, not a frame the release can wipe')

@@ -407,7 +407,7 @@ export function apply(ctx: Context, config: Config): void {
         zombie: (sessionId, pid) => t('attach.zombie', { session: sessionId, pid }),
         attached: (sessionId, pid) => t('attach.attached', { session: sessionId, pid }),
       },
-      debug: process.env.DSH_TUI_DEBUG === '1',
+      debug: process.env.DSH_TUI_DEBUG === '1' || (process.env.PROBE_HOME ?? '') !== '',
     })
     const attachExisting = attacher.attachExisting
     const spawnHostAndRelay = attacher.attachOrSpawn
