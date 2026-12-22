@@ -56,7 +56,7 @@ function sourceFiles() {
     for (const entry of readdirSync(directory)) {
       const path = join(directory, entry)
       if (statSync(path).isDirectory()) walk(path)
-      else if (path.endsWith('.ts')) out.push([relative(ROOT, path), readFileSync(path, 'utf8')])
+      else if (path.endsWith('.ts')) out.push([relative(ROOT, path), readFileSync(path, 'utf8').replace(/\r\n/gu, '\n')])
     }
   }
   walk(SRC)

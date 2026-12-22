@@ -11,7 +11,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const PROTECTED_ENTRY_IDS = new Set(['ui-settings-plugin-inventory', 'dsh-safe-plugin-manager'])
 
 test('bundle patch is additive and does not impersonate @deepseek-ai', async () => {
-  const patch = await readFile(join(root, 'cordis.patch.yml'), 'utf8')
+  const patch = (await readFile(join(root, 'cordis.patch.yml'), 'utf8')).replace(/\r\n/gu, '\n')
   const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
 
   assert.equal(manifest.dsh?.bundle?.patch, './cordis.patch.yml')

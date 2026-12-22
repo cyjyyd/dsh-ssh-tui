@@ -239,6 +239,13 @@ jobs:
         dsh: ["0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5", "0.3.0-rc.1"]
     steps:
       - uses: actions/checkout@v4
+        env:
+          # Auxiliary to `.gitattributes`: keep the Windows working tree on LF
+          # even if a future attributes rule is missed. Identity tests still
+          # hash LF-normalized LICENSE bytes, so this is not the only defense.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: "false"
       - uses: actions/setup-node@v4
         with:
           node-version: 24

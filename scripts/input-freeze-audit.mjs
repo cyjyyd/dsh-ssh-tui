@@ -160,7 +160,7 @@ const HISTORY_GUARD_METHOD = 'leaveHistoryBrowse'
  */
 const posix = path => path.split(sep).join('/')
 
-const read = path => readFileSync(`${ROOT}${posix(path)}`, 'utf8')
+const read = path => readFileSync(`${ROOT}${posix(path)}`, 'utf8').replace(/\r\n/gu, '\n')
 
 /**
  * The same text with comments blanked out, offsets and line count preserved.
