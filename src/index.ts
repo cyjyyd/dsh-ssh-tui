@@ -11,7 +11,7 @@ import { errorChain, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { Context } from '@deepseek-ai/cordis'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { appendFileSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import yaml from 'js-yaml'
@@ -362,14 +362,33 @@ export function apply(ctx: Context, config: Config): void {
     const exitLauncher = createLauncherExit({
       appExit: () => ctx.get('appExit'),
     })
+    const launchTracePath = process.env.DSH_TUI_LAUNCH_TRACE
+    const traceLaunch = (event: string, detail = ''): void => {
+      if (launchTracePath === undefined || launchTracePath === '') return
+      try {
+        appendFileSync(launchTracePath, `${Date.now()} ${process.pid} ${event}${detail === '' ? '' : ` ${detail}`}\n`)
+      } catch {
+        // Diagnostics must never affect launch behaviour.
+      }
+    }
     const attacher = createAttacher({
-      relay: (sock, seed, announce) => runDisplayRelay(sock, {
-        ...(seed === '' ? {} : { seed }),
-        // Line mode has no status line to erase, and the erase sequence is the
-        // one piece of cursor control the launcher still emitted.
-        ...(announce && !lineModeEnabled() ? { announce: true } : {}),
-      }),
-      quiet: () => { quietTerminalInput() },
+      relay: async (sock, seed, announce) => {
+        traceLaunch('relay-start', sock)
+        try {
+          const result = await runDisplayRelay(sock, {
+            ...(seed === '' ? {} : { seed }),
+            // Line mode has no status line to erase, and the erase sequence is the
+            // one piece of cursor control the launcher still emitted.
+            ...(announce && !lineModeEnabled() ? { announce: true } : {}),
+          })
+          traceLaunch('relay-end', result.reason)
+          return result
+        } catch (error) {
+          traceLaunch('relay-error', error instanceof Error ? `${error.name}: ${error.message}` : String(error))
+          throw error
+        }
+      },
+      quiet: () => { traceLaunch('quiet'); quietTerminalInput() },
       beginCapture: () => { inputCapture = captureTerminalInput() },
       endCapture: () => {
         const capture = inputCapture
@@ -395,9 +414,13 @@ export function apply(ctx: Context, config: Config): void {
       },
       spawnHost: (sessionId: string, options?: { ambiguousWide?: boolean }) => spawnDetachedHost(sessionId, process.platform, options ?? {}),
       waitForDisplaySock: async spawned => {
+        traceLaunch('wait-display-sock', spawned.sock)
         await waitForDisplaySock(spawned.sock, HOST_START_TIMEOUT_MS, spawned.pid, spawned.errFile, spawned.exitWatch)
       },
-      report: message => { process.stderr.write(`${message}\n`) },
+      report: message => {
+        traceLaunch('report', message)
+        process.stderr.write(`${message}\n`)
+      },
       exit: exitLauncher,
       messages: {
         connecting: sessionId => t('attach.connecting', { session: sessionId }),
@@ -756,7 +779,9 @@ export function apply(ctx: Context, config: Config): void {
     let bootingSessionId = config.sessionId
     const boot = async (): Promise<void> => {
       if (config.resumePicker === true) {
+        traceLaunch('boot-picker-start')
         const picked = await showSessionPicker(ctx, config.color !== false, pickerAbort.signal)
+        traceLaunch('picker-resolved', picked === null ? 'null' : JSON.stringify(picked))
         if (disposed) return
         if (picked === null) {
           // Esc from the picker: drain the cursor reply the launcher's probe
@@ -770,7 +795,14 @@ export function apply(ctx: Context, config: Config): void {
         }
         if (picked.kind === 'attach') {
           bootingSessionId = picked.id
-          await attachExisting(picked.id, picked.sock, true, { announce: true })
+          traceLaunch('attach-existing-start', picked.sock)
+          try {
+            await attachExisting(picked.id, picked.sock, true, { announce: true })
+            traceLaunch('attach-existing-returned')
+          } catch (error) {
+            traceLaunch('attach-existing-error', error instanceof Error ? `${error.name}: ${error.message}` : String(error))
+            throw error
+          }
           return
         }
         if (picked.kind === 'resume') {
@@ -798,6 +830,7 @@ export function apply(ctx: Context, config: Config): void {
       const detail = error instanceof Error && error.name === 'SessionLockHeldError'
         ? error.message
         : errorChain(error)
+      traceLaunch('boot-catch', detail)
       process.stderr.write(`dsh-ssh-tui: session "${bootingSessionId}" failed to start:\n${detail}\n`)
       const hint = copyTrapHint(detail)
       if (hint !== undefined) process.stderr.write(`${hint}\n`)

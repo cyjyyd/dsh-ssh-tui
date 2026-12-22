@@ -769,12 +769,15 @@ export async function showSessionPicker(
       signal?.removeEventListener('abort', onAbort)
       stdin.removeListener('data', onData)
       stdout.removeListener('resize', onResize)
+      trace('cleanup-listeners-removed')
       try {
         stdin.setRawMode(false)
       } catch {
         // The stream may already be closed during shutdown; restoring is best-effort.
       }
+      trace('cleanup-raw-off')
       stdin.pause()
+      trace('cleanup-paused')
       try {
         // Unconditional for the same reason as the TUI teardown: a leave that is
         // skipped strands the screen, a leave that was not needed is ignored.
@@ -782,6 +785,7 @@ export async function showSessionPicker(
       } catch {
         // The TTY may already be gone (EPIPE/ERR_STREAM_DESTROYED).
       }
+      trace('cleanup-resolve')
       resolve(result)
     }
     const onAbort = (): void => {

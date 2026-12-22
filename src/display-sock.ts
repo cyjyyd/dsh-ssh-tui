@@ -31,7 +31,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { createHash } from 'node:crypto'
 import { createConnection, createServer, type Server, type Socket } from 'node:net'
 import { mkdir, readFile, unlink } from 'node:fs/promises'
-import { closeSync, constants as fsConstants, mkdirSync, openSync, readFileSync, rmSync } from 'node:fs'
+import { appendFileSync, closeSync, constants as fsConstants, mkdirSync, openSync, readFileSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import {
   INPUT_HOLD_MS,
@@ -1656,6 +1656,15 @@ export async function runDisplayRelay(
   const stdin = options.stdin ?? process.stdin
   const stdout = options.stdout ?? process.stdout
   const signals = options.signals ?? process
+  const launchTracePath = process.env.DSH_TUI_LAUNCH_TRACE
+  const traceRelay = (event: string, detail = ''): void => {
+    if (launchTracePath === undefined || launchTracePath === '') return
+    try {
+      appendFileSync(launchTracePath, `${Date.now()} ${process.pid} ${event}${detail === '' ? '' : ` ${detail}`}\n`)
+    } catch {
+      // Diagnostics must never affect the relay.
+    }
+  }
   // The relay and the Host must agree on the screen: both ask the capability
   // table, so a console without an alternate screen never gets half of one.
   const useAltScreen = terminalCapabilities().alternateScreen
@@ -1730,6 +1739,7 @@ export async function runDisplayRelay(
     const finish = (reason: RelayResult['reason']): void => {
       if (settled) return
       settled = true
+      traceRelay('relay-finish', reason)
       note(`settling: ${reason}`)
       void releaseTerminal().then(() => {
         cleanup()
@@ -1740,6 +1750,7 @@ export async function runDisplayRelay(
     const fail = (error: unknown): void => {
       if (settled) return
       settled = true
+      traceRelay('relay-fail', error instanceof Error ? `${error.name}: ${error.message}` : String(error))
       note(`failed: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`)
       void releaseTerminal().then(() => {
         cleanup()
@@ -2047,6 +2058,7 @@ export async function runDisplayRelay(
       fail(error)
     })
     socket.on('connect', () => {
+      traceRelay('relay-socket-connect')
       void (async () => {
         try {
           // Optional: a pipe parent (`DSH_TUI_DISPLAY=stdio`) has no line
@@ -2077,6 +2089,7 @@ export async function runDisplayRelay(
           // repaint, and a request queued behind that burst measures the
           // repaint (1900 ms) instead of the link (50 ms).
           const rtt = await pump.measure()
+          traceRelay('relay-rtt', String(rtt))
           if (settled) return
           // The baseline a liveness check is compared against: a terminal that
           // answered once and is silent later is gone, one that never answered
@@ -2096,6 +2109,7 @@ export async function runDisplayRelay(
             encodeResize(columns, rows),
             encodeRtt(rtt),
           ]))
+          traceRelay('relay-hello-sent', `${columns}x${rows}`)
           live = true
           // Measure what this terminal does with `①` and friends, now that the
           // pump is running and the reply will be swallowed rather than echoed.

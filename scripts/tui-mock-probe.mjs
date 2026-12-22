@@ -703,7 +703,12 @@ async function runPickerEnter({ pty, CLI, env, home, sessionId, firstWindow, che
   check(observed, 'the Host must observe the window detach before the Picker starts')
 
   const tracePath = join(home, 'picker-trace.jsonl')
-  const pickerEnv = { ...env, DSH_TUI_PICKER_TRACE: tracePath }
+  const launchTracePath = join(home, 'launcher-trace.jsonl')
+  const pickerEnv = {
+    ...env,
+    DSH_TUI_PICKER_TRACE: tracePath,
+    DSH_TUI_LAUNCH_TRACE: launchTracePath,
+  }
   const picker = pty.spawn(process.execPath, [CLI, '--profile', 'tui', 'resume'], {
     name: 'xterm-256color',
     cols: 110,
@@ -713,10 +718,34 @@ async function runPickerEnter({ pty, CLI, env, home, sessionId, firstWindow, che
   })
   let pickerOutput = ''
   let lastDataAt = Date.now()
+  let pickerExit
+  picker.onExit(event => { pickerExit = event })
   picker.onData(chunk => {
     pickerOutput += chunk
     lastDataAt = Date.now()
   })
+  const printPickerDiagnostics = async (label) => {
+    console.error(`--- ${label} picker trace ---`)
+    for (const entry of await readPickerTrace(tracePath)) {
+      console.error(`  ${entry.at} ${entry.event}${entry.detail === '' ? '' : ` ${entry.detail}`}`)
+    }
+    console.error(`--- ${label} launcher trace ---`)
+    for (const entry of await readPickerTrace(launchTracePath)) {
+      console.error(`  ${entry.at} ${entry.event}${entry.detail === '' ? '' : ` ${entry.detail}`}`)
+    }
+    const heldNow = (await readLock(sessionId, home))?.lock
+    console.error(`picker process exit: ${JSON.stringify(pickerExit ?? null)}; lock: ${JSON.stringify(heldNow === undefined ? null : { pid: heldNow.pid, state: heldNow.state })}`)
+  }
+  const waitPickerExit = async (timeoutMs) => {
+    if (pickerExit !== undefined) return pickerExit.exitCode
+    return await new Promise(resolve => {
+      const timer = setTimeout(() => resolve(undefined), timeoutMs)
+      picker.onExit(({ exitCode: code }) => {
+        clearTimeout(timer)
+        resolve(code)
+      })
+    })
+  }
   try {
     await waitFor(() => pickerOutput.includes('DeepSeek Harness'), 60_000, 'the picker banner')
     try {
@@ -807,6 +836,7 @@ async function runPickerEnter({ pty, CLI, env, home, sessionId, firstWindow, che
         firstResult = 'attach-timeout'
         console.log(`first picker Enter attempt: cleanup=attach but attach did not settle: ${JSON.stringify({ attached: attached.attached, workspace: attached.workspace, notice: attached.notice })}`)
         console.error(`--- picker window output so far ---\n${plain(pickerOutput).slice(-4000)}`)
+        await printPickerDiagnostics('attach-timeout')
         check(false, 'the first Picker Enter selected the session but did not attach to the same Host')
       }
     } else if (firstResult === 'cleanup') {
@@ -880,20 +910,17 @@ async function runPickerEnter({ pty, CLI, env, home, sessionId, firstWindow, che
       check(finalState.notice, 'the Picker Enter reattach must carry the reconnect notice')
       check(finalState.busyStream, 'the turn that kept running during the gap must be in the repainted transcript')
       console.log(`picker-enter result: same Host pid ${lockPid}, lock state ${finalState.held?.state ?? 'unknown'}, workspace=${finalState.workspace}, notice=${finalState.notice}`)
+      const launchEvents = await readPickerTrace(launchTracePath)
+      console.log(`launcher trace events: ${launchEvents.map(entry => entry.event).join(' -> ')}`)
       if (finalState.attached) {
         picker.write('\x15')
         picker.write('/exit\r')
-        const exitCode = await new Promise(resolve => {
-          const timer = setTimeout(() => resolve(undefined), 15_000)
-          picker.onExit(({ exitCode: code }) => {
-            clearTimeout(timer)
-            resolve(code)
-          })
-        })
+        const exitCode = await waitPickerExit(15_000)
         check(exitCode === 0, `the picker-reattached window must exit on /exit (got ${exitCode ?? 'no exit'})`)
       }
     } else {
       console.error(`--- picker window output so far ---\n${plain(pickerOutput).slice(-4000)}`)
+      await printPickerDiagnostics('picker-enter-failed')
     }
   } catch (error) {
     console.error(`--- picker window output so far ---\n${plain(pickerOutput).slice(-4000)}`)
