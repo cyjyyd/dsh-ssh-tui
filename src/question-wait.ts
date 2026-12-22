@@ -21,6 +21,12 @@ import { basename, dirname, join } from 'node:path'
 import { sessionErrPath, sessionSockDir } from './display-sock.js'
 import { t } from './i18n/index.js'
 import { restrictPathToUser } from './platform.js'
+import {
+  lifecycleNotifyEnv,
+  lifecycleNotifyMessage,
+  type NotifyEventContext,
+  type NotifyOutcome,
+} from './lifecycle-notify.js'
 
 /** How long a notify command may run before it is killed. It must not stall the turn. */
 const NOTIFY_TIMEOUT_MS = 10_000
@@ -389,33 +395,75 @@ export function wecomPayload(context: NotifyContext): string {
  * can be either `mail` (reads stdin) or anything that reads the variables. The
  * command runs through a shell because it is a shell command by nature — the
  * user wrote it as one — and the platform's own shell, so a Windows host uses
- * `cmd`. Nothing it prints or fails with comes back: a notification that errors
- * must not surface in the transcript or delay the question.
+ * `cmd`. Its stdout/stderr never reach the transcript; its outcome is returned
+ * (never thrown) so the TUI can record a failure without affecting the wait,
+ * turn, UI or connection.
  * @param command - the configured command.
  * @param context - the question being announced.
  * @param deps - injectable process spawn and clock, for tests.
- * @returns once the command has exited, timed out, or failed to start.
+ * @returns outcome once the command has exited, timed out, or failed to start.
  */
 export async function runNotify(
   command: string,
   context: NotifyContext,
   deps: { spawnFn?: typeof spawn; platform?: NodeJS.Platform; timeoutMs?: number } = {},
-): Promise<void> {
-  const spawnFn = deps.spawnFn ?? spawn
+): Promise<NotifyOutcome> {
   const message = notifyMessage(context)
-  const shell = notifyShell(deps.platform)
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
+  const env: Record<string, string> = {
     DSH_TUI_NOTIFY_SESSION: context.sessionId,
     DSH_TUI_NOTIFY_COUNT: String(context.count),
     DSH_TUI_NOTIFY_QUESTION: context.question,
     DSH_TUI_NOTIFY_WAITED_MS: String(Math.max(0, context.waitedMs)),
     DSH_TUI_NOTIFY_RESUME: context.resumeCommand,
     DSH_TUI_NOTIFY_SUBJECT: t('notify.mailSubject'),
-    ...(context.smtpUser === undefined ? {} : { DSH_TUI_NOTIFY_SMTP_USER: context.smtpUser }),
-    ...(context.smtpPassword === undefined ? {} : { DSH_TUI_NOTIFY_SMTP_PASSWORD: context.smtpPassword }),
   }
-  await new Promise<void>(resolve => {
+  if (context.smtpUser !== undefined) env.DSH_TUI_NOTIFY_SMTP_USER = context.smtpUser
+  if (context.smtpPassword !== undefined) env.DSH_TUI_NOTIFY_SMTP_PASSWORD = context.smtpPassword
+  return await spawnNotifyCommand(command, message, env, deps)
+}
+
+/**
+ * Run one lifecycle event notification through the same existing backend.
+ *
+ * The message and environment come from `lifecycle-notify.ts`: only stable
+ * ids/states/times/counts, never prompt/question/error/tool/path content.
+ * @param command - the configured command.
+ * @param context - the lifecycle event being announced.
+ * @param deps - injectable process spawn, platform, timeout and clock.
+ * @returns the outcome, never rejecting.
+ */
+export async function runLifecycleNotify(
+  command: string,
+  context: NotifyEventContext,
+  deps: { spawnFn?: typeof spawn; platform?: NodeJS.Platform; timeoutMs?: number } = {},
+): Promise<NotifyOutcome> {
+  return await spawnNotifyCommand(command, lifecycleNotifyMessage(context), lifecycleNotifyEnv(context), deps)
+}
+
+/**
+ * Spawn one notify command and settle with an outcome instead of throwing.
+ *
+ * The child's stdout/stderr never reach the transcript and are ignored. A spawn
+ * error, stdin error, timeout or non-zero exit becomes `{ ok: false }`; the
+ * timer and all errors are contained here so callers can fire-and-forget.
+ */
+async function spawnNotifyCommand(
+  command: string,
+  message: string,
+  extraEnv: Record<string, string>,
+  deps: { spawnFn?: typeof spawn; platform?: NodeJS.Platform; timeoutMs?: number } = {},
+): Promise<NotifyOutcome> {
+  const spawnFn = deps.spawnFn ?? spawn
+  const shell = notifyShell(deps.platform)
+  // Start from the process env but strip any inherited notify variables, so a
+  // lifecycle event cannot inherit a stale question payload (or vice versa).
+  const env: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined || key.startsWith('DSH_TUI_NOTIFY_')) continue
+    env[key] = value
+  }
+  Object.assign(env, extraEnv)
+  return await new Promise<NotifyOutcome>(resolve => {
     let child: ReturnType<typeof spawn>
     try {
       child = spawnFn(shell.command, [shell.flag, command], {
@@ -425,28 +473,32 @@ export async function runNotify(
         detached: false,
       })
     } catch {
-      resolve()
+      resolve({ ok: false, reason: 'spawn-error' })
       return
     }
     let settled = false
-    const finish = (): void => {
+    const finish = (outcome: NotifyOutcome): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      resolve()
+      resolve(outcome)
     }
     const timer = setTimeout(() => {
       try { child.kill() } catch { /* already gone */ }
-      finish()
+      finish({ ok: false, reason: 'timeout' })
     }, deps.timeoutMs ?? NOTIFY_TIMEOUT_MS)
     timer.unref?.()
-    child.on('error', finish)
-    child.on('exit', finish)
-    child.stdin?.on('error', finish)
+    child.on('error', () => finish({ ok: false, reason: 'spawn-error' }))
+    child.on('exit', (code: number | null) => {
+      finish(code === 0
+        ? { ok: true, reason: 'sent', exitCode: 0 }
+        : { ok: false, reason: 'exit', exitCode: code })
+    })
+    child.stdin?.on('error', () => finish({ ok: false, reason: 'stdin-error' }))
     try {
       child.stdin?.end(message)
     } catch {
-      finish()
+      finish({ ok: false, reason: 'stdin-error' })
     }
   })
 }

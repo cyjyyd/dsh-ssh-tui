@@ -163,6 +163,15 @@ export interface Config {
    * re-sends the whole context, which in a long session is expensive.
    */
   retryProviderAuth?: boolean
+  /** Command for the existing question-wait `/notify` channel (empty = off). */
+  notify?: string
+  /** SMTP account stored beside that command; never part of the command string. */
+  notifySmtpUser?: string
+  notifySmtpPassword?: string
+  /** Explicit opt-in background lifecycle events; missing/false means off. */
+  notifyTurnCompleted?: boolean
+  notifyTurnFailed?: boolean
+  notifyWaitingUser?: boolean
   /**
    * Fail loudly instead of staying inert when there is no terminal.
    *
@@ -195,6 +204,12 @@ interface ConfigFields {
   autoApproval?: string
   idleExit?: number
   retryProviderAuth?: boolean
+  notify?: string
+  notifySmtpUser?: string
+  notifySmtpPassword?: string
+  notifyTurnCompleted?: boolean
+  notifyTurnFailed?: boolean
+  notifyWaitingUser?: boolean
 }
 
 /**
@@ -222,6 +237,12 @@ export const Config: z<ConfigFields> = z.object({
   autoApproval: liveField(z.string()),
   idleExit: liveField(z.number()),
   retryProviderAuth: liveField(z.boolean()),
+  notify: liveField(z.string()),
+  notifySmtpUser: liveField(z.string()),
+  notifySmtpPassword: liveField(z.string()),
+  notifyTurnCompleted: liveField(z.boolean()),
+  notifyTurnFailed: liveField(z.boolean()),
+  notifyWaitingUser: liveField(z.boolean()),
   requireTerminal: z.boolean(),
 })
 

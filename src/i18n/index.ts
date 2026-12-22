@@ -39,6 +39,13 @@ export const UI_LOCALE_SCHEMA = z.object({
    * Empty means off. See `question-wait.ts` for the environment it receives.
    */
   notify: liveField(z.string()),
+  /** SMTP account stored beside the command; never part of the command string. */
+  notifySmtpUser: liveField(z.string()),
+  notifySmtpPassword: liveField(z.string()),
+  /** Explicit opt-in lifecycle events; absent/false means off (0.9.2 default). */
+  notifyTurnCompleted: liveField(z.boolean()),
+  notifyTurnFailed: liveField(z.boolean()),
+  notifyWaitingUser: liveField(z.boolean()),
 })
 
 let current: Locale = resolveLocale()

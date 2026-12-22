@@ -321,10 +321,21 @@ import {
   notifyTargetCommand,
   notifyTargetLabel,
   parseNotifyTarget,
+  runLifecycleNotify,
   runNotify,
   writeWaitingMarker,
   type NotifyContext,
 } from './question-wait.js'
+import {
+  LifecycleNotificationTracker,
+  enabledNotifyEventNames,
+  parseNotifyEventSettings,
+  parseNotifyEventsCommand,
+  safeNotifyOutcome,
+  type NotifyEventContext,
+  type NotifyEventSettings,
+  type NotifyOutcome,
+} from './lifecycle-notify.js'
 import {
   changesFileLine,
   changesHeader,
@@ -2662,6 +2673,18 @@ export class SshTui {
   /** Cards that exist only because a live request opened them (no durable call id). */
   private liveQuestionSeq = 0
   private queuedQuestions = 0
+  /** Detached non-auto approvals currently blocked waiting for a display. */
+  private waitingApprovals = 0
+  /** F4 lifecycle-event dedupe; lives with the Host so reconnect keeps memory. */
+  private readonly lifecycleNotifications = new LifecycleNotificationTracker()
+  /** Bounded recent notify outcomes (event/outcome only) for observability. */
+  private readonly notifyOutcomes: Array<{
+    event: string
+    ok: boolean
+    reason: NotifyOutcome['reason']
+    exitCode?: number | null
+    at: number
+  }> = []
   /** When the current detached wait began, so the reconnect can say how long. */
   private questionWaitSince: number | undefined
   private paintIntervalMs: number
@@ -2988,6 +3011,9 @@ export class SshTui {
     notify?: string
     notifySmtpUser?: string
     notifySmtpPassword?: string
+    notifyTurnCompleted?: boolean
+    notifyTurnFailed?: boolean
+    notifyWaitingUser?: boolean
     retryProviderAuth?: boolean
     theme?: string
   }): Promise<void> {
@@ -3004,6 +3030,9 @@ export class SshTui {
         notify?: string
         notifySmtpUser?: string
         notifySmtpPassword?: string
+        notifyTurnCompleted?: boolean
+        notifyTurnFailed?: boolean
+        notifyWaitingUser?: boolean
         retryProviderAuth?: boolean
         theme?: string
       }
@@ -3313,6 +3342,8 @@ export class SshTui {
       // abandoned by the Host; nothing more can arrive for it.
       this.settleUnfinishedCompactions()
     }
+    // Absorb the resumed state as history before any parked live event drains.
+    this.observeLifecycleNotify({ replaying: true })
     for (const item of parked) {
       if (this.disposed) return
       this.applySessionEvent(item.session, item.event)
@@ -3500,6 +3531,7 @@ export class SshTui {
     if (this.headlessDisplay) {
       // The relay owns the terminal modes and restores them on disconnect.
       this.displayDetached = true
+      if (!this.disposed && !this.exiting) this.observeLifecycleNotify()
       return
     }
     process.stdin.removeListener('data', this.handleData)
@@ -3543,6 +3575,7 @@ export class SshTui {
       }
     }
     this.displayDetached = true
+    if (!this.disposed && !this.exiting) this.observeLifecycleNotify()
   }
 
   private probeNote(message: string): void {
@@ -4231,6 +4264,7 @@ export class SshTui {
     this.lastPaintRows = []
     this.lastChromeKey = ''
     this.lastTranscriptStart = -1
+    if (!this.disposed && !this.exiting) this.observeLifecycleNotify()
     if (this.lineMode) {
       // No DECSET at all in line mode: no mouse reporting, no hidden cursor, no
       // alternate screen. The held lines are the whole point of the handover.
@@ -9219,6 +9253,11 @@ export class SshTui {
             queueMicrotask(() => this.flushPlanCloseNudge())
           }
         }
+        const wasReplaying = this.replaying
+        this.observeLifecycleNotify({ replaying: wasReplaying })
+        queueMicrotask(() => {
+          if (!this.disposed) this.observeLifecycleNotify({ replaying: wasReplaying || this.replaying })
+        })
         this.markDirty()
         break
       }
@@ -9267,6 +9306,7 @@ export class SshTui {
     } else {
       this.clearIdleExitTimer()
     }
+    this.observeLifecycleNotify()
     this.markDirty()
   }
 
@@ -10242,6 +10282,7 @@ export class SshTui {
 
   /** Whether a human's answer/approval is what the task is currently waiting on. */
   private waitingForUser(count = this.waitingQuestionCount()): boolean {
+    if (this.waitingApprovals > 0) return true
     const ask = this.dialogRole.kind === 'interaction' ? this.dialogRole.ask : undefined
     return ask === 'question' || ask === 'approval' || ask === 'plan-review' || count > 0
   }
@@ -10287,7 +10328,7 @@ export class SshTui {
    * TUI is open. The command is whatever the user pointed `ssh-tui.notify` at,
    * run once; it never blocks the wait and never reports its own failure.
    */
-  private announceWaitingQuestion(request: AskUserQuestionRequest): void {
+  private announceWaitingQuestion(request: AskUserQuestionRequest): boolean {
     const sessionId = String(this.agent.id)
     const question = request.questions
       .map(item => item.question.trim())
@@ -10302,18 +10343,136 @@ export class SshTui {
       since,
     })
     const command = this.readNotifyCommand()
-    if (command === undefined) return
+    if (command === undefined) return false
+    // When the user opted into the minimal lifecycle `waiting` event, that
+    // event announces this wait with the redacted F1 payload; the legacy
+    // question body (which includes the question text) stays the default/old
+    // behavior and is not sent a second time.
+    if (this.readNotifyEvents().waiting) return false
     const smtp = this.readNotifySmtp()
     const context: NotifyContext = {
       sessionId,
       count: this.queuedQuestions,
       question,
       waitedMs: Date.now() - since,
-      resumeCommand: `dsh --profile ${profileFromArgv()} --resume ${sessionId}`,
+      resumeCommand: this.resumeCommandForNotify(),
       ...(smtp.user === undefined ? {} : { smtpUser: smtp.user }),
       ...(smtp.password === undefined ? {} : { smtpPassword: smtp.password }),
     }
-    void runNotify(command, context)
+    this.dispatchNotify('question', runNotify(command, context))
+    return true
+  }
+
+  private resumeCommandForNotify(): string {
+    return `dsh --profile ${profileFromArgv()} --resume ${String(this.agent.id)}`
+  }
+
+  /** Read the F4 opt-in switches from the same `ssh-tui` settings section. */
+  private readNotifyEvents(): NotifyEventSettings {
+    const raw = readSettingsSection(this.ctx, UI_LOCALE_NAMESPACE)
+    return parseNotifyEventSettings(raw)
+  }
+
+  private notifyEventLabel(event: string): string {
+    return t(`notify.eventLabel.${event}`)
+  }
+
+  private notifyResultLabel(outcome: { reason: NotifyOutcome['reason']; exitCode?: number | null }): string {
+    if (outcome.reason === 'exit') {
+      const code = outcome.exitCode === undefined || outcome.exitCode === null
+        ? '?'
+        : String(outcome.exitCode)
+      return t('notify.result.exit', { code })
+    }
+    return t(`notify.result.${outcome.reason}`)
+  }
+
+  /** Record one notify outcome; a failure is logged, never thrown into the turn. */
+  private recordNotifyOutcome(event: string, outcome: NotifyOutcome): void {
+    this.notifyOutcomes.push({
+      event,
+      ok: outcome.ok,
+      reason: outcome.reason,
+      ...(outcome.exitCode === undefined ? {} : { exitCode: outcome.exitCode }),
+      at: Date.now(),
+    })
+    if (this.notifyOutcomes.length > 20) this.notifyOutcomes.shift()
+    if (outcome.ok) return
+    const detail = outcome.reason === 'exit'
+      ? `exit ${outcome.exitCode === undefined || outcome.exitCode === null ? '?' : String(outcome.exitCode)}`
+      : outcome.reason
+    try {
+      process.stderr.write(`dsh-ssh-tui: notify ${event} failed: ${detail}\n`)
+    } catch {
+      // A closed diagnostic pipe must never affect the turn or reconnection.
+    }
+  }
+
+  private dispatchNotify(event: string, run: Promise<NotifyOutcome>): void {
+    void run
+      .then(outcome => this.recordNotifyOutcome(event, outcome))
+      .catch(() => this.recordNotifyOutcome(event, { ok: false, reason: 'spawn-error' }))
+  }
+
+  private notifyEventsStatusText(): string {
+    const events = enabledNotifyEventNames(this.readNotifyEvents())
+    if (events.length === 0) return t('notify.eventsStatusOff')
+    return t('notify.eventsStatusOn', {
+      events: events.map(name => this.notifyEventLabel(name)).join(t('notify.listSeparator')),
+    })
+  }
+
+  private notifyStatusText(): string {
+    const command = this.readNotifyCommand()
+    const target = command === undefined
+      ? t('notify.statusOff')
+      : t('notify.statusOn', { command })
+    const lines = [target, this.notifyEventsStatusText()]
+    const last = this.notifyOutcomes.at(-1)
+    if (last !== undefined) {
+      const result = last.ok ? t('notify.result.sent') : this.notifyResultLabel(last)
+      lines.push(t('notify.lastResult', { event: last.event, result }))
+    }
+    return lines.join('\n')
+  }
+
+  /**
+   * Observe the current F1 Host lifecycle payload for background notifications.
+   *
+   * Reads only live TUI fields through `hostStatusPayload()`; the tracker
+   * deduplicates by turn/state and absorbs history/attached facts. Sending is
+   * fire-and-forget through the that same notification command; no await here.
+   */
+  private observeLifecycleNotify(options: { legacyWaitingNotified?: boolean; replaying?: boolean } = {}): void {
+    const payload = this.hostStatusPayload()
+    const decision = this.lifecycleNotifications.observe(payload, {
+      background: !payload.displayAttached,
+      settings: this.readNotifyEvents(),
+      replaying: options.replaying ?? this.replaying,
+      ...(options.legacyWaitingNotified === true ? { legacyWaitingNotified: true } : {}),
+    })
+    if (decision === undefined) return
+    const command = this.readNotifyCommand()
+    if (command === undefined) return
+    const smtp = this.readNotifySmtp()
+    const outcome = safeNotifyOutcome(payload.turn.outcome)
+    const context: NotifyEventContext = {
+      event: decision.event,
+      sessionId: payload.sessionId,
+      task: payload.task,
+      turnState: payload.turn.state,
+      ...(payload.turn.number === undefined ? {} : { turnNumber: payload.turn.number }),
+      ...(outcome === undefined ? {} : { outcome }),
+      observedAt: payload.observedAt,
+      ...(payload.turn.startedAt === undefined ? {} : { startedAt: payload.turn.startedAt }),
+      ...(payload.turn.endedAt === undefined ? {} : { endedAt: payload.turn.endedAt }),
+      ...(payload.pendingQuestions === undefined ? {} : { pendingQuestions: payload.pendingQuestions }),
+      ...(payload.subagents === undefined ? {} : { subagents: payload.subagents }),
+      resumeCommand: this.resumeCommandForNotify(),
+      ...(smtp.user === undefined ? {} : { smtpUser: smtp.user }),
+      ...(smtp.password === undefined ? {} : { smtpPassword: smtp.password }),
+    }
+    this.dispatchNotify(decision.event, runLifecycleNotify(command, context))
   }
 
   /** The SMTP account `/notify smtp` saved, when the target is authenticated. */
@@ -10728,11 +10887,16 @@ export class SshTui {
       }
     }
     if (!this.hasLiveDisplay()) {
+      this.waitingApprovals += 1
+      this.observeLifecycleNotify()
       try {
         await this.waitForLiveDisplay(request.signal)
       } catch {
         this.settleToolApproval(request, 'cancelled', 'live')
         return 'cancelled'
+      } finally {
+        this.waitingApprovals -= 1
+        this.observeLifecycleNotify()
       }
     }
     const agentLabel = t('sub.agentLabel', { name: this.subagentNameFor(String(request.agent.id)) })
@@ -11084,7 +11248,8 @@ export class SshTui {
       // The user learns about the wait from a marker file and, when they
       // configured one, a command. Both run after the counter moves, so a
       // reconnect during either still sees the question as queued.
-      this.announceWaitingQuestion(request)
+      const legacyNotified = this.announceWaitingQuestion(request)
+      this.observeLifecycleNotify({ legacyWaitingNotified: legacyNotified })
       try {
         await this.waitForLiveDisplay(request.signal)
       } finally {
@@ -11093,6 +11258,7 @@ export class SshTui {
           this.questionWaitSince = undefined
           void clearWaitingMarker(String(this.agent.id))
         }
+        this.observeLifecycleNotify()
       }
     }
     const answers: AskUserQuestionAnswer['answers'] = []
@@ -12801,6 +12967,12 @@ export class SshTui {
    * part of the command string.
    */
   private async runNotifyCommand(arg: string): Promise<void> {
+    const trimmed = arg.trim()
+    const head = trimmed.toLowerCase()
+    if (head === 'events' || head.startsWith('events ')) {
+      await this.runNotifyEventsCommand(trimmed.slice('events'.length).trim())
+      return
+    }
     const target = parseNotifyTarget(arg)
     if (target === undefined) {
       this.pushRow(represent('command-usage', { kind: 'error', text: t('notify.usage') }))
@@ -12808,16 +12980,19 @@ export class SshTui {
       return
     }
     if (target.kind === 'off' && arg.trim() === '') {
-      const current = this.readNotifyCommand()
-      this.pushRow(represent('command-status', {
-        kind: 'system',
-        text: current === undefined ? t('notify.statusOff') : t('notify.statusOn', { command: current }),
-      }))
+      this.pushRow(represent('command-status', { kind: 'system', text: this.notifyStatusText() }))
       this.markDirty()
       return
     }
     if (target.kind === 'off') {
-      await this.mergeUiSettings({ notify: '', notifySmtpUser: '', notifySmtpPassword: '' })
+      await this.mergeUiSettings({
+        notify: '',
+        notifySmtpUser: '',
+        notifySmtpPassword: '',
+        notifyTurnCompleted: false,
+        notifyTurnFailed: false,
+        notifyWaitingUser: false,
+      })
       this.pushRow(represent('command-feedback', { kind: 'system', text: t('notify.cleared') }))
       this.markDirty()
       return
@@ -12828,6 +13003,40 @@ export class SshTui {
       notifySmtpPassword: target.kind === 'smtp' ? target.password ?? '' : '',
     })
     this.pushRow(represent('command-feedback', { kind: 'system', text: t('notify.saved', { target: notifyTargetLabel(target) }) }))
+    this.markDirty()
+  }
+
+  /** `/notify events [completed failed waiting|off]`: explicit opt-in switches. */
+  private async runNotifyEventsCommand(arg: string): Promise<void> {
+    const parsed = parseNotifyEventsCommand(arg)
+    if (parsed === undefined) {
+      this.pushRow(represent('command-usage', { kind: 'error', text: t('notify.eventsUsage') }))
+      this.markDirty()
+      return
+    }
+    if (parsed.kind === 'show') {
+      this.pushRow(represent('command-status', { kind: 'system', text: this.notifyEventsStatusText() }))
+      this.markDirty()
+      return
+    }
+    if (parsed.kind === 'off') {
+      await this.mergeUiSettings({
+        notifyTurnCompleted: false,
+        notifyTurnFailed: false,
+        notifyWaitingUser: false,
+      })
+      this.pushRow(represent('command-feedback', { kind: 'system', text: t('notify.eventsCleared') }))
+      this.markDirty()
+      return
+    }
+    await this.mergeUiSettings({
+      notifyTurnCompleted: parsed.settings.completed,
+      notifyTurnFailed: parsed.settings.failed,
+      notifyWaitingUser: parsed.settings.waiting,
+    })
+    const names = enabledNotifyEventNames(parsed.settings).map(name => this.notifyEventLabel(name))
+    const events = names.length === 0 ? t('notify.eventsNone') : names.join(t('notify.listSeparator'))
+    this.pushRow(represent('command-feedback', { kind: 'system', text: t('notify.eventsSaved', { events }) }))
     this.markDirty()
   }
 
