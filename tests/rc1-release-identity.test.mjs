@@ -1189,6 +1189,172 @@ test('0.9.3-rc.1 release notes and Windows docs separate dev acceptance from RC 
   assert.doesNotMatch(windows, /`0\.9\.3-rc\.1`[^\n]{0,60}已发布/, 'docs/windows.md must not claim 0.9.3-rc.1 was published');
 });
 
+test('REVIEW-NOTE-01 aligns 0.9.3-rc.1 scoped Owner PASS, RC-bytes boundaries, stop/evidence and tarball checklist', () => {
+  const notes = read('docs/release-notes-0.9.3.md');
+  const windows = read('docs/windows.md');
+
+  // The late "Windows 验收边界" section must carry the 2026-12-23 scoped
+  // Owner PASS for the frozen dev 0.9.3 artifact while keeping RC bytes,
+  // native ConPTY, IME and human extra notify items explicitly NOT_MEASURED.
+  const boundaryStart = notes.indexOf('## Windows 验收边界与 OPEN 问题');
+  assert.ok(
+    boundaryStart >= 0,
+    'docs/release-notes-0.9.3.md must keep the Windows boundary section',
+  );
+  const boundary = notes.slice(boundaryStart);
+  assert.match(
+    boundary,
+    /冻结 dev\s*`0\.9\.3`\s*artifact[\s\S]{0,140}(?:核心 1[–-]6)[\s\S]{0,100}(?:scoped\s+)?Owner\s+PASS/u,
+    'the Windows boundary must record the 2026-12-23 scoped Owner PASS on the frozen dev 0.9.3 artifact',
+  );
+  assert.match(
+    boundary,
+    /2026-12-23 10:31 CST/u,
+    'the Windows boundary must record the 10:31 CST scoped Owner PASS timestamp',
+  );
+  assert.match(
+    boundary,
+    /Windows Terminal[\s\S]{0,80}SSH/u,
+    'the Windows boundary must keep the Windows Terminal over SSH path',
+  );
+  assert.match(boundary, /22s/, 'the Windows boundary must record the 22s disconnect');
+  assert.match(boundary, /1m28s/, 'the Windows boundary must record the same long-task duration');
+  assert.match(boundary, /小范围/, 'the Windows boundary must qualify the acceptance scope');
+  assert.match(
+    boundary,
+    /RC(?:\s*自身字节|\s*bytes|\s*包字节)[\s\S]{0,120}(?:尚未|未)[\s\S]{0,30}真人测试/u,
+    'the Windows boundary must state that the RC bytes were not human-tested',
+  );
+  assert.match(
+    boundary,
+    /原生 ConPTY[\s\S]{0,120}NOT_MEASURED/u,
+    'the Windows boundary must keep native ConPTY NOT_MEASURED',
+  );
+  assert.match(
+    boundary,
+    /IME[\s\S]{0,120}NOT_MEASURED/u,
+    'the Windows boundary must keep IME NOT_MEASURED',
+  );
+  assert.match(
+    boundary,
+    /额外通知项[\s\S]{0,160}NOT_MEASURED/u,
+    'the Windows boundary must keep human extra notify items NOT_MEASURED',
+  );
+  assert.match(
+    boundary,
+    /历史[\s\S]{0,160}2026-12-22[\s\S]{0,160}NOT_MEASURED|2026-12-22[\s\S]{0,160}历史[\s\S]{0,160}NOT_MEASURED/u,
+    'the Windows boundary must retain the dated historical NOT_MEASURED wording',
+  );
+  assert.doesNotMatch(
+    boundary,
+    /该路径\s*\n?\s*的真机长任务验收仍为\s*\*{0,2}NOT_MEASURED\*{0,2}/u,
+    'the Windows boundary must not still call the whole Windows Terminal over SSH long task NOT_MEASURED',
+  );
+  assert.doesNotMatch(
+    notes,
+    /Windows Terminal 经 SSH 到远端 Linux Host[\s\S]{0,260}真机长任务验收仍为\s*\*{0,2}NOT_MEASURED/u,
+    'release notes must not describe the whole Windows Terminal over SSH long task as NOT_MEASURED',
+  );
+
+  // The final stop is the RC1 release owner review, and current evidence
+  // points at the RC1 preparation final report; any F4-F5 report reference
+  // that remains must be explicitly historical/dated.
+  assert.match(
+    notes,
+    /最终停在 \*\*`STOP_READY_FOR_RC1_RELEASE_OWNER_REVIEW`\*\*/u,
+    'release notes must end at STOP_READY_FOR_RC1_RELEASE_OWNER_REVIEW',
+  );
+  assert.doesNotMatch(
+    notes,
+    /最终停在[^\n]{0,80}READY_FOR_093_OWNER_FREEZE_REVIEW/u,
+    'release notes must not keep the old freeze-review stop as the current stop',
+  );
+  assert.doesNotMatch(
+    notes,
+    /记录在\s*\n?\s*`?\.dispatch\/RELAY-093-F4-F5-REPORT\.md`?\s*与 PR #138；本文件不预写/u,
+    'release notes must not present the historical F4-F5 report as current evidence',
+  );
+  assert.match(
+    notes,
+    /记录在[\s\S]{0,180}\.dispatch\/RELAY-093-RC1-PREP-01-REPORT\.md/u,
+    'release notes must point current evidence to the RC1 preparation final report',
+  );
+  const f4Lines = notes.split('\n').filter((line) => line.includes('RELAY-093-F4-F5-REPORT.md'));
+  assert.ok(f4Lines.length > 0, 'release notes must retain the historical F4-F5 report reference');
+  for (const line of f4Lines) {
+    assert.match(
+      line,
+      /历史|2026-12-22/u,
+      'every F4-F5 report reference in release notes must be marked historical or dated',
+    );
+  }
+
+  // docs/windows.md RC bytes checklist must install the actual local
+  // 0.9.3-rc.1 tarball, verify 0.9.3-rc.1, and never ask for the unpublished
+  // dev identity 0.9.3 or an unpublished npm tag/version.
+  const checklistStart = windows.indexOf('### 真人 Windows Terminal SSH 长任务验收清单');
+  assert.ok(
+    checklistStart >= 0,
+    'docs/windows.md must keep the Windows Terminal SSH long-task checklist',
+  );
+  const checklist = windows.slice(checklistStart);
+  assert.match(
+    checklist,
+    /dsh-ssh-tui-0\.9\.3-rc\.1\.tgz/u,
+    'the RC bytes checklist must name the actual local dsh-ssh-tui-0.9.3-rc.1.tgz tarball',
+  );
+  assert.match(
+    checklist,
+    /实际本地 tarball|本地 tarball/u,
+    'the RC bytes checklist must require the actual local tarball',
+  );
+  assert.match(
+    checklist,
+    /dsh plugin --profile tui add[^\n]{0,160}dsh-ssh-tui-0\.9\.3-rc\.1\.tgz/u,
+    'the RC bytes checklist must give the local tarball install command',
+  );
+  assert.match(
+    checklist,
+    /应输出\s*`?0\.9\.3-rc\.1`?/u,
+    'the RC bytes checklist must verify the installed version is 0.9.3-rc.1',
+  );
+  assert.doesNotMatch(
+    checklist,
+    /版本为\s*`?0\.9\.3`?(?!-rc\.1)/u,
+    'the RC bytes checklist must no longer ask for the unpublished dev identity 0.9.3',
+  );
+  assert.doesNotMatch(
+    checklist,
+    /dsh plugin[^\n]{0,80}add\s+dsh-ssh-tui@0\.9\.3(?:-rc\.1)?(?![\w.-])/u,
+    'the RC bytes checklist must not install through an unpublished npm tag or version',
+  );
+
+  // Owner record must say the Owner did not report calling /disconnect; the
+  // observed behavior was closing the SSH window with continue policy keeping
+  // the task running on the Host. Misleading "after /disconnect then continue"
+  // wording must be gone from both public documents.
+  for (const [name, text] of [
+    ['docs/release-notes-0.9.3.md', notes],
+    ['docs/windows.md', windows],
+  ]) {
+    assert.match(
+      text,
+      /Owner\s*\*{0,2}未报告调用\s*`?\/disconnect`?/u,
+      `${name} must record that the Owner did not report calling /disconnect`,
+    );
+    assert.match(
+      text,
+      /关闭 SSH 窗口[\s\S]{0,120}continue policy[\s\S]{0,120}(?:Host|后台)/u,
+      `${name} must record that closing the SSH window with continue policy kept the task running on the Host`,
+    );
+    assert.doesNotMatch(
+      text,
+      /`\/disconnect`\s*后继续/u,
+      `${name} must not keep the misleading Owner "/disconnect then continue" wording`,
+    );
+  }
+});
+
 test('0.9.2-rc.1 prerelease notes stay pending and record scope, compatibility, gates and rollback', () => {
   const path = 'docs/release-notes-0.9.2-rc.1.md';
   assert.ok(existsSync(new URL(`../${path}`, import.meta.url)), `${path} must exist`);

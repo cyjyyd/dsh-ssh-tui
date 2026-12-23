@@ -49,10 +49,12 @@
 
 ## 2026-12-23 Owner 验收（冻结 dev 0.9.3 artifact；RC bytes 未真人测试）
 
-- 2026-12-23 Owner 在 Windows Terminal 经 SSH 到 Linux Host `0.3.0-rc.4` 上，对冻结 dev
-  `0.9.3` artifact 完成核心 1–6 PASS：同一长任务约 1m28s、断开 22s、小范围（Picker 显示
-  同一会话「忙 · 已断线、可重新接入」并接回同一 Host，`/disconnect` 后继续，`/status`
-  与实际完成时间一致，`/exit` 后仅历史由 Owner 确认）；Linux 隔离 mock 160/160 独立通过。
+- 2026-12-23 10:31 CST Owner 在 Windows Terminal 经 SSH 到 Linux Host `0.3.0-rc.4` 上，
+  对冻结 dev `0.9.3` artifact 完成核心 1–6 PASS（**scoped Owner PASS**）：同一长任务约 1m28s、
+  断开 22s、小范围（Picker 显示同一会话「忙 · 已断线、可重新接入」并接回同一 Host；
+  Owner **未报告调用 `/disconnect`**，实际是关闭 SSH 窗口、continue policy 使任务在 Host
+  后台继续；`/status` 与实际完成时间一致，`/exit` 后仅历史由 Owner 确认）；Linux 隔离
+  mock 160/160 独立通过。
 - **这不是 RC 包字节的真人测试**：上述结果属于冻结 dev `0.9.3` artifact 字节；
   **RC bytes（`dsh-ssh-tui-0.9.3-rc.1.tgz`）尚未真人测试**。本候选只有版本/文档/
   identity-only 差异，行为继承已验收冻结 dev 候选，不要求 Owner 重测；但文档不把 RC
@@ -97,8 +99,8 @@
 ## 身份与来源
 
 - 分支：`release/relay-0.9.3-dev`（Draft PR #138，**DO NOT MERGE**，base `main`）。
-- 精确候选 SHA/tree：以最终交付报告 `.dispatch/RELAY-093-F4-F5-REPORT.md` 与 PR #138 head
-  为准（本文件不写自引用 SHA）。
+- 精确候选 SHA/tree：以历史 2026-12-22 交付报告 `.dispatch/RELAY-093-F4-F5-REPORT.md` 与
+  PR #138 head 为准（本文件不写自引用 SHA）。
 - tracked package identity：`0.9.3`（未发布开发候选）；许可证继承 `LICENSE` 的 MITNC-1.0
   （`SEE LICENSE IN LICENSE`，LICENSE 字节不变）。
 - 范围来源：本分支的 C0 兼容补丁（`RELAY-093-PREP-C0-CIPERF`）、F1–F3 只读状态
@@ -200,8 +202,11 @@ CI 通过：
 - 完整 **19-leg Linux + Windows ConPTY CI**（Linux 九条 + Windows ConPTY 九条 +
   `rc5-characterization`，保留 CI-PERF 与既有门禁）；Windows 结论只以实际 `test-windows`
   leg 为准；
-- 精确候选 SHA/tree、pack tarball hash + 文件数、各 leg/run、失败日志与已验证范围记录在
-  `.dispatch/RELAY-093-F4-F5-REPORT.md` 与 PR #138；本文件不预写尚未产生的 CI/哈希结论。
+- 本次 0.9.3-rc.1 RC 准备的精确候选 SHA/tree、pack tarball hash + 文件数、各 leg/run、
+  失败日志与已验证范围记录在本次 RC 准备最终报告
+  `.dispatch/RELAY-093-RC1-PREP-01-REPORT.md` 与 PR #138；历史 2026-12-22 的 F4–F5
+  交付报告 `.dispatch/RELAY-093-F4-F5-REPORT.md` 仅保留为历史证据。本文件不预写尚未产生
+  的 CI/哈希结论。
 
 ## Windows 验收边界与 OPEN 问题
 
@@ -210,8 +215,13 @@ CI 通过：
   `--busy` 与 `--picker-enter` 真实 Picker Enter 接回同一 Host）。该 runner 是测试基础
   设施，不构成 Windows Server 支持，也不替代真机 Windows Terminal 验收。
 - **Windows Terminal 经 SSH 到远端 Linux Host**：远端走 Linux PTY + SSH relay，Windows
-  Terminal 只承担客户端终端能力；不经过本机 ConPTY/隐藏 PowerShell/Host 命名管道。该路径
-  的真机长任务验收仍为 **NOT_MEASURED**，清单见 `docs/windows.md` 与最终交付报告。
+  Terminal 只承担客户端终端能力；不经过本机 ConPTY/隐藏 PowerShell/Host 命名管道。
+  **2026-12-23 10:31 CST（scoped Owner PASS）**：Owner 在 Windows Terminal 经 SSH 上对
+  冻结 dev `0.9.3` artifact 完成核心 1–6 PASS（**scoped Owner PASS**；小范围；22s 断开、同次
+  长任务约 1m28s；Linux 隔离 mock 160/160）；**RC 自身字节（`dsh-ssh-tui-0.9.3-rc.1.tgz`）未真人测试**，
+  原生 ConPTY、IME 与真人额外通知项仍为 `NOT_MEASURED`。**历史版本文字**：2026-12-22
+  冻结材料曾将该路径真机长任务记为 `NOT_MEASURED`，属于当时时间点，不读作本次 RC 准备
+  后的当前结论；清单见 `docs/windows.md` 与本 RC 准备最终报告。
 - 支持范围仍是 Windows 10 / Windows 11 桌面版（Windows Terminal 或 conhost）；真机
   Windows 11、特定终端/IME 组合为 `NOT_MEASURED`；Windows Server 系列（含 Server 2025）
   不在本候选支持范围。
@@ -225,4 +235,4 @@ CI 通过：
   `latest`/`next`；不合并 `main`，不切生产/改生产 profile，不触碰旧工作区/冻结件。
 - 不内置 Slack/邮件服务、不新增公网入口、不新增自动审批、不新增第二 session writer、不
   使用额外付费/provider fallback；不开发 0.10 外部 API 或 F4/F5 之外未见工单。
-- 最终停在 **`READY_FOR_093_OWNER_FREEZE_REVIEW`**；后续发布/合并由 Owner 另行授权。
+- 最终停在 **`STOP_READY_FOR_RC1_RELEASE_OWNER_REVIEW`**；后续发布/合并由 Owner 另行授权。

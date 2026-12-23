@@ -183,11 +183,13 @@ NOT_MEASURED**，本轮不重测 Windows。
 
 ### 2026-12-23 Owner 验收记录（冻结 dev 0.9.3 artifact；RC bytes 仍 NOT_MEASURED）
 
-- 2026-12-23 Owner 在 Windows Terminal 经 SSH 到 Linux Host `0.3.0-rc.4` 上，对冻结 dev
-  `0.9.3` artifact 完成核心 1–6 PASS：同一长任务约 1m28s、断开 22s、小范围（Picker 显示
-  同一会话「忙 · 已断线、可重新接入」并接回同一 Host，`/disconnect` 后继续，`/status`
-  显示实时回合状态并与完成时间一致，`/exit` 后仅历史由 Owner 确认）；Linux 隔离 mock
-  160/160。该结果属于冻结 dev artifact 的字节，**不是** `0.9.3-rc.1` RC 包字节。
+- 2026-12-23 10:31 CST Owner 在 Windows Terminal 经 SSH 到 Linux Host `0.3.0-rc.4` 上，
+  对冻结 dev `0.9.3` artifact 完成核心 1–6 PASS（**scoped Owner PASS**）：同一长任务约 1m28s、
+  断开 22s、小范围（Picker 显示同一会话「忙 · 已断线、可重新接入」并接回同一 Host；
+  Owner **未报告调用 `/disconnect`**，实际是关闭 SSH 窗口、continue policy 使任务在 Host
+  后台继续；`/status` 显示实时回合状态并与完成时间一致，`/exit` 后仅历史由 Owner 确认）；
+  Linux 隔离 mock 160/160。该结果属于冻结 dev artifact 的字节，**不是** `0.9.3-rc.1` RC
+  包字节。
 - `0.9.3-rc.1` 仅做版本/文档/identity-only 收口，行为差异继承冻结 dev 候选；**RC 包字节（`dsh-ssh-tui-0.9.3-rc.1.tgz`）尚未真人测试**，不冒充已测。原生 ConPTY、特定 Windows 11/IME 组合与真人额外通知项仍为 `NOT_MEASURED`；Windows Server 仍不在支持范围。
 - 既有 Windows 首存间歇继续 `OPEN`（最终 CI 未复现，不宣称根因已修）；Escape timer 等旧异常保留单独证据。
 
@@ -197,12 +199,27 @@ NOT_MEASURED**，本轮不重测 Windows。
 
 在私人 Windows 10/11 桌面 + Windows Terminal 上执行并记录结果（PASS / FAIL / 待验证）：
 
-1. `ssh` 到远端 Linux 主机；确认 `node --version >= 24.9.0`、`dsh --version` 是九条精确 Host
-   之一（默认 `0.2.2-rc.5`）；用隔离 `DSH_HOME`/profile 安装本次候选 tarball（不覆盖生产
-   profile），确认 `dsh-ssh-tui` 版本为 `0.9.3`（未发布候选，不是 registry 安装）。
-2. 发起长任务（reasoning + 多个工具调用 + 子代理，必要时 `/disconnect continue`），中途
-   调整窗口宽度/高度、最小化还原、复制文本，确认无乱码/错位/输入丢失；`/status` 显示任务/
-   回合状态、开始时间、耗时与来源，Picker 徽标与恢复文案正确。
+1. 将本次 RC 的**实际本地 tarball** `dsh-ssh-tui-0.9.3-rc.1.tgz` 复制到远端 Linux 主机
+   （`0.9.3-rc.1` 尚未发布，没有可安装的 npm tag/版本；不要从 registry 安装或使用
+   `dsh-ssh-tui@...`），在 Windows Terminal 中 `ssh` 到远端 Linux 主机后执行（隔离
+   `DSH_HOME`/profile，不覆盖生产 profile）：
+
+   ```bash
+   node --version                             # 需要 >= 24.9.0
+   dsh --version                              # 必须是九条精确 Host 之一（默认 0.2.2-rc.5）
+   sha256sum ./dsh-ssh-tui-0.9.3-rc.1.tgz     # 应与本次 RC 交付报告记录的 SHA-256 一致
+   export DSH_HOME="$HOME/.dsh-093rc1-win-test"
+   dsh plugin --profile tui add ./dsh-ssh-tui-0.9.3-rc.1.tgz
+   node -e "console.log(require(process.env.DSH_HOME + '/profiles/tui/node_modules/dsh-ssh-tui/package.json').version)"
+   # 应输出 0.9.3-rc.1（本地 tarball 安装，不是 registry/checkout 链接）
+   ```
+
+   后续新窗口先设置同一个 `DSH_HOME`；确认安装的是本地 tarball 产物而不是 checkout 链接或
+   registry 安装。
+2. 发起长任务（reasoning + 多个工具调用 + 子代理；本清单可选先显式执行产品命令
+   `/disconnect continue`，这不代表上方 Owner 验收调用过 `/disconnect`），中途调整窗口
+   宽度/高度、最小化还原、复制文本，确认无乱码/错位/输入丢失；`/status` 显示任务/回合
+   状态、开始时间、耗时与来源，Picker 徽标与恢复文案正确。
 3. 配置 `ssh-tui.notify` 测试目标与 `/notify events completed failed waiting`（隔离 home），
    保持无人接入让长任务完成/失败/进入等待：每类事件只收到一次，内容仅稳定标识/状态/时间/
    计数，不含提示词/工具参数/路径/凭据；断线重连不重发旧事实，后续新回合仍通知；子进程
