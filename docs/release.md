@@ -2,14 +2,29 @@
 
 > 本文件是**规则**，不是建议。任何自动化助手、脚本或维护者在发版前都必须先读它。
 
-> **0.9.3 开发线 F4–F5 候选冻结收口（2026-12-22，`RELAY-093-F4-F5`，未发布 / 未获发布授权）**：
+> **0.9.3-rc.1 发布候选准备（2026-12-23，`RELAY-093-RC1-PREP-01`，待发布 / NOT_RELEASE / NOT_PUBLISHED）**：
+> Owner 2026-12-23 10:38 CST 批准准备 0.9.3-rc.1 发布件（**不是发布或合并授权**）。本单只做
+> 已验收冻结开发候选 `0.9.3` 的唯一版本化收口：tracked package identity / lock 根版本为
+> `0.9.3-rc.1`；此前未发布开发候选 `0.9.3` 从未发布。**当前实测（2026-12-23 只读读回）**：npm `latest` = `next` = `0.9.2`；`0.9.3-rc.1` 尚未发布（registry E404）。**历史读回（2026-12-21）**：`latest` = `0.9.2`、`next` = `0.9.2-rc.1`。已发布 Stable 仍为 `0.9.2`（2026-12-21），`0.9.2-rc.1` 等历史预发布与 `0.9.1` / `0.9.0` 历史事实不变。发版说明草稿见 [release-notes-0.9.3.md](release-notes-0.9.3.md)。
+>
+> **状态**：未打 tag、未创建 GitHub Release、未执行 `npm publish`、未改 dist-tag、未合并 PR、未切生产；等待 Owner 单独决策。**拟用 npm 预发布渠道**：仅 `next`（`latest` 保留 `0.9.2`；正式版才上 `latest`）。
+> **剩余门槛与拟发布顺序（只写在案，本准备单不执行；需 Owner 另行授权）**：
+> 1. 确认拟发布 commit（新 RC SHA/tree 见 `.dispatch/RELAY-093-RC1-PREP-01-REPORT.md` 与 Draft PR #138）的 exact checkout cwd、`git rev-parse HEAD` 与拟 tag 目标一致；只从该精确 SHA 发布，不从其它分支发布、不 repack。
+> 2. annotated tag `v0.9.3-rc.1` 指向该精确 SHA 并普通 push（`git tag -a v0.9.3-rc.1 -m "Relay 0.9.3-rc.1" <精确SHA>`；`git push origin v0.9.3-rc.1`）。
+> 3. GitHub **Pre-release**（`--prerelease`，标题 `v0.9.3-rc.1`，notes 用 `docs/release-notes-0.9.3.md`），附件上传本次获批 RC 原始 tarball（批准原件，不 repack）。
+> 4. `npm publish <获批的 dsh-ssh-tui-0.9.3-rc.1.tgz> --tag next`（仅 `next`，不动 `latest`；不得把 RC 发布到 `latest`）。
+> 5. 读回 `npm view dsh-ssh-tui dist-tags` 应为 `latest` = `0.9.2`、`next` = `0.9.3-rc.1`；下载 registry tarball 与本地 RC 原件逐字节比较并记录哈希；独立字节读回完成前保持 HOLD。
+> 6. 回退锚点：`latest` 始终未动；若需撤回 `next`，执行 `npm dist-tag add dsh-ssh-tui@0.9.2 next`（已发布 `0.9.2`）；不删历史预发布；`npm unpublish` 仅在 Owner 另行明确批准后使用（同版本 24 小时内不可重用）。
+>
+> **验收与验证边界**：2026-12-23 Owner 在 Windows Terminal 经 SSH 到 Linux Host `0.3.0-rc.4` 上对冻结 dev `0.9.3` artifact 完成核心 1–6 PASS（同一长任务约 1m28s、断开 22s、小范围）；Linux 隔离 mock 160/160。**RC bytes（`dsh-ssh-tui-0.9.3-rc.1.tgz`）尚未真人测试**（上述结果属于冻结 dev artifact 字节，不冒充 RC 已测）；原生 ConPTY、IME 与真人额外通知项仍为 `NOT_MEASURED`。既有 Windows 首存间歇继续 `OPEN`（最终 CI 未复现，不宣称根因已修）。本地 typecheck/freeze/test/pack、严格 rc.4 unmodified Host + 单 Cordis 与 exact SHA 的完整 19-leg Linux/Windows ConPTY CI 结果见最终报告与 PR #138；本准备单不预写未完成结论。
+
+> **0.9.3 开发线 F4–F5 候选冻结收口（2026-12-22，`RELAY-093-F4-F5`，历史记录 / 未发布）**：
 > 本单只做 F4 可选后台生命周期通知（`/notify events completed failed waiting`，默认全关、显式 opt-in；
 > 复用 F1 只读状态模型、同 turn/同状态去重、最小脱敏字段、异步发送且失败只记录可观测、不影响回合/UI/连接；
 > 保留旧 question 通知/配置语义与迁移兼容）与 F5 文档/兼容矩阵/候选冻结准备；同时补 system reminder
 > followup 抛错回滚的缺失覆盖。**版本身份**：`package.json` / `package-lock.json` 根版本统一为
-> `0.9.3`（未发布开发候选；**不是**已发布版本，不创建 tag / GitHub Release / npm 版本，不改 dist-tag，
-> 不合并 `main`，不切生产）。已发布 Stable 仍为 `0.9.2`，npm `latest` = `0.9.2`、`next` = `0.9.2-rc.1`
-> 均保持不变；`0.9.2` 的历史包/标签/发布记录不改写，旧 Windows 手工候选 tarball 保持历史。精确
+> `0.9.3`（未发布开发候选；后于 2026-12-23 统一为 `0.9.3-rc.1`，见顶部；**不是**已发布版本，不创建 tag / GitHub Release / npm 版本，不改 dist-tag，
+> 不合并 `main`，不切生产）。已发布 Stable 仍为 `0.9.2`；2026-12-21 历史读回 `latest` = `0.9.2`、`next` = `0.9.2-rc.1`（2026-12-23 实测均为 `0.9.2`，见顶部）；`0.9.2` 的历史包/标签/发布记录不改写，旧 Windows 手工候选 tarball 保持历史。精确
 > Host/peer/Cordis 兼容矩阵、状态与通知条款、Windows Terminal SSH vs 原生 ConPTY 验收边界见
 > [release-notes-0.9.3.md](release-notes-0.9.3.md)、[session-recovery.md](session-recovery.md)、
 > [windows.md](windows.md)；真实 Picker Enter probe（`--picker-enter`）保留，不以 direct resume 等价替代。
@@ -28,7 +43,7 @@
 > 开始时间、耗时、lastActivity/pending/subagents、状态来源/信任层级；旧 Host/缺字段准确
 > `unknown`，不伪造百分比）。当时未改 package identity（仍已发布 `0.9.2`），不创建 tag /
 > GitHub Release / npm 版本，不改 dist-tag，不合并 `main`，不包含 F4 通知、F5 全量收口或
-> 0.10 外部 API；F5 起本开发分支统一为未发布候选身份 `0.9.3`（见顶部，仍未发布）。
+> 0.10 外部 API；F5 起本开发分支统一为未发布候选身份 `0.9.3`（后于 2026-12-23 统一为 `0.9.3-rc.1`，见顶部，仍未发布）。
 > 行为与验证边界见 [session-recovery.md](session-recovery.md)；完整 19-leg CI 由精确候选
 > SHA 的 Draft PR #138 run 记录，Windows ConPTY 本地仍为 NOT_MEASURED。
 

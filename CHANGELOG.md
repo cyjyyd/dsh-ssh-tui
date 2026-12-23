@@ -12,6 +12,33 @@
 
 ---
 
+## 0.9.3-rc.1 — 未发布预发布候选（2026-12-23，`RELAY-093-RC1-PREP-01`）
+
+> 本单只做已验收冻结开发候选 `0.9.3` 的唯一版本化收口：tracked package identity 统一为
+> **`0.9.3-rc.1`（未发布预发布候选）**；**不创建 tag / GitHub Release / npm 版本，不改
+> dist-tag，不合并 `main`，不切生产**。已发布 Stable 仍为 `0.9.2`；2026-12-23 只读实测
+> `latest` = `next` = `0.9.2`，2026-12-21 历史读回为 `latest` = `0.9.2`、`next` = `0.9.2-rc.1`；
+> `0.9.3-rc.1` 尚未发布（registry E404）。若经 Owner 另行批准发布，拟将 `0.9.3-rc.1` 只发布
+> 到 `next`，`latest` 保留 `0.9.2`。此前未发布开发候选身份 `0.9.3` 从未发布；`0.9.2` 历史
+> 发布记录、标签、工件与旧 Windows 手工候选 tarball 保持原样。精确新 SHA/tree、RC tarball
+> 与 19-leg CI 证据见 `.dispatch/RELAY-093-RC1-PREP-01-REPORT.md` 与 Draft PR #138。
+
+### Changed
+
+- **版本身份**：`package.json` 与 `package-lock.json` 根版本（含 `packages[""].version`）由未发布
+  开发候选 `0.9.3` 统一为 `0.9.3-rc.1`；不改源码/运行逻辑、依赖树、Host 兼容窗口、
+  `dshReleases`、peer 列表、CI matrix 或发布脚本语义。
+- **文档与验收记录**：README 中英、`docs/release.md`、`docs/release-notes-0.9.3.md` 与
+  `docs/windows.md` 同步 2026-12-23 当前读回（`latest` = `next` = `0.9.2`）、2026-12-21
+  历史读回（`next` = `0.9.2-rc.1`）、拟用 `next` 渠道与验收边界。
+- **验收继承与边界**：2026-12-23 Owner 在 Windows Terminal 经 SSH 到 Linux Host
+  `0.3.0-rc.4` 上对冻结 dev `0.9.3` artifact 完成核心 1–6 PASS（同一长任务约 1m28s、断开
+  22s、小范围）；Linux 隔离 mock 160/160。该结果属于冻结 dev `0.9.3` artifact 的字节，
+  **不冒充** `0.9.3-rc.1` RC bytes 已真人测试；原生 ConPTY、IME 与真人额外通知项仍为
+  `NOT_MEASURED`。版本/文档/identity-only 收口继承已验收冻结候选，不要求 Owner 重测。
+- **OPEN 不改写**：Windows 首存间歇继续登记 `OPEN`（最终 CI 未复现，不宣称根因已修）；
+  Escape timer 等旧异常证据单独保留。
+
 ## 0.9.3 开发线 — 候选冻结收口（未发布，2026-12-22，`RELAY-093-F4-F5`）
 
 > 本开发分支只做 F4/F5 收口：可选后台生命周期通知 + 缺省覆盖 + 文档/兼容矩阵/候选冻结准备。
@@ -19,7 +46,8 @@
 > npm 版本，不改 dist-tag，不合并 `main`，不切生产**。已发布 Stable 仍为 `0.9.2`，npm
 > `latest` = `0.9.2`、`next` = `0.9.2-rc.1` 保持不变；`0.9.2` 历史发布记录与旧 Windows 手工候选
 > tarball 保持原样。精确候选 SHA/tree、pack tarball hash+文件数、各 leg/run 与失败日志见
-> `.dispatch/RELAY-093-F4-F5-REPORT.md` 与 Draft PR #138。
+> `.dispatch/RELAY-093-F4-F5-REPORT.md` 与 Draft PR #138。该历史段的 tracked identity
+> 后于 2026-12-23 统一为 `0.9.3-rc.1`（见顶部；仍未发布）。
 
 ### Added
 
@@ -88,7 +116,7 @@
 ## 0.9.3 开发线 — 只读会话状态（未发布，2026-12-22，`RELAY-093-F1-F2-F3`）
 
 > 本开发分支只做 F1–F3 的纯只读会话状态与展示；当时 package identity 仍为 `0.9.2`
-> （已发布 Stable；F5 起统一为未发布开发候选 `0.9.3`，见顶部），不创建 tag / GitHub
+> （已发布 Stable；F5 起统一为未发布开发候选 `0.9.3`，后于 2026-12-23 统一为 `0.9.3-rc.1`，见顶部），不创建 tag / GitHub
 > Release / npm 版本，不改 dist-tag，不合并 `main`；当时不包含 F4 通知、F5 全量收口或
 > 0.10 外部 API。
 

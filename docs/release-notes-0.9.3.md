@@ -1,13 +1,98 @@
-# 0.9.3 — 开发候选冻结材料（未发布，2026-12-22，`RELAY-093-F4-F5`）
+# 0.9.3-rc.1 — 未发布预发布候选（2026-12-23，`RELAY-093-RC1-PREP-01`）
 
-> **未发布开发候选（UNRELEASED DEVELOPMENT CANDIDATE — DO NOT RELEASE WITHOUT SEPARATE
-> AUTHORIZATION）。** 本文件是 `release/relay-0.9.3-dev` 的 0.9.3 候选冻结说明，不是发布公告。
-> `package.json` / `package-lock.json` 根版本为 `0.9.3`，仅表示未发布开发候选身份；**不创建
-> tag、不创建 GitHub Release、不执行 npm publish、不修改 `latest`/`next` dist-tag、不合并
-> `main`、不切生产 profile**。已发布 Stable 仍为 `0.9.2`（2026-12-21），npm `latest` =
-> `0.9.2`、`next` = `0.9.2-rc.1` 保持不变；`0.9.0`/`0.9.1`/`0.9.2-rc.1` 等全部已发布历史
-> 工件与记录不被改写。任何发布事务都需要 Owner 另行授权，并由单独发布单在冻结的精确 SHA
-> 上重新核对 CI、tarball、tag/Release 与 registry/asset 字节读回。
+> **RC CANDIDATE — NOT_RELEASE / NOT_PUBLISHED / PENDING_OWNER_AUTHORIZATION.** 本文件是
+> `release/relay-0.9.3-dev` 的 0.9.3-rc.1 发布件准备说明，不是发布公告，也不是冻结/发布
+> 回执。`0.9.3-rc.1` 尚未发布（registry E404）；**不创建 tag、不创建 GitHub Release、不执行
+> npm publish、不修改 `latest`/`next` dist-tag、不合并 `main`、不切生产 profile**。任何发布
+> 事务都需 Owner 另行授权，并由单独发布单在精确 RC SHA/tree 上重新核对 CI、tarball、
+> tag/Release 与 registry/asset 字节读回。
+
+## 版本身份与当前/历史状态
+
+- 分支：`release/relay-0.9.3-dev`（Draft PR #138，**DO NOT MERGE**，base `main`）。
+- tracked package identity：`0.9.3-rc.1`（`package.json` 与 `package-lock.json` 根版本，含
+  `packages[""].version`）。此前 2026-12-22 的 `0.9.3`（未发布开发候选）身份从未发布；本
+  候选只由已验收冻结开发候选做版本/文档/identity-only 收口。
+- 新 RC 精确 SHA/tree 与 RC tarball 哈希/文件数/字节记录在
+  `.dispatch/RELAY-093-RC1-PREP-01-REPORT.md` 与 PR #138（本文件不自引用新 SHA）。冻结开发
+  候选基线仍是 `3cdd3acfffc7a190fd699a877e6d98e40c3ce99c` / tree
+  `67189ac28a927afbfcea0e5d1f343167425fc72d`；冻结 dev 0.9.3 artifact 原件保持
+  `318 files / 1,861,079 B / SHA-256 9a05caa5cc7b8ea1b54b64dc7b0fed2deda30a5cfe9fc11e012efa504a2c6c18`
+  （未改名/未重打为 RC，不以相同 hash 冒充不同版本）。
+- **当前实测（2026-12-23 只读读回）**：`dsh-ssh-tui` `latest` = `next` = `0.9.2`；
+  `0.9.3-rc.1` 尚未发布（registry E404）。
+- **历史读回（2026-12-21）**：`latest` = `0.9.2`、`next` = `0.9.2-rc.1`；`0.9.2-rc.1` 已于
+  2026-12-20 发布为 GitHub Pre-release + npm `next`，并随 2026-12-21 `0.9.2` Stable 转正保留
+  为已发布预发布历史。已发布 Stable 仍为 `0.9.2`（2026-12-21）；`0.9.1` / `0.9.0` /
+  `0.9.1-rc.1` / `rc.2` / `rc.3` / `0.9.2-rc.1` 的历史发布事实与工件不改写。
+- **未来拟渠道（只写文档/命令，本单不执行）**：若 Owner 另行批准发布，拟将 `0.9.3-rc.1`
+  只发布到 `next`，`latest` 保留 `0.9.2`；不得把 RC 提升到 `latest`。
+
+## 范围与兼容声明
+
+- 本候选只做版本元数据、发布记录文档与 identity oracle 的版本化收口；**不改** `src/`
+  运行逻辑、依赖树、Host 兼容窗口、`dsh.compatibility` / `dshReleases` / peer 列表、CI
+  workflow/scope 或 package scripts 语义；行为完全继承已验收冻结 dev `0.9.3` 候选。
+- 许可证继承 `LICENSE` 的 MITNC-1.0（`SEE LICENSE IN LICENSE`，LICENSE 字节不变）。
+- 声明窗口仍是九条精确 Host 并集（不是无界 semver）：
+
+```text
+0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4
+```
+
+- 根 peer `@deepseek-ai/cordis` 为 `4.1.0 || 4.2.0 || 4.2.1`；15 个 `@deepseek-ai/dsh-*`
+  peer 与 `dsh.compatibility.dsh` 同为九条精确并集，`dshReleases` 对九条 `compatible`、其余
+  25 条历史线显式 `incompatible`。默认开发线仍为 `0.2.2-rc.5`；窗口外（如 0.3.0 alpha 或
+  未声明 rc）为 `NOT_ADMITTED`，不得用 `--force` / `--legacy-peer-deps` 绕过 peer 解析。
+- CI 矩阵保持 Linux 九条 + Windows ConPTY 九条 + `rc5-characterization` = 19 legs
+  （与冻结开发候选一致）。
+
+## 2026-12-23 Owner 验收（冻结 dev 0.9.3 artifact；RC bytes 未真人测试）
+
+- 2026-12-23 Owner 在 Windows Terminal 经 SSH 到 Linux Host `0.3.0-rc.4` 上，对冻结 dev
+  `0.9.3` artifact 完成核心 1–6 PASS：同一长任务约 1m28s、断开 22s、小范围（Picker 显示
+  同一会话「忙 · 已断线、可重新接入」并接回同一 Host，`/disconnect` 后继续，`/status`
+  与实际完成时间一致，`/exit` 后仅历史由 Owner 确认）；Linux 隔离 mock 160/160 独立通过。
+- **这不是 RC 包字节的真人测试**：上述结果属于冻结 dev `0.9.3` artifact 字节；
+  **RC bytes（`dsh-ssh-tui-0.9.3-rc.1.tgz`）尚未真人测试**。本候选只有版本/文档/
+  identity-only 差异，行为继承已验收冻结 dev 候选，不要求 Owner 重测；但文档不把 RC
+  bytes 写成已真人测试，也不以冻结 dev artifact 的结果冒充 RC bytes 结果。
+- 原生 ConPTY 与特定 Windows 11/IME 组合仍为 `NOT_MEASURED`。
+- 真人额外通知项（`/notify events` 三类事件真人流程）仍为 `NOT_MEASURED`；Owner 未明确
+  执行额外通知项，不要求补测；Linux 隔离 mock 160/160 属于独立 mock 证据，不等同真人通知
+  验收。Windows 11、特定终端/IME 组合仍不是全部覆盖。
+- 既有 Windows 首存间歇继续登记 `OPEN`（rc.4 artifact `17539394800`、rc.2/rc.4 job
+  `157662228613`、rc.5 job `157674094398`、run 51079737260 attempt 1 artifact
+  `17554644953`）；最终 CI 未复现，不宣称根因已修。Escape timer 120ms 偶发等旧异常保留
+  单独失败证据。
+- 支持范围仍是 Windows 10 / Windows 11 桌面版（Windows Terminal 或 conhost）；**Windows Server 不在 `0.9.3-rc.1` 支持范围**（含 Server 2025）。所有验证保持
+  `EVIDENCE_LIMITED` / `NOT_MEASURED` / `NOT_ADMITTED` 边界。
+
+## 拟发布门槛、渠道、tag/Release 与回退锚点（只写在案，本单不执行）
+
+1. **待 Owner 另行授权**：本准备单不创建 tag、不创建 GitHub Release、不执行 `npm publish`、
+   不改 dist-tag、不合并 PR。
+2. **精确 RC SHA 的完整 19-leg Linux + Windows ConPTY CI 19/19 success**（Linux 九条 +
+   Windows ConPTY 九条 + `rc5-characterization`，保留 CI-PERF 与既有门禁）是发布硬门槛；
+   红项保留证据并停，不自动 rerun、不静默降门槛。精确 RC SHA/tree、attempt 与各 leg 日志
+   记录在 `.dispatch/RELAY-093-RC1-PREP-01-REPORT.md` 与 PR #138；本文件不预写尚未产生的
+   新 SHA 结果。
+3. **拟发布顺序（不执行）**：确认 exact checkout cwd、`git rev-parse HEAD` 与拟 tag 目标
+   一致；只从该精确 SHA 发布，不从其它分支发布、不 repack。annotated tag `v0.9.3-rc.1`
+   指向该精确 SHA 并普通 push → GitHub **Pre-release**（`--prerelease`，notes 用本文件，
+   附件上传获批 RC 原始 tarball）→ `npm publish <获批的 dsh-ssh-tui-0.9.3-rc.1.tgz> --tag next`
+   （仅 `next`；`latest` 保留 `0.9.2`，不得把 RC 发布到 `latest`）。
+4. **读回与回退**：读回 npm dist-tags 应为 `latest` = `0.9.2`、`next` = `0.9.3-rc.1`；下载
+   registry tarball 与本地原件逐字节比较并记录哈希，独立字节读回完成前保持 HOLD。回退
+   锚点：`npm dist-tag add dsh-ssh-tui@0.9.2 next`（已发布 `0.9.2`）；`latest` 始终未动；
+   不删历史预发布；`npm unpublish` 仅在 Owner 另行明确批准后使用（同版本 24 小时内不可
+   重用）。
+
+## 历史冻结材料（2026-12-22，`RELAY-093-F4-F5`）
+
+> 以下保留 2026-12-22 开发候选冻结说明作为历史记录；当时 tracked package identity 为
+> `0.9.3`（未发布开发候选），后于 2026-12-23 统一为 `0.9.3-rc.1`（见顶部）。历史段落的
+> “未发布 / NOT_MEASURED / OPEN”等状态属于各自时间点，不读作 RC 准备后的当前结论。
 
 ## 身份与来源
 

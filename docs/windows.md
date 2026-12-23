@@ -17,7 +17,7 @@ dsh plugin --profile tui add dsh-ssh-tui@0.9.2
 dsh --profile tui
 ```
 
-`0.9.2` 是 2026-12-21 发布的当前 Stable（八条精确 Host）；`0.2.2-rc.5` + `0.9.2` 是一个已知的精确组合。不要省略 Host 版本：更新的 0.2.3 alpha 或九条 pin 之外的 Host 是 **NOT_ADMITTED**（已发布 `0.9.2` 仍为八条），不要用 `--force` / `--legacy-peer-deps` 绕过 peer 解析。本开发分支（`release/relay-0.9.3-dev`，未发布）在声明窗口中新增第 9 条 `0.3.0-rc.4`，并为它增加 Linux/Windows ConPTY leg；**本分支 tracked package identity 为 `0.9.3`（未发布开发候选，不是已发布版本，不创建 tag/GitHub Release/npm 版本，不改 dist-tag；`latest` 仍为 `0.9.2`、`next` 仍为 `0.9.2-rc.1`）**。`0.9.1` 是上一 Stable（2026-12-15，六条精确 Host，历史版本），`0.9.0` 是更早 Stable（九条 Host，历史版本）；`0.9.1-rc.1` / `rc.2` / `rc.3` 与 `0.9.2-rc.1` 是已发布预发布历史（`0.9.2-rc.1` 于 2026-12-20 发布为 GitHub Pre-release + npm `next`；`latest` 为 `0.9.2`、`next` 保留 `0.9.2-rc.1`）；此前未发布的开发候选 `0.9.2` 身份从未发布，旧 Windows 手工测试候选 tarball 保持历史。当前 Stable 声明八条精确 Host、本开发分支声明九条精确 Host，旧 Windows 手工安装卡见 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)（历史 RC 的手工步骤；真机 Windows 结果待验证，本轮不重测）。精确候选冻结/验证证据与真人 Windows Terminal SSH 长任务验收清单见 `.dispatch/RELAY-093-F4-F5-REPORT.md` 与 PR #138。
+`0.9.2` 是 2026-12-21 发布的当前 Stable（八条精确 Host）；`0.2.2-rc.5` + `0.9.2` 是一个已知的精确组合。不要省略 Host 版本：更新的 0.2.3 alpha 或九条 pin 之外的 Host 是 **NOT_ADMITTED**（已发布 `0.9.2` 仍为八条），不要用 `--force` / `--legacy-peer-deps` 绕过 peer 解析。本开发分支（`release/relay-0.9.3-dev`，未发布）在声明窗口中新增第 9 条 `0.3.0-rc.4`，并为它增加 Linux/Windows ConPTY leg；**本分支 tracked package identity 为 `0.9.3-rc.1`（未发布预发布候选，非发布版本；此前未发布开发候选身份 `0.9.3` 从未发布；不创建 tag/GitHub Release/npm 版本，不改 dist-tag；当前实测（2026-12-23 只读读回）`latest` = `next` = `0.9.2`，`0.9.3-rc.1` 尚未发布（registry E404）；2026-12-21 历史读回为 `latest` = `0.9.2`、`next` = `0.9.2-rc.1`；若经 Owner 另行批准发布，拟将 `0.9.3-rc.1` 只发布到 `next`（获批后 `next` 才为 `0.9.3-rc.1`），`latest` 保留 `0.9.2`）**。`0.9.1` 是上一 Stable（2026-12-15，六条精确 Host，历史版本），`0.9.0` 是更早 Stable（九条 Host，历史版本）；`0.9.1-rc.1` / `rc.2` / `rc.3` 与 `0.9.2-rc.1` 是已发布预发布历史（`0.9.2-rc.1` 于 2026-12-20 发布为 GitHub Pre-release + npm `next`，2026-12-21 历史读回 `latest` = `0.9.2`、`next` = `0.9.2-rc.1`；当前 2026-12-23 实测两者均为 `0.9.2`）；此前未发布的开发候选 `0.9.2` 身份从未发布，旧 Windows 手工测试候选 tarball 保持历史。当前 Stable 声明八条精确 Host、本开发分支声明九条精确 Host，旧 Windows 手工安装卡见 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)（历史 RC 的手工步骤；真机 Windows 结果待验证，本轮不重测）。精确候选冻结/验证证据与真人 Windows Terminal SSH 长任务验收清单见 `.dispatch/RELAY-093-F4-F5-REPORT.md`、`.dispatch/RELAY-093-RC1-PREP-01-REPORT.md` 与 PR #138。
 
 精确回退示例（仍留在 0.9.2 的八条已准入 Host 内）：
 
@@ -179,9 +179,21 @@ NOT_MEASURED**，本轮不重测 Windows。
 | 路径 | 实际运行位置 | CI 能证明什么 | 仍需真人验收什么 |
 |---|---|---|---|
 | **本机原生 ConPTY** | Windows Terminal / PowerShell 直接运行 `dsh --profile tui`；Host 由隐藏 PowerShell + ConPTY + 命名管道启动 | GitHub Windows runner 的 `test-windows` 九条 leg（九条精确 Host）覆盖单元套件、packed-artifact smoke、unmodified-pack 单 Cordis、真实 PTY 探针（含 `--busy`、`--picker-enter` 真实 Picker Enter 接回同一 Host、`--crash`/drop 等）；这不等同于 Windows Server 支持，也不替代真机 Windows 11/IME 组合 | 隐藏 Host 控制台在你的桌面确实不可见；`%USERPROFILE%` 与 `$HOME` 不一致账户；真实 Windows 11 / Windows Terminal / IME 组合；长时间真实使用 |
-| **Windows Terminal 经 SSH 到远端** | Windows 本地终端只发起 `ssh host`；`dsh --profile tui` 运行在远端 Linux Host 上，走远端 Linux PTY + SSH relay | Linux 九条 CI legs 覆盖远端 Linux PTY 行为；Windows Terminal 只体现客户端终端能力（颜色/Unicode/鼠标/OSC 52 等） | 真实 Windows Terminal SSH 会话中的显示、复制、调整窗口、断线/重连、后台 `/notify` 长任务、锁/恢复与 `/status`；**当前状态 NOT_MEASURED** |
+| **Windows Terminal 经 SSH 到远端** | Windows 本地终端只发起 `ssh host`；`dsh --profile tui` 运行在远端 Linux Host 上，走远端 Linux PTY + SSH relay | Linux 九条 CI legs 覆盖远端 Linux PTY 行为；Windows Terminal 只体现客户端终端能力（颜色/Unicode/鼠标/OSC 52 等） | 2026-12-23 Owner 对冻结 dev `0.9.3` artifact 完成核心 1–6 PASS（见下）；`0.9.3-rc.1` RC bytes、原生 ConPTY、特定终端/IME 与真人额外通知项仍为 `NOT_MEASURED` |
 
-### 真人 Windows Terminal SSH 长任务验收清单（NOT_MEASURED）
+### 2026-12-23 Owner 验收记录（冻结 dev 0.9.3 artifact；RC bytes 仍 NOT_MEASURED）
+
+- 2026-12-23 Owner 在 Windows Terminal 经 SSH 到 Linux Host `0.3.0-rc.4` 上，对冻结 dev
+  `0.9.3` artifact 完成核心 1–6 PASS：同一长任务约 1m28s、断开 22s、小范围（Picker 显示
+  同一会话「忙 · 已断线、可重新接入」并接回同一 Host，`/disconnect` 后继续，`/status`
+  显示实时回合状态并与完成时间一致，`/exit` 后仅历史由 Owner 确认）；Linux 隔离 mock
+  160/160。该结果属于冻结 dev artifact 的字节，**不是** `0.9.3-rc.1` RC 包字节。
+- `0.9.3-rc.1` 仅做版本/文档/identity-only 收口，行为差异继承冻结 dev 候选；**RC 包字节（`dsh-ssh-tui-0.9.3-rc.1.tgz`）尚未真人测试**，不冒充已测。原生 ConPTY、特定 Windows 11/IME 组合与真人额外通知项仍为 `NOT_MEASURED`；Windows Server 仍不在支持范围。
+- 既有 Windows 首存间歇继续 `OPEN`（最终 CI 未复现，不宣称根因已修）；Escape timer 等旧异常保留单独证据。
+
+### 真人 Windows Terminal SSH 长任务验收清单（0.9.3-rc.1 RC bytes 仍 NOT_MEASURED）
+
+以下清单保留为未来对 RC bytes 的真机验收步骤；本轮 RC bytes 未真人测试。
 
 在私人 Windows 10/11 桌面 + Windows Terminal 上执行并记录结果（PASS / FAIL / 待验证）：
 
