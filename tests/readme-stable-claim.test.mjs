@@ -56,7 +56,7 @@ const RELEASE = Object.freeze({
 
 // The 0.9.2 stable published eight Hosts (0.9.1-rc.3 dropped 0.2.0 / 0.2.1
 // and added 0.3.0-rc.1; 0.9.2 added rc.2 / rc.3). This 0.9.3 development branch
-// adds 0.3.0-rc.4 as the ninth declared Host; the published 0.9.2 scope stays
+// adds 0.3.0-rc.4 and 0.3.0-rc.5 as the ninth/tenth declared Hosts; the published 0.9.2 scope stays
 // historical at eight.
 const HOSTS = Object.freeze([
   '0.2.2-rc.1',
@@ -68,6 +68,7 @@ const HOSTS = Object.freeze([
   '0.3.0-rc.2',
   '0.3.0-rc.3',
   '0.3.0-rc.4',
+  '0.3.0-rc.5',
 ]);
 const UNION = HOSTS.join(' || ');
 
@@ -720,18 +721,18 @@ test('release-claim oracle accepts the published RCs and rejects unpublished ver
   );
 });
 
-test('READMEs keep the exact nine-Host union, matrix counts and qualified limits', () => {
+test('READMEs keep the exact ten-Host union, matrix counts and qualified limits', () => {
   for (const name of ['README.md', 'README.en.md']) {
     const text = read(name);
-    assert.ok(text.includes(UNION), `${name} must keep the exact nine-Host union`);
+    assert.ok(text.includes(UNION), `${name} must keep the exact ten-Host union`);
     for (const host of HOSTS) {
       assert.ok(text.includes(host), `${name} must list the exact Host pin ${host}`);
     }
-    assert.match(text, /九条 Host|nine (?:exact )?Hosts?/i, `${name} must state the nine-Linux matrix`);
+    assert.match(text, /十条 Host|ten (?:exact )?Hosts?/i, `${name} must state the ten-Linux matrix`);
     assert.match(
       text,
-      /九条 ConPTY|nine-line ConPTY|nine ConPTY/i,
-      `${name} must state the nine-line ConPTY subset`,
+      /十条 ConPTY|ten-line ConPTY|ten ConPTY/i,
+      `${name} must state the ten-line ConPTY subset`,
     );
     assert.match(
       text,

@@ -495,6 +495,7 @@ test('collectDoctor reads the real patch, manifest, and bundle rows', async () =
     assert.equal(snapshot.compatibility.releases['0.3.0-rc.2'], 'compatible')
     assert.equal(snapshot.compatibility.releases['0.3.0-rc.3'], 'compatible')
     assert.equal(snapshot.compatibility.releases['0.3.0-rc.4'], 'compatible')
+    assert.equal(snapshot.compatibility.releases['0.3.0-rc.5'], 'compatible')
     // The shipped bundle patch is read from the package root, next to lib/.
     assert.ok(Array.isArray(snapshot.bundleRows))
     const checks = doctorChecks(snapshot)

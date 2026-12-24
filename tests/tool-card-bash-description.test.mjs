@@ -24,7 +24,7 @@ import { SshTui } from '../lib/tui.js'
 
 setLocale('zh')
 
-function fixture() {
+function fixture(hostVersion = '0.3.0-rc.4') {
   const ctx = { get: () => undefined, on() { return () => {} } }
   const agent = {
     id: 'main-session',
@@ -33,7 +33,7 @@ function fixture() {
     session: { id: 'main-session', events: [] },
     cancel() {},
   }
-  const tui = new SshTui(ctx, agent, { sessionId: 'main-session', color: false })
+  const tui = new SshTui(ctx, agent, { sessionId: 'main-session', color: false, hostVersion })
   tui.rows.length = 0
   return { tui, agent }
 }
@@ -213,4 +213,48 @@ test('a described Bash result keeps the existing shell-card parsing and workdir 
   assert.equal(settled.exitCode, 2)
   assert.equal(settled.status, 'error')
   assert.equal(settled.output, 'boom')
+})
+
+
+test('0.3.0-rc.5 pwsh omitted description and foreground promotion are background-aware only on rc.5', () => {
+  const omitted = JSON.stringify({ command: 'Get-ChildItem' })
+  // rc.5: PowerShell may omit description; a one-shot result with absolute cwd
+  // is a shell card, and a promoted foreground result is a background job.
+  assert.deepEqual(
+    shellResultMode('pwsh', omitted, { cwd: '/work' }, { hostVersion: '0.3.0-rc.5' }),
+    { mode: 'shell', cwd: '/work' },
+  )
+  const promotedText = 'partial output\n[still running after 500ms; moved to background job pwsh-1]'
+  assert.deepEqual(
+    shellResultMode('pwsh', omitted, { cwd: '/work' }, { output: promotedText, hostVersion: '0.3.0-rc.5' }),
+    { mode: 'background', cwd: '/work' },
+  )
+  // rc.4 keeps its prior behavior exactly (generic for pwsh omission, shell for
+  // a described result that is not marked promoted by the rc.5 bridge).
+  assert.equal(
+    shellResultMode('pwsh', omitted, { cwd: '/work' }, { hostVersion: '0.3.0-rc.4' }).mode,
+    'generic',
+  )
+  assert.equal(
+    shellResultMode('pwsh', JSON.stringify({ command: 'Get-ChildItem', description: 'List' }), { cwd: '/work' }, { output: promotedText, hostVersion: '0.3.0-rc.4' }).mode,
+    'shell',
+  )
+
+  // TUI row: rc.5 promoted foreground pwsh settles as background (no exit code).
+  const { tui, agent } = fixture('0.3.0-rc.5')
+  call(tui, agent, 'p1', 'pwsh', { command: 'sleep 30' })
+  const settled = result(tui, agent, 'p1', promotedText, { cwd: '/work' })
+  assert.equal(settled.background, true)
+  assert.equal(settled.cwd, '/work')
+  assert.equal(settled.exitCode, undefined)
+  assert.equal(settled.status, 'ok')
+  assert.equal(settled.output, promotedText)
+
+  // rc.4 TUI keeps the legacy shell card (no background flag) for the same text.
+  const rc4 = fixture('0.3.0-rc.4')
+  call(rc4.tui, rc4.agent, 'p2', 'pwsh', { command: 'sleep 30', description: 'Wait' })
+  const legacy = result(rc4.tui, rc4.agent, 'p2', promotedText, { cwd: '/work' })
+  assert.equal(legacy.background, undefined)
+  assert.equal(legacy.cwd, '/work')
+  assert.equal(legacy.output, promotedText)
 })

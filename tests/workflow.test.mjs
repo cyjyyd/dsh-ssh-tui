@@ -143,21 +143,21 @@ test('the host matrices cover all nine declared Hosts on both Linux and Windows'
   // 0.9.2 added 0.3.0-rc.2 / rc.3, and the 0.9.3 development line adds
   // 0.3.0-rc.4. The Windows matrix covers the whole declared window rather
   // than a narrower subset — the delegate carries teardown and frame facts
-  // there. With the rc5 characterization job that is 9 + 9 + 1 = 19 legs.
+  // there. With the rc5 characterization job that is 10 + 10 + 1 = 21 legs.
   const text = readWorkflow()
   const matrices = [...text.matchAll(/^ {8}dsh: \[([^\]]*)\]$/gmu)].map(match =>
     match[1].split(',').map(entry => entry.trim().replaceAll('"', '')).filter(Boolean))
   assert.equal(matrices.length, 2, 'the workflow must keep exactly the Linux and Windows matrices')
   assert.deepEqual(matrices[0], [
-    '0.2.2-rc.5', '0.2.2-rc.4', '0.2.2-rc.3', '0.2.2-rc.2', '0.2.2-rc.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4',
-  ], 'nine Linux legs, one per declared Host, newest last')
+    '0.2.2-rc.5', '0.2.2-rc.4', '0.2.2-rc.3', '0.2.2-rc.2', '0.2.2-rc.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5',
+  ], 'ten Linux legs, one per declared Host, newest last')
   assert.deepEqual(matrices[1], [
-    '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4',
-  ], 'nine Windows ConPTY legs, one per declared Host')
+    '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5',
+  ], 'ten Windows ConPTY legs, one per declared Host')
   assert.equal(
     matrices[0].length + matrices[1].length + 1,
-    19,
-    '9 Linux + 9 Windows + rc5-characterization = 19 equivalent gates',
+    21,
+    '10 Linux + 10 Windows + rc5-characterization = 21 equivalent gates',
   )
 })
 
@@ -272,11 +272,13 @@ test('the rc.5 characterization has its own isolated, synthetic-only job', () =>
   assert.match(smoke, /matrix\.dsh == '0\.3\.0-rc\.2'/u)
   assert.match(smoke, /matrix\.dsh == '0\.3\.0-rc\.3'/u)
   assert.match(smoke, /matrix\.dsh == '0\.3\.0-rc\.4'/u)
+  assert.match(smoke, /matrix\.dsh == '0\.3\.0-rc\.5'/u)
   assert.doesNotMatch(smoke, /allow-version/u)
   const unmodified = jobStepBlocks(text, 'test')
     .find(block => block.includes('packed-unmodified-host.mjs'))
   assert.ok(unmodified !== undefined, 'the Linux job must keep the unmodified-pack gate')
   assert.match(unmodified, /matrix\.dsh == '0\.3\.0-rc\.4'/u)
+  assert.match(unmodified, /matrix\.dsh == '0\.3\.0-rc\.5'/u)
 })
 
 test('only the non-default legs rewrite the manifest, and the default one is declared', async () => {

@@ -911,6 +911,8 @@ export interface TuiConfig {
   goodbye?: string
   /** Whether this launch resumes an existing persisted session. */
   resume?: boolean
+  /** Exact running Host version; defaults to the installed Host package. */
+  hostVersion?: string
   /** One-line notice after entering a resumed session's working directory. */
   cwdNotice?: string
   /**
@@ -2072,6 +2074,7 @@ export class SshTui {
   private readonly onDetach: (() => void | Promise<void>) | undefined
   private renderTimer: ReturnType<typeof setInterval> | undefined
   private readonly color: boolean
+  private readonly hostVersion: string
   private readonly maxToolOutputLines: number
   private readonly showReasoning: boolean
   private workspaceView: WorkspaceView = 'detailed'
@@ -2758,6 +2761,7 @@ export class SshTui {
     // renderers have no session handle and read the active palette.
     this.theme = setActiveTheme(process.env.DSH_TUI_THEME ?? this.readThemeName())
     this.color = this.colorDepth !== 'none'
+    this.hostVersion = config.hostVersion ?? hostDshVersion()
     this.lastSessionRoute = config.restoredRoute
     this.maxToolOutputLines = Math.max(1, config.maxToolOutputLines ?? 6)
     this.showReasoning = config.showReasoning !== false
@@ -9003,7 +9007,10 @@ export class SshTui {
           const isShell = SHELL_TOOL_NAMES.has(row.name)
           let shellExitFailed = false
           if (isShell) {
-            const result = shellResultMode(row.name, row.args, event.data.meta)
+            const result = shellResultMode(row.name, row.args, event.data.meta, {
+              output,
+              hostVersion: this.hostVersion,
+            })
             if (result.mode === 'generic') {
               // No description (0.3.0-rc.4 Bash) and no recorded absolute cwd:
               // a persistent shell has no single exit status. Keep the result

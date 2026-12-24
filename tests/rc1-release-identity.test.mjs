@@ -52,18 +52,22 @@ const HOSTS = [
   '0.3.0-rc.2',
   '0.3.0-rc.3',
   '0.3.0-rc.4',
+  '0.3.0-rc.5',
 ];
 const DROPPED_HOSTS = ['0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.5'];
 const UNION = HOSTS.join(' || ');
 // The published 0.9.2 stable and its release notes carry the historical
 // eight-host union; this development branch adds the ninth Host on top.
-const HISTORICAL_8_UNION = HOSTS.filter(host => host !== '0.3.0-rc.4').join(' || ');
+const HISTORICAL_8_UNION = HOSTS.filter(host => host !== '0.3.0-rc.4' && host !== '0.3.0-rc.5').join(' || ');
+// The nine-Host union carried by the rc.1 preparation documents (now historical).
+const HISTORICAL_9_UNION = HOSTS.filter(host => host !== '0.3.0-rc.5').join(' || ');
 // The nine Hosts the earlier candidates declared. Their release notes are history:
 // they listed all nine at the time, so the historical-note checks read this set,
 // not the nine-version window this candidate declares.
 const HISTORICAL_HOSTS = [...DROPPED_HOSTS, ...HOSTS.filter(host => host.startsWith('0.2.2'))];
 const RELEASE = '0.9.2';
-const RC_IDENTITY = '0.9.3-rc.1';
+const RC_IDENTITY = '0.9.3-dev.rc5.1';
+const PREVIOUS_RC_IDENTITY = '0.9.3-rc.1';
 const PREVIOUS_DEV_IDENTITY = '0.9.3';
 const STABLE_DATE = '2026-12-21';
 const RC = '0.9.2-rc.1';
@@ -168,7 +172,7 @@ const EN_092_DISCLOSURE =
 const LICENSE_SHA256 =
   '3604cc73ccb1f5f316f94df35fef7adb4b4f8b73faa94071f18368139a474101';
 
-test('package identity is the unreleased 0.9.3-rc.1 release candidate with nine Hosts and MITNC-1.0 license', () => {
+test('package identity is the unreleased 0.9.3-dev.rc5.1 development candidate with ten Hosts and MITNC-1.0 license', () => {
   const pkg = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
   const license = read('LICENSE');
@@ -182,6 +186,8 @@ test('package identity is the unreleased 0.9.3-rc.1 release candidate with nine 
   );
   assert.notEqual(pkg.version, RELEASE,
     `the published ${RELEASE} stable must not remain the unreleased development package identity`);
+  assert.notEqual(pkg.version, PREVIOUS_RC_IDENTITY,
+    'the published 0.9.3-rc.1 prerelease must not remain the package identity');
   assert.notEqual(pkg.version, PREVIOUS_DEV_IDENTITY,
     'the earlier unpublished 0.9.3 development candidate identity must not remain the package identity');
   assert.notEqual(pkg.version, RC,
@@ -210,7 +216,7 @@ test('package identity is the unreleased 0.9.3-rc.1 release candidate with nine 
   assert.equal(
     compat.dsh,
     UNION,
-    'dsh.compatibility.dsh must stay the exact nine-Host union, with no declared Host dropped',
+    'dsh.compatibility.dsh must stay the exact ten-Host union, with no declared Host dropped',
   );
   assert.equal(
     pkg.peerDependencies['@deepseek-ai/dsh-agent'],
@@ -226,7 +232,7 @@ test('package identity is the unreleased 0.9.3-rc.1 release candidate with nine 
     );
     assert.ok(
       UNION.split(' || ').includes(host),
-      `${host} must be in the declared nine-Host union`,
+      `${host} must be in the declared ten-Host union`,
     );
   }
   // The dropped lines keep an explicit refusal rather than disappearing: a store
@@ -241,13 +247,13 @@ test('package identity is the unreleased 0.9.3-rc.1 release candidate with nine 
     assert.equal(
       UNION.split(' || ').includes(dropped),
       false,
-      `${dropped} must not be in the declared nine-Host union`,
+      `${dropped} must not be in the declared ten-Host union`,
     );
   }
   assert.equal(
     Object.values(compat.dshReleases).filter((state) => state === 'compatible').length,
-    9,
-    `exactly nine Host releases are compatible for the ${RELEASE} candidate`,
+    10,
+    `exactly ten Host releases are compatible for the ${RC_IDENTITY} candidate`,
   );
 });
 
@@ -282,8 +288,8 @@ test('READMEs distinguish 0.9.2 stable / published 0.9.2-rc.1 from historical 0.
     assert.match(text, /NOT_ADMITTED/, `${name} must distinguish newer unadmitted Hosts`);
     assert.match(
       text,
-      /package identity[^\n]{0,80}`0\.9\.3-rc\.1`/i,
-      `${name} must name the unreleased ${RC_IDENTITY} release candidate package identity`,
+      /package identity[^\n]{0,80}`0\.9\.3-dev\.rc5\.1`/i,
+      `${name} must name the unreleased ${RC_IDENTITY} development candidate package identity`,
     );
     assert.ok(
       text.includes(RC_IDENTITY),
@@ -291,8 +297,12 @@ test('READMEs distinguish 0.9.2 stable / published 0.9.2-rc.1 from historical 0.
     );
     assert.match(
       text,
-      /`0\.9\.3-rc\.1`[^\n]{0,100}(?:未发布|尚未发布|unreleased|not yet published)/i,
-      `${name} must mark 0.9.3-rc.1 as unreleased`,
+      /`0\.9\.3-dev\.rc5\.1`[^\n]{0,120}(?:未发布|尚未发布|unreleased|not yet published)/i,
+      `${name} must mark ${RC_IDENTITY} as unreleased`,
+    );
+    assert.ok(
+      text.includes('0.9.3-rc.1'),
+      `${name} must keep the published 0.9.3-rc.1 historical prerelease identity`,
     );
     assert.doesNotMatch(
       text,
@@ -1128,7 +1138,7 @@ test('0.9.3-rc.1 release notes and Windows docs separate dev acceptance from RC 
   assert.match(notes, /`0\.9\.3`（未发布开发候选）|未发布开发候选 `0\.9\.3`/,
     `${path} must record that the earlier 0.9.3 dev candidate identity was never published`);
   assert.match(notes, /MITNC-1\.0/, `${path} must record the MITNC-1.0 license`);
-  assert.ok(notes.includes(UNION), `${path} must carry the exact nine-Host union`);
+  assert.ok(notes.includes(HISTORICAL_9_UNION), `${path} must carry the historical nine-Host union`);
   assert.match(notes, /Windows Server 不在 `0\.9\.3-rc\.1` 支持范围/, `${path} must carry the Windows Server exclusion`);
   assert.match(notes, /2026-12-23 Owner/, `${path} must record the Owner acceptance date`);
   assert.match(notes, /核心 1–6 PASS/, `${path} must scope the Owner acceptance`);

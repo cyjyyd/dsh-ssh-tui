@@ -19,16 +19,16 @@ jobs:
         # runs the full probe set; every other Linux leg rewrites the manifest
         # with scripts/ci-pin-line.mjs and installs from scratch.
         #
-        # The declared window is the exact nine-version union
+        # The declared window is the exact ten-version union
         # `0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5
-        # || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4` (peer
+        # || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5` (peer
         # dependencies and dshReleases state the same fact), not an unbounded
         # semver range. Every declared Linux version keeps a leg: the default runs
-        # the full probe set, the other eight typecheck plus the suite and the
+        # the full probe set, the other nine typecheck plus the suite and the
         # host-independent probes.
         #
-        # The Windows ConPTY leg runs the same nine versions here: 0.2.2-rc.1 … rc.5
-        # and 0.3.0-rc.1 / rc.2 / rc.3 / rc.4. ConPTY is where the delegate carries
+        # The Windows ConPTY leg runs the same ten versions here: 0.2.2-rc.1 … rc.5
+        # and 0.3.0-rc.1 / rc.2 / rc.3 / rc.4 / rc.5. ConPTY is where the delegate carries
         # the teardown and frame facts, so the newest line is covered there rather
         # than only on Linux.
         #
@@ -40,8 +40,8 @@ jobs:
         # Pinning a leg to an older rc *within* a line does not resolve when that
         # rc peer-ranges a sibling the family later re-pinned, so each line keeps
         # every rc this candidate declares: 0.2.2-rc.1 … rc.5 plus 0.3.0-rc.1,
-        # rc.2, rc.3 and rc.4.
-        dsh: ["0.2.2-rc.5", "0.2.2-rc.4", "0.2.2-rc.3", "0.2.2-rc.2", "0.2.2-rc.1", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3", "0.3.0-rc.4"]
+        # rc.2, rc.3, rc.4 and rc.5.
+        dsh: ["0.2.2-rc.5", "0.2.2-rc.4", "0.2.2-rc.3", "0.2.2-rc.2", "0.2.2-rc.1", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3", "0.3.0-rc.4", "0.3.0-rc.5"]
     env:
       # Only npm download tarballs, keyed per OS/Node/Host/manifest below.
       # node_modules and built artifacts never cross Host lines or SHAs.
@@ -106,12 +106,12 @@ jobs:
       # …the same path on the artifact a user actually installs. Packed gates stay
       # serial before the lanes because they swap package.json while packing.
       - name: Packed-artifact smoke (npm pack → install → probes)
-        if: matrix.dsh == '0.2.2-rc.5' || matrix.dsh == '0.3.0-rc.1' || matrix.dsh == '0.3.0-rc.2' || matrix.dsh == '0.3.0-rc.3' || matrix.dsh == '0.3.0-rc.4'
+        if: matrix.dsh == '0.2.2-rc.5' || matrix.dsh == '0.3.0-rc.1' || matrix.dsh == '0.3.0-rc.2' || matrix.dsh == '0.3.0-rc.3' || matrix.dsh == '0.3.0-rc.4' || matrix.dsh == '0.3.0-rc.5'
         env:
           DSH_REUSE_JOB_BUILD: "1"
         run: node scripts/artifact-smoke.mjs
       - name: Unmodified pack against this Host Cordis graph
-        if: matrix.dsh == '0.3.0-rc.3' || matrix.dsh == '0.3.0-rc.4'
+        if: matrix.dsh == '0.3.0-rc.3' || matrix.dsh == '0.3.0-rc.4' || matrix.dsh == '0.3.0-rc.5'
         env:
           DSH_REUSE_JOB_BUILD: "1"
         run: node scripts/packed-unmodified-host.mjs
@@ -185,14 +185,16 @@ jobs:
           retention-days: 7
   # rc.5 is the default development line since 0.9.1-rc.3 — declared compatible and
   # installed by the default leg — and the real Host legs above prove its
-  # installation and lifecycle. This
-  # job keeps the independent characterization evidence: it installs the exact
-  # rc.5 family (and rc.4 only as the differential baseline) into its own trees,
-  # outside the repository dependency graph, and runs the synthetic
-  # loopback/refusal/event tests. No step reads a real key or reaches an external
-  # endpoint; the default-endpoint case replaces `fetch` with a tripwire. The
-  # suite skips in the normal `test` job, where those trees do not exist, so this
-  # job is where the rc.5 behavioral claim is actually executed.
+  # installation and lifecycle. This job keeps the independent characterization
+  # evidence: it installs the exact 0.2.2-rc.5 family (with 0.2.2-rc.4 as the
+  # differential baseline) and the exact 0.3.0-rc.5 family (with 0.3.0-rc.4 as
+  # the differential baseline) into its own trees, outside the repository
+  # dependency graph, and runs the synthetic loopback/refusal/event tests plus
+  # the 0.3.0-rc.5 change and rc.4-differential checks. No step reads a real key
+  # or reaches an external endpoint; the default-endpoint case replaces `fetch`
+  # with a tripwire. The suite skips in the normal `test` job, where those trees
+  # do not exist, so this job is where the rc.5 behavioral claim is actually
+  # executed.
   rc5-characterization:
     runs-on: ubuntu-latest
     env:
@@ -207,25 +209,27 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .npm-cache-tmp/_cacache
-          key: npm-${{ runner.os }}-node-${{ steps.node.outputs.node-version }}-dsh-0.2.2-rc.5+0.2.2-rc.4-char-${{ hashFiles('package.json', 'package-lock.json') }}
+          key: npm-${{ runner.os }}-node-${{ steps.node.outputs.node-version }}-dsh-0.2.2-rc.5+0.2.2-rc.4+0.3.0-rc.5+0.3.0-rc.4-char-${{ hashFiles('package.json', 'package-lock.json') }}
       - name: Install Relay build dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Build
         run: npm run build
-      - name: Strict single-family rc.5 install (rc.4 comparator)
+      - name: Strict single-family rc.5 install (rc.4 comparator, 0.2.2 and 0.3.0 lines)
         run: |
           set -euo pipefail
-          for version in 0.2.2-rc.5 0.2.2-rc.4; do
+          for version in 0.2.2-rc.5 0.2.2-rc.4 0.3.0-rc.5 0.3.0-rc.4; do
             root=".probe-tree/dsh-${version}"
             mkdir -p "$root"
             printf '{"name":"dsh-%s-strict","private":true,"version":"1.0.0","dependencies":{"@deepseek-ai/dsh":"%s"}}\n' "$version" "$version" > "$root/package.json"
             (cd "$root" && npm install --ignore-scripts --no-audit --no-fund)
           done
-      - name: rc.5 characterization (synthetic HTTP, refusal, replay)
+      - name: rc.5 characterization (synthetic HTTP, refusal, replay, 0.3.0-rc.5 change differential)
         env:
           DSH_RC5_ROOT: ${{ github.workspace }}/.probe-tree/dsh-0.2.2-rc.5
           DSH_RC4_ROOT: ${{ github.workspace }}/.probe-tree/dsh-0.2.2-rc.4
-        run: node --test --test-reporter=spec tests/rc5-compat-characterization.test.mjs tests/rc5-rc4-differential.test.mjs
+          DSH_030_RC5_ROOT: ${{ github.workspace }}/.probe-tree/dsh-0.3.0-rc.5
+          DSH_030_RC4_ROOT: ${{ github.workspace }}/.probe-tree/dsh-0.3.0-rc.4
+        run: node --test --test-reporter=spec tests/rc5-compat-characterization.test.mjs tests/rc5-rc4-differential.test.mjs tests/rc5-030-compat-characterization.test.mjs tests/rc5-030-rc4-differential.test.mjs
   # The display channel is an AF_UNIX socket on POSIX but a \\.\pipe\ named
   # pipe on Windows (fs.access() cannot see pipes), so the Windows startup
   # path only gets real coverage on a Windows runner.
@@ -234,7 +238,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dsh: ["0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3", "0.3.0-rc.4"]
+        dsh: ["0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3", "0.3.0-rc.4", "0.3.0-rc.5"]
     env:
       NPM_CONFIG_CACHE: ${{ github.workspace }}/.npm-cache-tmp
     steps:
@@ -322,7 +326,7 @@ jobs:
           DSH_REUSE_JOB_BUILD: "1"
         run: node scripts/artifact-smoke.mjs
       - name: Unmodified pack against this Host Cordis graph
-        if: matrix.dsh == '0.3.0-rc.3' || matrix.dsh == '0.3.0-rc.4'
+        if: matrix.dsh == '0.3.0-rc.3' || matrix.dsh == '0.3.0-rc.4' || matrix.dsh == '0.3.0-rc.5'
         env:
           DSH_REUSE_JOB_BUILD: "1"
         run: node scripts/packed-unmodified-host.mjs

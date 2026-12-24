@@ -12,6 +12,26 @@
 
 ---
 
+## 0.9.3-dev.rc5.1 — 未发布开发候选（2026-12-24，`RELAY-093-RC5-COMPAT-01`）
+
+> 本隔离分支 `release/relay-0.9.3-rc5` 的 tracked package identity 为
+> `0.9.3-dev.rc5.1`（未发布 dev candidate；**不是**已发布 `0.9.3-rc.1`，
+> 不代表 PR #138，不创建 tag/GitHub Release/npm 版本，不改 dist-tag）。
+> **当前实测（2026-12-24 只读读回）**：npm `latest` = `0.9.2`、`next` =
+> `0.9.3-rc.1`；`0.9.3-rc.1` 已保留为历史预发布，本候选不修改它或发布。
+> `0.9.3-dev.rc5.1` 未发布（无 registry 条目）。
+
+- **Added**：精确兼容窗口新增第 10 条 Host `0.3.0-rc.5`
+  （`@deepseek-ai/dsh@0.3.0-rc.5` 官方 tarball 5,862,840 B，SHA-256
+  `ddae093c…b247d7`；Cordis 4.2.1 单一 copy；schemastery 3.20.1），并增加
+  Linux/Windows ConPTY 两条 CI leg 与 characterization 针对 0.3.0-rc.5 的
+  rc.4 differential。
+- **Changed**：rc.5 允许 PowerShell 省略 `description`；Relay 仅对精确
+  `0.3.0-rc.5` Host 把省略 description 的 pwsh 结果与 foreground timeout
+  promoted 结果识别为 shell/background 语义，保留已准入 9 条 Host 的原行为。
+- **Docs/Internal**：README/README.en/windows 同步未发布开发候选身份、
+  十条精确 Host 并集与未发布声明；既有 rc.1 冻结件/发布件/PR #138 不改。
+
 ## 0.9.3-rc.1 — 未发布预发布候选（2026-12-23，`RELAY-093-RC1-PREP-01`）
 
 > 本单只做已验收冻结开发候选 `0.9.3` 的唯一版本化收口：tracked package identity 统一为
