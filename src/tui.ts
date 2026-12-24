@@ -55,6 +55,7 @@ import {
   type SessionTitleSnapshotLike,
   type SettingsGeneration,
   type StreamChunkLike,
+  resolveHostDshVersion,
 } from './dsh-compat.js'
 import { classifyApprovalDetailed, commandForApprovalRequest, isApprovalStatusArg, parseAutoApprovalMode, type AutoApprovalMode } from './auto-approval.js'
 import type { FooterActivityKind } from './footer-budget.js'
@@ -1487,15 +1488,7 @@ function dshHomeDir(): string {
  * rather than what is installed elsewhere.
  */
 function hostDshVersion(): string {
-  for (const id of ['@deepseek-ai/dsh-agent/package.json', '@deepseek-ai/dsh/package.json']) {
-    try {
-      const parsed = createRequire(import.meta.url)(id) as { version?: unknown }
-      if (typeof parsed.version === 'string') return parsed.version
-    } catch {
-      // try the next candidate
-    }
-  }
-  return 'unknown'
+  return resolveHostDshVersion()
 }
 
 function displayDshPath(file: string): string {

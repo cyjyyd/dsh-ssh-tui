@@ -15,6 +15,7 @@ import type { ContextFormed, TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { SessionId, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
 import type z from '@deepseek-ai/schemastery'
+import { createRequire } from 'node:module'
 
 /**
  * The source kind this plugin declares for the messages it commits itself: the
@@ -881,4 +882,40 @@ export function installModelSelectionCompat(
     return
   }
   throw new Error(`dsh-ssh-tui: unsupported installModelSelection arity ${install.length}`)
+}
+
+
+/**
+ * Resolve the running Host's exact version.
+ *
+ * In a packed install the plugin lives in the profile's `node_modules`, while
+ * the Host packages live in the CLI tree that booted the process. Resolution
+ * from `import.meta.url` therefore cannot see them and reports `unknown`; the
+ * running Host's own `argv[1]` (`.../@deepseek-ai/dsh/lib/bin.js`) is the
+ * anchor that resolves the real package. Keep the plugin-tree lookup first so
+ * every existing checkout/dev run keeps its exact behavior, then fall back to
+ * the Host entry point.
+ */
+export function resolveHostDshVersion(
+  anchorUrl: string = import.meta.url,
+  hostArgv1: string | undefined = process.argv[1],
+): string {
+  const anchors = [anchorUrl]
+  if (typeof hostArgv1 === 'string' && hostArgv1 !== '') anchors.push(hostArgv1)
+  for (const anchor of anchors) {
+    try {
+      const requireFrom = createRequire(anchor)
+      for (const id of ['@deepseek-ai/dsh-agent/package.json', '@deepseek-ai/dsh/package.json']) {
+        try {
+          const parsed = requireFrom(id) as { version?: unknown }
+          if (typeof parsed.version === 'string') return parsed.version
+        } catch {
+          // try the next candidate package
+        }
+      }
+    } catch {
+      // unreadable anchor; try the next one
+    }
+  }
+  return 'unknown'
 }
