@@ -422,21 +422,43 @@ export const RC5_COMPAT_HOST = '0.3.0-rc.5'
 
 /** Context the transcript fold has for a settled shell result. */
 export interface ShellResultContext {
-  /** Rendered result text, which carries the foreground-promotion marker. */
+  /** Rendered result text, which may carry the foreground-promotion marker. */
   output?: string
   /** Exact running Host version, when the caller knows it. */
   hostVersion?: string
+  /**
+   * The durable job registered for this same tool call that has not settled
+   * yet, when the session log provided one. The promotion marker's job id is
+   * only trusted when it matches this independently recorded identity; text
+   * printed by a command is never authority for a background job.
+   */
+  activeJobId?: string
 }
 
 /**
- * Whether a settled foreground shell result was promoted to a background job
- * on timeout. 0.3.0-rc.5 renders exactly
- * `[still running after <timeoutMs>ms; moved to background job <id>]` at the
- * end of the result; it is a job acknowledgement, not an exit status.
+ * Extract the job id a promotion-shaped marker at the very end of a result
+ * claims. The marker shape is 0.3.0-rc.5's
+ * `[still running after <timeoutMs>ms; moved to background job <id>]`; a
+ * command can print the same text, so this is only a claim until paired with
+ * a durable job registration for the same call.
  */
-export function isPromotedForegroundResult(output: unknown): boolean {
-  return typeof output === 'string'
-    && /\[still running after \d+ms; moved to background job [^\]\r\n]+\]\s*$/u.test(output)
+export function promotedForegroundJobId(output: unknown): string | undefined {
+  if (typeof output !== 'string') return undefined
+  const match = /\[still running after \d+ms; moved to background job ([^\]\r\n]+)\]\s*$/u.exec(output)
+  return match?.[1] === undefined ? undefined : match[1]
+}
+
+/**
+ * Whether a settled foreground shell result is the promotion acknowledgement
+ * for a durable job registered to this exact call. 0.3.0-rc.5 renders the
+ * marker above at the end of a promoted result; a separate `job/registered`
+ * event linked by the tool call id is the authority that the job exists.
+ * Both identities must agree. Without that association the caller presents
+ * the text conservatively instead of inventing a background job or exit code.
+ */
+export function isPromotedForegroundResult(output: unknown, activeJobId?: unknown): boolean {
+  if (typeof activeJobId !== 'string' || activeJobId === '') return false
+  return promotedForegroundJobId(output) === activeJobId
 }
 
 /**
@@ -458,13 +480,22 @@ export function shellResultMode(
   if (call === null) return { mode: 'generic' }
   const resultCwd = recordedAbsolutePath(meta, 'cwd')
   const rc5 = context.hostVersion === RC5_COMPAT_HOST
-  const promoted = rc5 && isPromotedForegroundResult(context.output)
+  const cwd = resultCwd ?? call.workdir
+  if (call.background) return { mode: 'background', ...(cwd === undefined ? {} : { cwd }) }
+  const markerJobId = rc5 ? promotedForegroundJobId(context.output) : undefined
+  const promoted = rc5 && isPromotedForegroundResult(context.output, context.activeJobId)
+  if (markerJobId !== undefined && !promoted) {
+    // The text looks like a promotion acknowledgement, but no still-open job
+    // registered to this call confirms it. Do not infer a background job OR a
+    // shell exit status from command-authored text: present a generic card
+    // with the recorded output unchanged.
+    return { mode: 'generic' }
+  }
   if (call.description === undefined) {
     const oneShot = resultCwd !== undefined && (name === 'bash' || (rc5 && name === 'pwsh'))
     if (!oneShot && !promoted) return { mode: 'generic' }
   }
-  const cwd = resultCwd ?? call.workdir
-  if (call.background || promoted) return { mode: 'background', ...(cwd === undefined ? {} : { cwd }) }
+  if (promoted) return { mode: 'background', ...(cwd === undefined ? {} : { cwd }) }
   return { mode: 'shell', ...(cwd === undefined ? {} : { cwd }) }
 }
 

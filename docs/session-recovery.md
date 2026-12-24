@@ -13,6 +13,13 @@ F1–F5 收口。恢复分类只改变**恢复体验与提示**：不改变锁�
 未改名/重打（见 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)）；真机
 Windows Terminal SSH 长任务结果仍待验证，本轮不重测 Windows。
 
+> **本地未发布 `0.9.3-rc.2` 候选（2026-12-24，`RELAY-093-RC2-REVIEW-FIX-01`）**：在 exact
+> `246c211` 基线只修复两项复核问题——rc.5 foreground promotion 仅在结果尾部 job id 与
+> 同 call 的持久化未结算 `job/registered` 身份一致时按 background 展示，否则保守 generic；
+> Host 版本解析保留 checkout/dev 与 packed CLI 路径，但双根冲突/损坏/不可信来源 fail-closed
+> 为 `unknown`。既有 F1–F5 状态/通知与九条旧 Host 行为不扩大，历史 rc.1 与 dev.rc5.1 证据
+> 不混用。详见 [release-notes-0.9.3-rc.2.md](release-notes-0.9.3-rc.2.md)。
+
 > **0.9.3 开发线 F4–F5 候选冻结收口（2026-12-22，`RELAY-093-F4-F5`，未发布 / 非发布授权）**：
 > 新增 F4 可选后台生命周期通知（`/notify events completed failed waiting`，默认全关、显式
 > opt-in、F1 只读状态模型、同 turn/同状态去重、最小脱敏载荷、异步且失败只记录可观测、不

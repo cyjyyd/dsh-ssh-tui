@@ -15,7 +15,10 @@ import type { ContextFormed, TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { SessionId, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
 import type z from '@deepseek-ai/schemastery'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { dirname, isAbsolute, relative, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 /**
  * The source kind this plugin declares for the messages it commits itself: the
@@ -885,37 +888,115 @@ export function installModelSelectionCompat(
 }
 
 
+function readPackageRecord(file: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
+    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function resolvedPackageVersion(anchorUrl: string, id: string): string | undefined {
+  try {
+    const requireFrom = createRequire(anchorUrl)
+    const packageFile = requireFrom.resolve(`${id}/package.json`)
+    const parsed = readPackageRecord(packageFile)
+    if (parsed?.['name'] !== id) return undefined
+    const version = parsed['version']
+    return typeof version === 'string' && version !== '' ? version : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The plugin tree first, preserving the checkout/dev lookup exactly. */
+function pluginTreeDshVersion(anchorUrl: string): string | undefined {
+  for (const id of ['@deepseek-ai/dsh-agent', '@deepseek-ai/dsh']) {
+    const version = resolvedPackageVersion(anchorUrl, id)
+    if (version !== undefined) return version
+  }
+  return undefined
+}
+
+function canonicalPath(file: string): string {
+  try {
+    return realpathSync(file)
+  } catch {
+    return resolve(file)
+  }
+}
+
+function declaredBinEntries(bin: unknown): string[] {
+  if (typeof bin === 'string') return [bin]
+  if (typeof bin !== 'object' || bin === null || Array.isArray(bin)) return []
+  return Object.values(bin).filter((value): value is string => typeof value === 'string')
+}
+
+/**
+ * Resolve a version only when `argv[1]` is the actual CLI entry of the
+ * running `@deepseek-ai/dsh` package. An arbitrary script that merely sits
+ * near a package declaration is not an authority for the Host version.
+ * Paths are turned into file URLs with `pathToFileURL` so spaces, non-ASCII
+ * names, and Windows drive paths resolve through Node's own URL handling.
+ */
+function trustedCliDshVersion(hostArgv1: unknown): string | undefined {
+  if (typeof hostArgv1 !== 'string' || hostArgv1.trim() === '') return undefined
+  let entry: string
+  let packageFile: string
+  try {
+    entry = resolve(hostArgv1)
+    if (!existsSync(entry) || !statSync(entry).isFile()) return undefined
+    packageFile = createRequire(pathToFileURL(entry).href).resolve('@deepseek-ai/dsh/package.json')
+  } catch {
+    return undefined
+  }
+  const parsed = readPackageRecord(packageFile)
+  if (parsed?.['name'] !== '@deepseek-ai/dsh') return undefined
+  const version = parsed['version']
+  if (typeof version !== 'string' || version === '') return undefined
+  const packageRoot = dirname(packageFile)
+  const canonicalRoot = canonicalPath(packageRoot)
+  const canonicalEntry = canonicalPath(entry)
+  const rel = relative(canonicalRoot, canonicalEntry)
+  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return undefined
+  const matchesBin = declaredBinEntries(parsed['bin']).some((bin) => {
+    const target = resolve(packageRoot, bin)
+    return canonicalPath(target) === canonicalEntry
+  })
+  return matchesBin ? version : undefined
+}
+
 /**
  * Resolve the running Host's exact version.
  *
- * In a packed install the plugin lives in the profile's `node_modules`, while
- * the Host packages live in the CLI tree that booted the process. Resolution
- * from `import.meta.url` therefore cannot see them and reports `unknown`; the
- * running Host's own `argv[1]` (`.../@deepseek-ai/dsh/lib/bin.js`) is the
- * anchor that resolves the real package. Keep the plugin-tree lookup first so
- * every existing checkout/dev run keeps its exact behavior, then fall back to
- * the Host entry point.
+ * Supported layouts:
+ * - checkout/dev: the plugin's own tree carries the dsh family; `argv[1]` is a
+ *   test runner or another non-CLI script and is ignored, preserving the
+ *   existing lookup.
+ * - packed profile: the plugin lives in the profile's `node_modules` and has
+ *   no dsh family; the running Host's declared CLI entry
+ *   (`.../@deepseek-ai/dsh/lib/bin.js`) supplies the exact version.
+ * - both roots present: they must agree. Two different versions mean an
+ *   unsupported mixed-family install, so resolution fails closed to `unknown`
+ *   instead of activating a version-specific presentation on a guess.
+ * - untrusted/missing/corrupt sources: ignored; nothing trustworthy yields
+ *   `unknown`.
+ *
+ * Never modify Host boot sequencing or treat a random `argv[1]` neighbour as
+ * a Host declaration: only a file that is the declared CLI bin inside the
+ * resolved `@deepseek-ai/dsh` package can prove the running instance.
  */
 export function resolveHostDshVersion(
   anchorUrl: string = import.meta.url,
   hostArgv1: string | undefined = process.argv[1],
 ): string {
-  const anchors = [anchorUrl]
-  if (typeof hostArgv1 === 'string' && hostArgv1 !== '') anchors.push(hostArgv1)
-  for (const anchor of anchors) {
-    try {
-      const requireFrom = createRequire(anchor)
-      for (const id of ['@deepseek-ai/dsh-agent/package.json', '@deepseek-ai/dsh/package.json']) {
-        try {
-          const parsed = requireFrom(id) as { version?: unknown }
-          if (typeof parsed.version === 'string') return parsed.version
-        } catch {
-          // try the next candidate package
-        }
-      }
-    } catch {
-      // unreadable anchor; try the next one
-    }
+  const pluginVersion = pluginTreeDshVersion(anchorUrl)
+  const cliVersion = trustedCliDshVersion(hostArgv1)
+  if (pluginVersion !== undefined && cliVersion !== undefined) {
+    return pluginVersion === cliVersion ? pluginVersion : 'unknown'
   }
-  return 'unknown'
+  return cliVersion ?? pluginVersion ?? 'unknown'
 }

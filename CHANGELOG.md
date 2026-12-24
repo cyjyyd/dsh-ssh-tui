@@ -12,6 +12,34 @@
 
 ---
 
+## 0.9.3-rc.2 — 未发布预发布候选（2026-12-24，`RELAY-093-RC2-REVIEW-FIX-01`）
+
+> 本隔离分支 `release/relay-0.9.3-rc2` 的 tracked package identity 为
+> `0.9.3-rc.2`（未发布 RC 冻结候选；**不是**已发布 `0.9.3-rc.1`，也不是旧未发布
+> 开发候选 `0.9.3-dev.rc5.1`；不代表 PR #138，不创建 tag/GitHub Release/npm 版本，
+> 不改 dist-tag，不合并 `main`，不切生产）。**通道现状（2026-12-24 只读读回）**：
+> npm `latest` = `0.9.2`（已发布 Stable）、`next` = `0.9.3-rc.1`（已发布历史预发布）；
+> `0.9.3-rc.2` 尚未发布（无 registry 条目）。
+
+### Fixed
+
+- **foreground promotion 文本误判**：`isPromotedForegroundResult` 不再仅凭结果尾部文本
+  认定后台任务。只有当同一次 tool call 的持久化 `job/registered` 身份与结果尾部 marker
+  的 job id 一致、且该 job 尚未在结果前 `job/settled` 时，才显示 background；普通成功
+  命令输出同形文本或来源未证实 marker 保守显示 generic，不伪造 background/exit code；
+  普通失败/信号与显式 `run_in_background` 语义保留；rc.4 与既有九条 Host 行为不变。
+- **Host 版本双路径冲突**：`resolveHostDshVersion` 保留 checkout/dev 插件树路径；仅当
+  `argv[1]` 是运行中 `@deepseek-ai/dsh` 包内声明的 CLI bin 时才作为可信 CLI 来源；
+  双根一致时采用该版本，出现混合 family 冲突、缺失、损坏或不可信来源时 fail-closed
+  返回 `unknown`，不误激活 rc.5 定向呈现；路径统一经 `pathToFileURL` 处理。
+
+### Docs/Internal
+
+- README 中英、`docs/release.md`、`docs/windows.md`、`docs/session-recovery.md` 与新增
+  `docs/release-notes-0.9.3-rc.2.md` 明确区分已发布 `latest`=`0.9.2` /
+  `next`=`0.9.3-rc.1` 与本地未发布 `0.9.3-rc.2`，并限定已验/未验/回滚边界；
+  历史 rc.1 与 dev.rc5.1 证据不混用。
+
 ## 0.9.3-dev.rc5.1 — 未发布开发候选（2026-12-24，`RELAY-093-RC5-COMPAT-01`）
 
 > 本隔离分支 `release/relay-0.9.3-rc5` 的 tracked package identity 为

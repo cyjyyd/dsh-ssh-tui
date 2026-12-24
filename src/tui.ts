@@ -2292,6 +2292,12 @@ export class SshTui {
   private openToolCalls = new Map<string, string>()
   /** Survives result settlement so a card-less result can still be labelled. */
   private toolCallNames = new Map<string, string>()
+  /**
+   * Durable job registrations whose job has not settled yet, keyed by the
+   * tool-call id that created them. Only these identities may confirm a
+   * foreground-promotion result; the map is rebuilt identically by replay.
+   */
+  private activeShellJobs = new Map<string, string>()
   /** Session totals; the tracker owns the arithmetic (see `stats.ts`). */
   private readonly statsTracker = new SessionStatsTracker()
   /** Snapshot of the session totals, for the footer and `/status`. */
@@ -8739,6 +8745,26 @@ export class SshTui {
     this.applySessionEvent(session, event)
   }
 
+  /**
+   * Remember the durable job identities attached to each tool call. The Host
+   * records `job/registered` for a foreground shell call when it starts and
+   * `job/settled` when it ends, both linked by `toolCall.callId`. A promotion
+   * result claims a job id at the end of its text; only a still-open
+   * registration for the same call can confirm that claim, live and on replay.
+   */
+  private noteJobLifecycle(event: SessionEvent): void {
+    const type = String(event.type)
+    if (type !== 'job/registered' && type !== 'job/settled') return
+    const data = (event as SessionEvent & { data?: unknown }).data as
+      | { jobId?: unknown; toolCall?: { callId?: unknown } }
+      | undefined
+    const jobId = typeof data?.jobId === 'string' ? data.jobId : ''
+    const callId = typeof data?.toolCall?.callId === 'string' ? data.toolCall.callId : ''
+    if (jobId === '' || callId === '') return
+    if (type === 'job/registered') this.activeShellJobs.set(callId, jobId)
+    else if (this.activeShellJobs.get(callId) === jobId) this.activeShellJobs.delete(callId)
+  }
+
   private applySessionEvent(session: { id: SessionId }, event: SessionEvent): void {
     this.bumpTranscriptRevision()
     if (session.id !== this.agent.id) {
@@ -8755,6 +8781,7 @@ export class SshTui {
       this.noteWorkspaceChanges(session.id, event.seq)
       return
     }
+    this.noteJobLifecycle(event)
     switch (event.type) {
       case 'user/message': {
         const text = event.data.content
@@ -9003,6 +9030,7 @@ export class SshTui {
             const result = shellResultMode(row.name, row.args, event.data.meta, {
               output,
               hostVersion: this.hostVersion,
+              activeJobId: this.activeShellJobs.get(callId),
             })
             if (result.mode === 'generic') {
               // No description (0.3.0-rc.4 Bash) and no recorded absolute cwd:

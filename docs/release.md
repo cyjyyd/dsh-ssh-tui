@@ -2,6 +2,19 @@
 
 > 本文件是**规则**，不是建议。任何自动化助手、脚本或维护者在发版前都必须先读它。
 
+> **0.9.3-rc.2 定向复核修复候选冻结（2026-12-24，`RELAY-093-RC2-REVIEW-FIX-01`，本地未发布 / NOT_PUBLISHED）**：
+> 本单只在 exact PR #139 基线 `246c211c678fdaf39ff67af538ac111070f12079` 上另建独立分支
+> `release/relay-0.9.3-rc2` 与 Draft PR，做两项定向复核修复（foreground promotion 文本误判、
+> Host 版本双路径冲突），准备未发布 `0.9.3-rc.2` 本地冻结件。**不发布**：不创建 tag / GitHub
+> Release / npm 版本，不执行 `npm publish`、不改 `latest`/`next` dist-tag、不合并 `main`、
+> 不切生产、不改 PR #138 或旧冻结件。**当前实测（2026-12-24）**：npm `latest` = `0.9.2`、
+> `next` = `0.9.3-rc.1`；本地 `0.9.3-rc.2` 尚未发布（无 registry 条目），不与已发布
+> `0.9.3-rc.1` 或旧未发布 `0.9.3-dev.rc5.1` 混用。发版说明见
+> [release-notes-0.9.3-rc.2.md](release-notes-0.9.3-rc.2.md)；精确 HEAD/tree/pack/CI 与
+> 未测项以本单最终报告和 Draft PR 为准。回滚边界：本候选未改变任何已发布版本、dist-tag、
+> production profile；若未来经 Owner 另行批准发布，只可从精确冻结件与独立读回记录执行，
+> 撤回/回退锚点仍是已发布 `0.9.2`，且需 Owner 明确授权，本单不执行。
+
 > **0.9.3-rc.1 发布候选准备（2026-12-23，`RELAY-093-RC1-PREP-01`，待发布 / NOT_RELEASE / NOT_PUBLISHED）**：
 > Owner 2026-12-23 10:38 CST 批准准备 0.9.3-rc.1 发布件（**不是发布或合并授权**）。本单只做
 > 已验收冻结开发候选 `0.9.3` 的唯一版本化收口：tracked package identity / lock 根版本为

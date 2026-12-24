@@ -66,7 +66,7 @@ const HISTORICAL_9_UNION = HOSTS.filter(host => host !== '0.3.0-rc.5').join(' ||
 // not the nine-version window this candidate declares.
 const HISTORICAL_HOSTS = [...DROPPED_HOSTS, ...HOSTS.filter(host => host.startsWith('0.2.2'))];
 const RELEASE = '0.9.2';
-const RC_IDENTITY = '0.9.3-dev.rc5.1';
+const RC_IDENTITY = '0.9.3-rc.2';
 const PREVIOUS_RC_IDENTITY = '0.9.3-rc.1';
 const PREVIOUS_DEV_IDENTITY = '0.9.3';
 const STABLE_DATE = '2026-12-21';
@@ -172,7 +172,7 @@ const EN_092_DISCLOSURE =
 const LICENSE_SHA256 =
   '3604cc73ccb1f5f316f94df35fef7adb4b4f8b73faa94071f18368139a474101';
 
-test('package identity is the unreleased 0.9.3-dev.rc5.1 development candidate with ten Hosts and MITNC-1.0 license', () => {
+test('package identity is the unreleased 0.9.3-rc.2 review-fix candidate with ten Hosts and MITNC-1.0 license', () => {
   const pkg = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
   const license = read('LICENSE');
@@ -288,7 +288,7 @@ test('READMEs distinguish 0.9.2 stable / published 0.9.2-rc.1 from historical 0.
     assert.match(text, /NOT_ADMITTED/, `${name} must distinguish newer unadmitted Hosts`);
     assert.match(
       text,
-      /package identity[^\n]{0,80}`0\.9\.3-dev\.rc5\.1`/i,
+      /package identity[^\n]{0,80}`0\.9\.3-rc\.2`/i,
       `${name} must name the unreleased ${RC_IDENTITY} development candidate package identity`,
     );
     assert.ok(
@@ -297,7 +297,7 @@ test('READMEs distinguish 0.9.2 stable / published 0.9.2-rc.1 from historical 0.
     );
     assert.match(
       text,
-      /`0\.9\.3-dev\.rc5\.1`[^\n]{0,120}(?:未发布|尚未发布|unreleased|not yet published)/i,
+      /`0\.9\.3-rc\.2`[^\n]{0,120}(?:未发布|尚未发布|unreleased|not yet published)/i,
       `${name} must mark ${RC_IDENTITY} as unreleased`,
     );
     assert.ok(
@@ -1196,7 +1196,7 @@ test('0.9.3-rc.1 release notes and Windows docs separate dev acceptance from RC 
   assert.match(windows, /不宣称根因已修/, 'docs/windows.md must not claim the root cause is fixed');
   assert.match(windows, /`latest` 保留 `0\.9\.2`/, 'docs/windows.md must keep latest on 0.9.2');
   assert.match(windows, /`next`[^\n]{0,60}0\.9\.3-rc\.1/, 'docs/windows.md must name the proposed next channel');
-  assert.doesNotMatch(windows, /`0\.9\.3-rc\.1`[^\n]{0,60}已发布/, 'docs/windows.md must not claim 0.9.3-rc.1 was published');
+  assert.doesNotMatch(windows, /`0\.9\.3-rc\.2`[^\n]{0,80}已发布/, 'docs/windows.md must not claim 0.9.3-rc.2 was published');
 });
 
 test('REVIEW-NOTE-01 aligns 0.9.3-rc.1 scoped Owner PASS, RC-bytes boundaries, stop/evidence and tarball checklist', () => {
@@ -1583,4 +1583,34 @@ test('rc.2 notes append a 2026-12-12 closeout without rewriting the frozen histo
   assert.match(closeout, /`next`[^\n]{0,40}`0\.9\.1-rc\.1`/, `${path} must keep next = 0.9.1-rc.1`);
   assert.doesNotMatch(closeout, /本候选[^\n]{0,20}已发布/,
     `${path} must not claim the candidate was published`);
+});
+
+test('0.9.3-rc.2 release notes and docs separate unpublished rc.2 from published latest/next and historical candidates', () => {
+  const notes = read('docs/release-notes-0.9.3-rc.2.md');
+  assert.match(notes, /^# 0\.9\.3-rc\.2 — 未发布 RC 定向复核修复候选/u, 'rc.2 notes title');
+  assert.match(notes, /NOT_RELEASE \/ NOT_PUBLISHED \/ NOT_MERGED \/ NOT_PRODUCTION/, 'rc.2 notes status boundary');
+  assert.match(notes, /246c211c678fdaf39ff67af538ac111070f12079/, 'rc.2 notes exact baseline');
+  assert.match(notes, /`0\.9\.3-rc\.2` 尚未发布|\*\*未发布\*\*/, 'rc.2 notes mark unpublished');
+  assert.match(notes, /`latest` = `0\.9\.2`/, 'rc.2 notes distinguish published latest');
+  assert.match(notes, /`next` = `0\.9\.3-rc\.1`/, 'rc.2 notes distinguish published next');
+  assert.match(notes, /0\.9\.3-rc\.1[^\n]{0,40}已发布历史预发布/, 'rc.2 notes mark rc.1 published historical');
+  assert.match(notes, /dev\.rc5\.1/, 'rc.2 notes distinguish historical dev.rc5.1 evidence');
+  assert.match(notes, /job\/registered/, 'rc.2 notes record durable job association fix');
+  assert.match(notes, /pathToFileURL|可信 CLI/, 'rc.2 notes record host version trust boundary');
+  assert.match(notes, /NOT_VERIFIED \/ NOT_MEASURED/, 'rc.2 notes keep untested boundary');
+  assert.match(notes, /回退锚点/, 'rc.2 notes record rollback anchor');
+  assert.doesNotMatch(notes, /npm publish[^\n]{0,80}--tag latest/, 'rc.2 notes never propose publishing to latest');
+
+  const zh = read('README.md');
+  const en = read('README.en.md');
+  const windows = read('docs/windows.md');
+  for (const [name, text] of [['README.md', zh], ['README.en.md', en], ['docs/windows.md', windows]]) {
+    assert.ok(text.includes('0.9.3-rc.2'), `${name} must name the local unpublished rc.2 candidate`);
+    assert.match(text, /0\.9\.3-rc\.2[^\n]{0,160}(?:尚未发布|未发布|not published|unpublished)/i,
+      `${name} must mark rc.2 unpublished`);
+    assert.ok(text.includes('0.9.3-rc.1'), `${name} must keep rc.1 as published historical candidate`);
+    assert.ok(text.includes('0.9.3-dev.rc5.1'), `${name} must distinguish historical dev.rc5.1 evidence`);
+  }
+  assert.match(read('docs/release.md'), /0\.9\.3-rc\.2 定向复核修复候选冻结/, 'docs/release.md rc.2 entry');
+  assert.match(read('docs/session-recovery.md'), /本地未发布 `0\.9\.3-rc\.2` 候选/, 'session-recovery rc.2 note');
 });

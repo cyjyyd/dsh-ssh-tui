@@ -17,15 +17,16 @@ dsh plugin --profile tui add dsh-ssh-tui@0.9.2
 dsh --profile tui
 ```
 
-> **0.9.3-dev.rc5.1 定向兼容候选（2026-12-24，`RELAY-093-RC5-COMPAT-01`，未发布开发候选）**：
-> 本隔离分支 `release/relay-0.9.3-rc5` 的 tracked package identity 为
-> `0.9.3-dev.rc5.1`（**不是**已发布 `0.9.3-rc.1`，不代表 PR #138，不创建
-> tag/GitHub Release/npm 版本，不改 dist-tag）。声明窗口新增第 10 条精确 Host
-> `0.3.0-rc.5`，Linux 与 Windows ConPTY 各十条 leg；当前实测（2026-12-24 只读读回）
-> `latest` = `0.9.2`、`next` = `0.9.3-rc.1`；本候选未发布（无 registry 条目）。
-> 2026-12-23 历史 rc.1 准备记录保留如下。
+> **0.9.3-rc.2 定向复核修复候选（2026-12-24，`RELAY-093-RC2-REVIEW-FIX-01`，未发布 RC 候选）**：
+> 本隔离分支 `release/relay-0.9.3-rc2` 的 tracked package identity 为
+> `0.9.3-rc.2`（**不是** registry 中的 `0.9.3-rc.1`，也不是旧未发布 `0.9.3-dev.rc5.1`；不代表 PR #138，
+> 不创建 tag/GitHub Release/npm 版本，不改 dist-tag，不合并 `main`，不切生产）。声明窗口保持
+> 第 10 条精确 Host `0.3.0-rc.5`，Linux 与 Windows ConPTY 各十条 leg；当前实测（2026-12-24
+> 只读读回）`latest` = `0.9.2`、`next` = `0.9.3-rc.1`；本候选尚未发布（无 registry 条目）。
+> 只对 exact `246c211` 基线做两项复核修复（promotion 文本误判与 Host 版本双路径冲突），
+> 详见 [release-notes-0.9.3-rc.2.md](release-notes-0.9.3-rc.2.md)。2026-12-23 历史 rc.1 准备记录保留如下。
 
-`0.9.2` 是 2026-12-21 发布的当前 Stable（八条精确 Host）；`0.2.2-rc.5` + `0.9.2` 是一个已知的精确组合。不要省略 Host 版本：更新的 0.2.3 alpha 或九条 pin 之外的 Host 是 **NOT_ADMITTED**（已发布 `0.9.2` 仍为八条），不要用 `--force` / `--legacy-peer-deps` 绕过 peer 解析。历史 `0.9.3-rc.1` 准备记录（PR #138 分支，未发布预发布候选，声明窗口曾新增第 9 条 `0.3.0-rc.4` 并增加 Linux/Windows ConPTY leg）：**tracked package identity 为 `0.9.3-rc.1`（未发布预发布候选，非发布版本；此前未发布开发候选身份 `0.9.3` 从未发布；不创建 tag/GitHub Release/npm 版本，不改 dist-tag；当前实测（2026-12-23 只读读回）`latest` = `next` = `0.9.2`，`0.9.3-rc.1` 尚未发布（registry E404）；2026-12-21 历史读回为 `latest` = `0.9.2`、`next` = `0.9.2-rc.1`；若经 Owner 另行批准发布，拟将 `0.9.3-rc.1` 只发布到 `next`（获批后 `next` 才为 `0.9.3-rc.1`），`latest` 保留 `0.9.2`）**。`0.9.1` 是上一 Stable（2026-12-15，六条精确 Host，历史版本），`0.9.0` 是更早 Stable（九条 Host，历史版本）；`0.9.1-rc.1` / `rc.2` / `rc.3` 与 `0.9.2-rc.1` 是已发布预发布历史（`0.9.2-rc.1` 于 2026-12-20 发布为 GitHub Pre-release + npm `next`，2026-12-21 历史读回 `latest` = `0.9.2`、`next` = `0.9.2-rc.1`；当前 2026-12-23 实测两者均为 `0.9.2`）；此前未发布的开发候选 `0.9.2` 身份从未发布，旧 Windows 手工测试候选 tarball 保持历史。当前 Stable 声明八条精确 Host、rc.1 候选曾声明九条精确 Host、本 rc.5 定向候选声明十条精确 Host，旧 Windows 手工安装卡见 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)（历史 RC 的手工步骤；真机 Windows 结果待验证，本轮不重测）。精确候选冻结/验证证据与真人 Windows Terminal SSH 长任务验收清单见 `.dispatch/RELAY-093-F4-F5-REPORT.md`、`.dispatch/RELAY-093-RC1-PREP-01-REPORT.md` 与 PR #138。
+`0.9.2` 是 2026-12-21 发布的当前 Stable（八条精确 Host）；`0.2.2-rc.5` + `0.9.2` 是一个已知的精确组合。不要省略 Host 版本：更新的 0.2.3 alpha 或九条 pin 之外的 Host 是 **NOT_ADMITTED**（已发布 `0.9.2` 仍为八条），不要用 `--force` / `--legacy-peer-deps` 绕过 peer 解析。历史 `0.9.3-rc.1` 准备记录（PR #138 分支，未发布预发布候选，声明窗口曾新增第 9 条 `0.3.0-rc.4` 并增加 Linux/Windows ConPTY leg）：**tracked package identity 为 `0.9.3-rc.1`（已发布历史预发布候选；此前未发布开发候选身份 `0.9.3` 从未发布；不创建 tag/GitHub Release/npm 版本，不改 dist-tag；2026-12-23 实测 `latest` = `next` = `0.9.2`，2026-12-24 实测 `latest` = `0.9.2`、`next` = `0.9.3-rc.1`，`0.9.3-rc.1` 已作为历史预发布保留；2026-12-21 历史读回为 `latest` = `0.9.2`、`next` = `0.9.2-rc.1`；2026-12-23 实测 `0.9.3-rc.1` 尚未发布（registry E404）；若经 Owner 另行批准发布，拟将 `0.9.3-rc.1` 只发布到 `next`，`latest` 保留 `0.9.2`）**。`0.9.1` 是上一 Stable（2026-12-15，六条精确 Host，历史版本），`0.9.0` 是更早 Stable（九条 Host，历史版本）；`0.9.1-rc.1` / `rc.2` / `rc.3` 与 `0.9.2-rc.1` 是已发布预发布历史（`0.9.2-rc.1` 于 2026-12-20 发布为 GitHub Pre-release + npm `next`，2026-12-21 历史读回 `latest` = `0.9.2`、`next` = `0.9.2-rc.1`；2026-12-23 实测两者均为 `0.9.2`）；此前未发布的开发候选 `0.9.2` 身份从未发布，旧 Windows 手工测试候选 tarball 保持历史。当前 Stable 声明八条精确 Host、rc.1 候选曾声明九条精确 Host、本 rc.2 定向候选声明十条精确 Host，旧 Windows 手工安装卡见 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)（历史 RC 的手工步骤；真机 Windows 结果待验证，本轮不重测）。精确候选冻结/验证证据与真人 Windows Terminal SSH 长任务验收清单见 `.dispatch/RELAY-093-F4-F5-REPORT.md`、`.dispatch/RELAY-093-RC1-PREP-01-REPORT.md` 与 PR #138。
 
 精确回退示例（仍留在 0.9.2 的八条已准入 Host 内）：
 

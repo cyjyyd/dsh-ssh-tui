@@ -147,19 +147,63 @@ test('rc.5 foreground timeout promotion renders the job marker and Relay reads i
   assert.equal(card.card, 'generic')
 
   const described = JSON.stringify({ command: 'sleep', description: 'Wait' })
+  // Marker text alone is unverified: no matching durable job registration.
   assert.deepEqual(
     shellResultMode('pwsh', described, { cwd: '/work' }, { output: text, hostVersion: '0.3.0-rc.5' }),
+    { mode: 'generic' },
+  )
+  assert.deepEqual(
+    shellResultMode('pwsh', described, { cwd: '/work' }, {
+      output: text, hostVersion: '0.3.0-rc.5', activeJobId: 'pwsh-1',
+    }),
     { mode: 'background', cwd: '/work' },
   )
   // Omitted description + promotion on rc.5 is also a background job, not a
   // generic card.
   assert.deepEqual(
-    shellResultMode('pwsh', JSON.stringify({ command: 'sleep' }), { cwd: '/work' }, { output: text, hostVersion: '0.3.0-rc.5' }),
+    shellResultMode('pwsh', JSON.stringify({ command: 'sleep' }), { cwd: '/work' }, {
+      output: text, hostVersion: '0.3.0-rc.5', activeJobId: 'pwsh-1',
+    }),
     { mode: 'background', cwd: '/work' },
   )
   // rc.4 keeps its prior presentation (the promotion marker is not re-read).
   assert.equal(
     shellResultMode('pwsh', described, { cwd: '/work' }, { output: text, hostVersion: '0.3.0-rc.4' }).mode,
     'shell',
+  )
+})
+
+test('rc.5 normal exit-0 output with the marker text is a terminal card; Relay stays generic without a durable job match', { skip: SKIP }, () => {
+  const { state } = makePwshHarness()
+  const marker = '[still running after 500ms; moved to background job pwsh-1]'
+  const value = {
+    kind: 'foreground',
+    cwd: '/work',
+    exitCode: 0,
+    signal: null,
+    timedOut: false,
+    aborted: false,
+    timeoutMs: 500,
+    stdout: { text: marker, truncated: false },
+    stderr: { text: '', truncated: false },
+  }
+  const args = { command: 'Write-Output marker', description: 'Emit marker' }
+  const text = state.definition.output.render(args, value)[0].text
+  assert.equal(text, marker)
+  assert.deepEqual(state.definition.output.presentationMeta(args, value), { cwd: '/work' })
+  const card = state.definition.presentResult(args, {
+    content: [{ type: 'text', text }],
+    value,
+    isError: false,
+  })
+  assert.equal(card.card, 'terminal')
+  assert.equal(card.exitCode, 0)
+  // The Host says terminal/exit 0; Relay cannot treat command-authored text
+  // as a background-job acknowledgement.
+  assert.deepEqual(
+    shellResultMode('pwsh', JSON.stringify(args), { cwd: '/work' }, {
+      output: text, hostVersion: '0.3.0-rc.5',
+    }),
+    { mode: 'generic' },
   )
 })
