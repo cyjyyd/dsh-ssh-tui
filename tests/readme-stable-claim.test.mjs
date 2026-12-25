@@ -79,9 +79,10 @@ function firstFence(text) {
 }
 
 // Full identities only. `(?![\w.-])` keeps `v0.9.2` from matching a longer
-// prerelease, while the rc.4 / rc.2 / 0.9.3 rules reject claims that no
-// authorized publication supports: 0.9.2 stable, 0.9.2-rc.1 and the prior
-// published identities are real.
+// prerelease, while the rc.4 / rc.2 / 0.9.3 stable rules reject claims that no
+// authorized publication supports: 0.9.2 stable, 0.9.2-rc.1, 0.9.3-rc.1,
+// 0.9.3-rc.2 and the prior published identities are real; the stable 0.9.3
+// candidate is not published yet.
 const UNAUTHORIZED_RELEASE_CLAIMS = Object.freeze([
   /releases\/tag\/v0\.9\.1-rc\.4(?![\w.-])/u,
   /dsh-ssh-tui@0\.9\.1-rc\.4(?![\w.-])/u,
@@ -89,9 +90,9 @@ const UNAUTHORIZED_RELEASE_CLAIMS = Object.freeze([
   /releases\/tag\/v0\.9\.2-rc\.2(?![\w.-])/u,
   /dsh-ssh-tui@0\.9\.2-rc\.2(?![\w.-])/u,
   /(?<![\w.-])v0\.9\.2-rc\.2(?![\w.-])/u,
-  /releases\/tag\/v0\.9\.3(?:-rc\.\d+)?(?![\w.-])/u,
-  /dsh-ssh-tui@0\.9\.3(?:-rc\.\d+)?(?![\w.-])/u,
-  /(?<![\w.-])v0\.9\.3(?:-rc\.\d+)?(?![\w.-])/u,
+  /releases\/tag\/v0\.9\.3(?![\w.-])/u,
+  /dsh-ssh-tui@0\.9\.3(?![\w.-])/u,
+  /(?<![\w.-])v0\.9\.3(?![\w.-])/u,
 ]);
 
 function assertNoUnauthorizedReleaseClaims(name, text) {
@@ -626,6 +627,7 @@ test('release-claim oracle accepts the published RCs and rejects unpublished ver
     'Published stable: [v0.9.1](https://example.invalid/releases/tag/v0.9.1); latest = next = 0.9.1.',
     'Install dsh-ssh-tui@0.9.2-rc.1 from next; latest = 0.9.2.',
     'Published stable: [v0.9.2](https://example.invalid/releases/tag/v0.9.2); latest = 0.9.2, next = 0.9.2-rc.1.',
+    'Published 0.9.3 prereleases: [v0.9.3-rc.1](https://example.invalid/releases/tag/v0.9.3-rc.1) / [v0.9.3-rc.2](https://example.invalid/releases/tag/v0.9.3-rc.2); install dsh-ssh-tui@0.9.3-rc.2 from next.',
   ].join('\n');
   assert.doesNotThrow(
     () => assertNoUnauthorizedReleaseClaims('published-rcs-fixture', published),

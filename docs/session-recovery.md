@@ -13,7 +13,15 @@ F1–F5 收口。恢复分类只改变**恢复体验与提示**：不改变锁�
 未改名/重打（见 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)）；真机
 Windows Terminal SSH 长任务结果仍待验证，本轮不重测 Windows。
 
-> **本地未发布 `0.9.3-rc.2` 候选（2026-12-24，`RELAY-093-RC2-REVIEW-FIX-01`）**：在 exact
+> **0.9.3 正式候选（2026-12-26，`RELAY-093-STABLE-FREEZE-01`，未发布）**：本隔离分支
+> `release/relay-0.9.3` 的 tracked package identity 为 `0.9.3`（基于 exact RC.2 `4eccccf…`，
+> 只做发布身份/文档/断言收口；不改 F1–F5 行为、默认值、兼容窗口或依赖）。历史
+> `0.9.3-rc.2` 已发布于 2026-12-24（npm `next` 与 GitHub Pre-release），`0.9.3-rc.1` 已发布
+> 于 2026-12-23 为历史预发布；本候选 `0.9.3` 尚未发布（registry E404、无 tag/Release），
+> 不创建 tag/GitHub Release/npm 版本、不改 dist-tag、不合并 `main`。详见
+> [release-notes-0.9.3.md](release-notes-0.9.3.md)；历史 rc.2 / rc.1 准备说明保留。
+
+> **历史准备记录 — `0.9.3-rc.2` 候选（2026-12-24，`RELAY-093-RC2-REVIEW-FIX-01`；该候选已发布于 2026-12-24，npm `next` 与 GitHub Pre-release）**：在 exact
 > `246c211` 基线只修复两项复核问题——rc.5 foreground promotion 仅在结果尾部 job id 与
 > 同 call 的持久化未结算 `job/registered` 身份一致时按 background 展示，否则保守 generic；
 > Host 版本解析保留 checkout/dev 与 packed CLI 路径，但双根冲突/损坏/不可信来源 fail-closed

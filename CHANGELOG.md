@@ -12,8 +12,39 @@
 
 ---
 
+## 0.9.3 — 未发布正式候选（2026-12-26，`RELAY-093-STABLE-FREEZE-01`）
+
+> 本隔离分支 `release/relay-0.9.3` 基于 exact RC.2 `4eccccfa73356b821ee59cd7f9e2a3e5342e6eb9` /
+> tree `3fbfee7017a4152d06e885c49c40826c81ed3644`，只做发布版本身份/文档/断言收口：tracked
+> package identity 统一为 `0.9.3`（**未发布正式候选**；不是已发布预发布 `0.9.3-rc.2` /
+> `0.9.3-rc.1`，也不是旧未发布开发候选 `0.9.3-dev.rc5.1`；不创建 tag / GitHub Release / npm
+> 版本，不改 dist-tag，不合并 `main`，不切生产；正式发布交 Owner 另行裁决）。**通道现状
+> （2026-12-26 只读读回）**：npm `latest` = `0.9.2`（已发布 Stable，2026-12-21）、`next` =
+> `0.9.3-rc.2`（2026-12-24 已发布预发布，npm 与 GitHub Pre-release release id `496010593` /
+> asset `934067801`，与冻结 rc.2 tarball byte-identical）；`0.9.3-rc.1` 已于 2026-12-23 发布为
+> 历史预发布（release id `494046022` / asset `925925371`）；`0.9.3` 尚未发布（registry E404、
+> 无 `v0.9.3` tag/Release）。相对 exact RC.2 不改 `src/`/`lib/` 运行行为、默认值、持久化/
+> 兼容/权限、依赖范围或 CI 矩阵；十条精确 Host（`0.2.2-rc.1..rc.5` + `0.3.0-rc.1..rc.5`）、
+> Cordis `4.1.0 || 4.2.0 || 4.2.1` 与 MITNC-1.0 保持，不开放 `0.4.0-alpha.1` / 新 prerelease。
+
+### Changed
+
+- **版本身份**：`package.json` 与 `package-lock.json` 根版本（含 `packages[""].version`）由
+  `0.9.3-rc.2` 统一为 `0.9.3`；不改依赖树或依赖范围。
+- **文档与身份断言**：README 中英、`CHANGELOG`、`docs/release.md`、`docs/windows.md`、
+  `docs/session-recovery.md`、新增正式候选发行说明 `docs/release-notes-0.9.3.md`（历史 rc.1
+  准备说明保留为 `docs/release-notes-0.9.3-rc.1.md`）与 `tests/rc1-release-identity.test.mjs`
+  同步发布身份与真实边界。
+- **如实边界**：Linux strict rc.5 普通 stdout 同形 marker 不冒充 job（generic/unknown），实际
+  `timeout→background` promotion（真实 `job/registered`）与 replay 通过 packed 真实 Host 探针；
+  Windows 自动 ConPTY 由 CI 覆盖而非真人实测；真实人测对应早期冻结 dev RC.1 入口、不是 exact
+  RC.2；历史「首存/Escape」仍 `OPEN` 未根因关闭；真实用户通知 `NOT_MEASURED`；OAuth 在 rc.2
+  实际 TUI 的本地 mock 双协议 PASS 不是实际订阅比较。
+
 ## 0.9.3-rc.2 — 未发布预发布候选（2026-12-24，`RELAY-093-RC2-REVIEW-FIX-01`）
 
+> **历史发布记录**：该候选后于 2026-12-24 发布为 npm `next` 与 GitHub Pre-release（release id `496010593` / asset `934067801`）；下列 2026-12-24 冻结时描述保留为历史。
+>
 > 本隔离分支 `release/relay-0.9.3-rc2` 的 tracked package identity 为
 > `0.9.3-rc.2`（未发布 RC 冻结候选；**不是**已发布 `0.9.3-rc.1`，也不是旧未发布
 > 开发候选 `0.9.3-dev.rc5.1`；不代表 PR #138，不创建 tag/GitHub Release/npm 版本，

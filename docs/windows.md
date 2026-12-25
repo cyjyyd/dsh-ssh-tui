@@ -17,7 +17,18 @@ dsh plugin --profile tui add dsh-ssh-tui@0.9.2
 dsh --profile tui
 ```
 
-> **0.9.3-rc.2 定向复核修复候选（2026-12-24，`RELAY-093-RC2-REVIEW-FIX-01`，未发布 RC 候选）**：
+> **0.9.3 正式候选（2026-12-26，`RELAY-093-STABLE-FREEZE-01`，未发布正式候选）**：
+> 本隔离分支 `release/relay-0.9.3` 的 tracked package identity 为 `0.9.3`（基于 exact RC.2
+> `4eccccf…`；**不是**已发布预发布 `0.9.3-rc.2` / `0.9.3-rc.1`，也不是旧未发布
+> `0.9.3-dev.rc5.1`；不创建 tag/GitHub Release/npm 版本，不改 dist-tag，不合并 `main`，
+> 不切生产）。声明窗口保持第 10 条精确 Host `0.3.0-rc.5`，Linux 与 Windows ConPTY 各十条 leg；
+> 当前实测（2026-12-26 只读读回）`latest` = `0.9.2`、`next` = `0.9.3-rc.2`（2026-12-24 已发布
+> 预发布，GitHub Pre-release release id `496010593` / asset `934067801`）；本候选 `0.9.3`
+> 尚未发布（无 registry 条目）。相对 exact RC.2 只做发布身份/文档/断言收口，不改运行行为或
+> 兼容矩阵；详见 [release-notes-0.9.3.md](release-notes-0.9.3.md)。2026-12-23/24 历史 rc.1/rc.2
+> 准备记录保留如下（`0.9.3-rc.2` 已于 2026-12-24 发布为 npm `next` 与 GitHub Pre-release）。
+
+> **历史准备记录 — 0.9.3-rc.2 定向复核修复候选（2026-12-24，`RELAY-093-RC2-REVIEW-FIX-01`，未发布 RC 候选；该候选后于 2026-12-24 发布为 npm `next` 与 GitHub Pre-release，见顶部）**：
 > 本隔离分支 `release/relay-0.9.3-rc2` 的 tracked package identity 为
 > `0.9.3-rc.2`（**不是** registry 中的 `0.9.3-rc.1`，也不是旧未发布 `0.9.3-dev.rc5.1`；不代表 PR #138，
 > 不创建 tag/GitHub Release/npm 版本，不改 dist-tag，不合并 `main`，不切生产）。声明窗口保持
@@ -187,8 +198,8 @@ NOT_MEASURED**，本轮不重测 Windows。
 
 | 路径 | 实际运行位置 | CI 能证明什么 | 仍需真人验收什么 |
 |---|---|---|---|
-| **本机原生 ConPTY** | Windows Terminal / PowerShell 直接运行 `dsh --profile tui`；Host 由隐藏 PowerShell + ConPTY + 命名管道启动 | GitHub Windows runner 的 `test-windows` 九条 leg（九条精确 Host）覆盖单元套件、packed-artifact smoke、unmodified-pack 单 Cordis、真实 PTY 探针（含 `--busy`、`--picker-enter` 真实 Picker Enter 接回同一 Host、`--crash`/drop 等）；这不等同于 Windows Server 支持，也不替代真机 Windows 11/IME 组合 | 隐藏 Host 控制台在你的桌面确实不可见；`%USERPROFILE%` 与 `$HOME` 不一致账户；真实 Windows 11 / Windows Terminal / IME 组合；长时间真实使用 |
-| **Windows Terminal 经 SSH 到远端** | Windows 本地终端只发起 `ssh host`；`dsh --profile tui` 运行在远端 Linux Host 上，走远端 Linux PTY + SSH relay | Linux 九条 CI legs 覆盖远端 Linux PTY 行为；Windows Terminal 只体现客户端终端能力（颜色/Unicode/鼠标/OSC 52 等） | 2026-12-23 Owner 对冻结 dev `0.9.3` artifact 完成核心 1–6 PASS（见下）；`0.9.3-rc.1` RC bytes、原生 ConPTY、特定终端/IME 与真人额外通知项仍为 `NOT_MEASURED` |
+| **本机原生 ConPTY** | Windows Terminal / PowerShell 直接运行 `dsh --profile tui`；Host 由隐藏 PowerShell + ConPTY + 命名管道启动 | GitHub Windows runner 的 `test-windows` 十条 leg（十条精确 Host）覆盖单元套件、packed-artifact smoke、unmodified-pack 单 Cordis、真实 PTY 探针（含 `--busy`、`--picker-enter` 真实 Picker Enter 接回同一 Host、`--crash`/drop 等）；这不等同于 Windows Server 支持，也不替代真机 Windows 11/IME 组合 | 隐藏 Host 控制台在你的桌面确实不可见；`%USERPROFILE%` 与 `$HOME` 不一致账户；真实 Windows 11 / Windows Terminal / IME 组合；长时间真实使用 |
+| **Windows Terminal 经 SSH 到远端** | Windows 本地终端只发起 `ssh host`；`dsh --profile tui` 运行在远端 Linux Host 上，走远端 Linux PTY + SSH relay | Linux 十条 CI legs 覆盖远端 Linux PTY 行为；Windows Terminal 只体现客户端终端能力（颜色/Unicode/鼠标/OSC 52 等） | 2026-12-23 Owner 对冻结 dev `0.9.3` artifact 完成核心 1–6 PASS（见下）；`0.9.3-rc.1` RC bytes、原生 ConPTY、特定终端/IME 与真人额外通知项仍为 `NOT_MEASURED` |
 
 ### 2026-12-23 Owner 验收记录（冻结 dev 0.9.3 artifact；RC bytes 仍 NOT_MEASURED）
 

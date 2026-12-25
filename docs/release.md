@@ -2,7 +2,24 @@
 
 > 本文件是**规则**，不是建议。任何自动化助手、脚本或维护者在发版前都必须先读它。
 
-> **0.9.3-rc.2 定向复核修复候选冻结（2026-12-24，`RELAY-093-RC2-REVIEW-FIX-01`，本地未发布 / NOT_PUBLISHED）**：
+> **0.9.3 正式候选冻结（2026-12-26，`RELAY-093-STABLE-FREEZE-01`，本地未发布 / NOT_PUBLISHED）**：
+> 本单基于 exact RC.2 `4eccccfa73356b821ee59cd7f9e2a3e5342e6eb9` / tree
+> `3fbfee7017a4152d06e885c49c40826c81ed3644` 另建独立分支 `release/relay-0.9.3` 与新 Draft PR，
+> 只做正式 `0.9.3` 发布身份/文档/断言收口，冻结未发布 `dsh-ssh-tui@0.9.3` 本地候选；不改
+> 运行行为、默认值、持久化/兼容/权限、依赖范围或 CI 矩阵。**不发布**：不创建 tag / GitHub
+> Release / npm 版本，不执行 `npm publish`、不改 `latest`/`next` dist-tag、不合并 `main`、
+> 不切生产、不改 PR #138 / #139 / #140 或旧冻结件；正式发布交 Owner 另行裁决。
+> **当前实测（2026-12-26 只读读回）**：npm `latest` = `0.9.2`（已发布 Stable）、`next` =
+> `0.9.3-rc.2`（2026-12-24 已发布预发布，GitHub Pre-release release id `496010593` / asset
+> `934067801`）；本地 `0.9.3` 尚未发布（registry E404，无 `v0.9.3` tag/Release）。
+> 已发布预发布 `0.9.3-rc.2` / `0.9.3-rc.1`（2026-12-23 发布，release id `494046022` / asset
+> `925925371`）与历史预发布 `0.9.1-rc.1` / `rc.2` / `rc.3` / `0.9.2-rc.1` 保留，不覆盖、
+> 不 unpublish。发版说明见 [release-notes-0.9.3.md](release-notes-0.9.3.md)。
+> 十条精确 Host（`0.2.2-rc.1..rc.5` + `0.3.0-rc.1..rc.5`）与 Cordis
+> `4.1.0 || 4.2.0 || 4.2.1` 保持，不开放 `0.4.0-alpha.1` / 新 prerelease；LICENSE MITNC-1.0
+> 保持。回退边界仍为已发布 `0.9.2`，任何未来发布或回退需 Owner 明确授权，本单不执行。
+
+> **历史准备记录 — 0.9.3-rc.2 定向复核修复候选冻结（2026-12-24，`RELAY-093-RC2-REVIEW-FIX-01`，本地未发布 / NOT_PUBLISHED；该候选后于 2026-12-24 发布为 npm `next` 与 GitHub Pre-release，见顶部 0.9.3 条目）**：
 > 本单只在 exact PR #139 基线 `246c211c678fdaf39ff67af538ac111070f12079` 上另建独立分支
 > `release/relay-0.9.3-rc2` 与 Draft PR，做两项定向复核修复（foreground promotion 文本误判、
 > Host 版本双路径冲突），准备未发布 `0.9.3-rc.2` 本地冻结件。**不发布**：不创建 tag / GitHub
