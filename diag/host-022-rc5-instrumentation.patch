@@ -1,0 +1,445 @@
+--- a/node_modules/@deepseek-ai/dsh-hmr/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-hmr/lib/index.js
+@@ -67,16 +67,20 @@
+ 	let running;
+ 	const onChange = (path) => {
+ 		const observed = resolve(path);
++		__diagHmr(`watch onChange path=${observed} match=${observed === filename || observed === target.filename} dirty=${state.dirty} running=${Boolean(running)}`);
+ 		if (observed !== filename && observed !== target.filename) return;
+ 		state.dirty = true;
+ 		if (running) return;
+ 		running = (async () => {
+ 			while (state.dirty) {
+ 				state.dirty = false;
++				__diagHmr('watchConfig refresh begin');
+ 				try {
+ 					await refresh();
++					__diagHmr('watchConfig refresh end');
+ 				} catch (reason) {
+ 					const error = reason instanceof Error ? reason : new Error(String(reason), { cause: reason });
++					__diagHmr(`watchConfig refresh error=${error?.message}`);
+ 					ctx.logger.warn("config reload at %C failed", filename);
+ 					ctx.logger.warn(error);
+ 				}
+@@ -746,17 +750,24 @@
+ 		* @returns The operation result after its asynchronous work completes.
+ 		*/
+ 		runExclusive(operation) {
++			__diagHmr(`runExclusive call inExecuting=${Boolean(this.executing.getStore())} closing=${this.closing}`);
+ 			if (this.executing.getStore()) return Promise.reject(/* @__PURE__ */ new Error("HMR transactions cannot be nested"));
+ 			const task = this.operations.then(async () => {
+-				if (this.closing) throw new Error("HMR is disposed");
+-				return this.executing.run(true, operation);
++				__diagHmr('runExclusive task-start');
++				try {
++					if (this.closing) throw new Error("HMR is disposed");
++					return await this.executing.run(true, operation);
++				} finally { __diagHmr('runExclusive task-end'); }
+ 			});
+ 			this.operations = task.catch(() => {});
+ 			return task;
+ 		}
+ 		runReload(operation) {
++			__diagHmr('runReload call');
+ 			return this.runExclusive(async () => {
+-				if (await this.applicationReady) await operation();
++				const __r = await this.applicationReady;
++				__diagHmr(`runReload task ready=${__r}`);
++				if (__r) await operation();
+ 			});
+ 		}
+ 		/** Watch a configuration path through the same queue as module replacement.
+@@ -765,6 +776,7 @@
+ 		* @returns Disposer closing this registration and waiting for its pending refresh.
+ 		*/
+ 		async watchConfig(filename, refresh) {
++			__diagHmr(`watchConfig register file=${filename}`);
+ 			const paths = [resolve(filename), canonicalPath(filename)];
+ 			if (paths.some((path) => this.configPaths.has(path))) throw new Error(`config path already registered: ${filename}`);
+ 			for (const path of paths) this.configPaths.add(path);
+@@ -851,8 +863,9 @@
+ 				let lastInputs;
+ 				let lastBundles = JSON.stringify(profile.startedBundles);
+ 				const refresh = async (manifestOnly) => {
++					__diagHmr(`refresh enter manifestOnly=${manifestOnly}`);
+ 					const bundles = JSON.stringify(readProfileManifest("dsh", profile.dir).dsh?.profile?.bundles ?? []);
+-					if (manifestOnly && bundles === lastBundles) return;
++					if (manifestOnly && bundles === lastBundles) { __diagHmr('refresh manifest unchanged'); return; }
+ 					const inputs = JSON.stringify([bundles, ...patchFiles.map((filename) => {
+ 						try {
+ 							return readFileSync(filename, "utf8");
+@@ -861,8 +874,10 @@
+ 							throw error;
+ 						}
+ 					})]);
+-					if (inputs === lastInputs) return;
++					if (inputs === lastInputs) { __diagHmr('refresh inputs unchanged'); return; }
++					__diagHmr('refresh reconcileProfile call');
+ 					const { warnings, pending, restartReason } = await this.reconcileProfile();
++					__diagHmr(`refresh reconcileProfile returned warnings=${warnings.length} pending=${pending.length} restartReason=${restartReason ?? ''}`);
+ 					if (restartReason !== void 0) this.ctx.logger.warn("restart required: %s", restartReason);
+ 					if (pending.length > 0) this.ctx.logger.warn("changed modules keep running their previous code until a restart: %o", pending);
+ 					lastInputs = inputs;
+@@ -1323,6 +1338,7 @@
+ 		* replacement plugin that fails to load or start, whose previous code no longer runs.
+ 		*/
+ 		async reconcileProfile(requiredIds = []) {
++			__diagHmr(`reconcileProfile enter requiredIds=${requiredIds.join(',')} executing=${Boolean(this.executing.getStore())}`);
+ 			if (this.executing.getStore() !== true) throw new Error("HMR profile reconciliation must run inside runExclusive");
+ 			const profile = this.ownerContext.get("profileContext");
+ 			if (profile === void 0) throw new Error("HMR profile reconciliation requires profileContext");
+@@ -1361,10 +1377,12 @@
+ 						return job !== void 0 && namespaceOf(job) === void 0;
+ 					}));
+ 				}, void 0);
++				__diagHmr(`reconcileProfile recomposeProfile call requiredIds=${requiredIds.join(',')} running=${running.length}`);
+ 				const result = await recomposeProfile(this.ownerContext.root, patches, "dsh", {
+ 					requiredIds,
+ 					running
+ 				});
++				__diagHmr(`reconcileProfile recomposeProfile returned warnings=${result.warnings.length} restartReason=${result.restartReason ?? ''}`);
+ 				const restartReason = compared === void 0 || unavailable ? "module-comparison" : result.restartReason;
+ 				return {
+ 					warnings: result.warnings,
+@@ -1468,3 +1486,5 @@
+ }
+ //#endregion
+ export { Hmr as default };
++
++function __diagHmr(msg) { try { const __line = `[DIAGH Hmr ${Date.now()} ${process.pid}] ${msg}\n`; const __f = process.env.DSH_DIAG_LOG_FILE; if (__f) process.getBuiltinModule('node:fs').appendFileSync(__f, __line); else process.stderr.write(__line); } catch {} }
+--- a/node_modules/@deepseek-ai/dsh-config-editor/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-config-editor/lib/index.js
+@@ -67,12 +67,17 @@
+ 	* @returns Fulfillment after Loader reconciliation completes.
+ 	*/
+ 	async edit(entry, change) {
++		__diagCfg(`edit enter id=${entry.options.id} hmr=${this.ownerContext.get("hmr") !== void 0}`);
+ 		const run = async () => {
++			__diagCfg(`edit run-start id=${entry.options.id}`);
+ 			const path = this.documentPath;
+ 			await withFileLock(join(this.ownerContext.profileContext.dir, "package.json"), async () => {
++				__diagCfg(`edit lock-acquired id=${entry.options.id}`);
+ 				if (!this.entries().includes(entry) || entry.fiber === void 0) throw new Error("Configuration entry is no longer available");
+ 				const beforePatches = readProfilePatches("dsh", this.ownerContext.profileContext);
++				__diagCfg(`edit reconcile-before call id=${entry.options.id} patches=${beforePatches.length}`);
+ 				await reconcileProfilePatches(this.ownerContext.root, beforePatches, "dsh");
++				__diagCfg(`edit reconcile-before done id=${entry.options.id}`);
+ 				if (!this.entries().includes(entry)) throw new Error("Configuration entry changed during reload");
+ 				const current = structuredClone(entry.options.config ?? {});
+ 				const inherited = this.inherited(entry, loadProfileDirectory("dsh", this.ownerContext.profileContext.dir, this.ownerContext.profileContext.installAnchor));
+@@ -119,10 +124,15 @@
+ 					patches: yaml.load(String(document), { schema: entryListSchema })
+ 				});
+ 				if (!isDeepStrictEqual(flatten(composeEntries([patches])).find((row) => row.id === entry.options.id)?.config ?? {}, next)) throw new Error(`Configuration for "${entry.options.id}" is overridden by a home patch or command-line overlay`);
++				__diagCfg(`edit write-call id=${entry.options.id} textLen=${String(document).length}`);
+ 				await writeFileAtomic(path, String(document), { mode: 384 });
++				__diagCfg(`edit write-done id=${entry.options.id}`);
+ 				try {
++					__diagCfg(`edit reconcile-after call id=${entry.options.id} patches=${patches.length}`);
+ 					await reconcileProfilePatches(this.ownerContext.root, patches, "dsh", [entry.options.id]);
++					__diagCfg(`edit reconcile-after done id=${entry.options.id}`);
+ 				} catch (error) {
++					__diagCfg(`edit reconcile-after error id=${entry.options.id} err=${error?.message}`);
+ 					await writeFileAtomic(path, before, { mode: 384 });
+ 					await reconcileProfilePatches(this.ownerContext.root, beforePatches, "dsh");
+ 					throw error;
+@@ -130,8 +140,13 @@
+ 			});
+ 		};
+ 		const hmr = this.ownerContext.get("hmr");
+-		await (hmr === void 0 ? run() : hmr.runExclusive(run));
++		__diagCfg(`edit hmr=${hmr !== void 0} runExclusive=${typeof hmr?.runExclusive}`);
++		if (hmr === void 0) await run();
++		else await hmr.runExclusive(run);
++		__diagCfg(`edit done id=${entry.options.id}`);
+ 	}
+ };
+ //#endregion
+ export { ConfigEditor, ConfigEditor as default };
++
++function __diagCfg(msg) { try { const __line = `[DIAGH Cfg ${Date.now()} ${process.pid}] ${msg}\n`; const __f = process.env.DSH_DIAG_LOG_FILE; if (__f) process.getBuiltinModule('node:fs').appendFileSync(__f, __line); else process.stderr.write(__line); } catch {} }
+--- a/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-app-boot/lib/index.js
+@@ -4550,6 +4550,7 @@
+ * healthy fiber whose disposal rejected.
+ */
+ function recomposeProfile(ctx, patches, binName, options = {}) {
++	__diagBoot(`recomposeProfile enter patches=${patches.length} requiredIds=${(options.requiredIds ?? []).join(',')} running=${(options.running ?? []).length}`);
+ 	return recompose(ctx, patches, binName, options, true);
+ }
+ /**
+@@ -4562,7 +4563,10 @@
+ * @returns Diagnostics for unchanged pre-existing inactive entries; new or changed failures reject.
+ */
+ async function reconcileProfilePatches(ctx, patches, binName, requiredIds = []) {
+-	return (await recompose(ctx, patches, binName, { requiredIds }, false)).warnings;
++	__diagBoot(`reconcileProfilePatches enter patches=${patches.length} requiredIds=${requiredIds.join(',')}`);
++	const __r = await recompose(ctx, patches, binName, { requiredIds }, false);
++	__diagBoot(`reconcileProfilePatches done warnings=${__r.warnings.length}`);
++	return __r.warnings;
+ }
+ async function recompose(ctx, patches, binName, options, withResolution) {
+ 	const { requiredIds = [], running = [] } = options;
+@@ -4614,6 +4618,7 @@
+ 		}
+ 		const parentURL = new URL(".", new URL(includeConfig.path, entry.parent.tree.ctx.baseUrl)).href;
+ 		const prepared = prepareProfilePatches(ctx, patches, parentURL, binName);
++		__diagBoot(`recompose entry.update-call withResolution=${withResolution} prepared=${prepared.length} insertIds=${prepared.flatMap(p => (p.insert ?? []).map(r => r.id)).join(',')}`);
+ 		applying = true;
+ 		const retried = [...new Set([...running, ...withResolution ? [...ctx.loader.entries()].filter(importFailed) : []])];
+ 		const priorData = new Map(retried.map((row) => [row, row.parent.data]));
+@@ -4622,11 +4627,15 @@
+ 				...includeConfig,
+ 				patches: prepared
+ 			} });
++			__diagBoot('recompose entry.update-done');
+ 		} finally {
++			__diagBoot('recompose resume-call');
+ 			await resume(ctx, retried.filter((row) => row.parent.data === priorData.get(row)));
+ 		}
++		__diagBoot('recompose awaiting previousFibers');
+ 		await Promise.allSettled(previousFibers.map((fiber) => fiber.await()));
+ 		await ctx.loader.await();
++		__diagBoot('recompose previousFibers settled');
+ 		const failures = await inactiveEntries(ctx);
+ 		const introduced = failures.filter((failure) => {
+ 			if (requiredIds.includes(failure.entry.options.id)) return true;
+@@ -4634,10 +4643,12 @@
+ 			if (running.includes(failure.entry)) return true;
+ 			return !previousFailures.some((previous) => sameFailure(previous, failure));
+ 		});
+-		if (introduced.length > 0) throw new Error(activationDiagnostic(binName, introduced, false).trimEnd());
++		if (introduced.length > 0) { __diagBoot(`recompose introduced-failures=${introduced.map(f => f.id ?? f.entry?.options?.id).join(',')}`); throw new Error(activationDiagnostic(binName, introduced, false).trimEnd()); }
++		__diagBoot('recompose emit config-reload');
+ 		ctx.emit("app-boot/config-reload");
+ 		return { warnings: failures.map(reloadDiagnostic) };
+ 	} finally {
++		__diagBoot(`recompose finally applying=${applying} stopped=${stopped.length} running=${running.length}`);
+ 		if (!applying && (stopped.length > 0 || running.length > 0)) try {
+ 			for (const { group, options, index } of stopped.toSorted((left, right) => left.index - right.index)) {
+ 				group.data.splice(index, 0, options);
+@@ -5333,3 +5344,5 @@
+ }
+ //#endregion
+ export { FAIL_LOUD_RELEASE_TIMEOUT_MS, LOADER_EXPRESSION_SCHEMA, PROFILES_DIR, PROFILE_COMPATIBILITY_FILENAME, PROFILE_PATCH_FILENAME, PluginPackages, ProfileRuntimeResolution, ResolutionRestartRequired, StartupError, UnsupportedBundlePlatformError, assertBundlePlatform, auditStartupEntries, boot, bundlePatchFiles, bundlePatchPaths, composeEntries, createConfigProjector, createRuntimeResolution, evaluatePluginCompatibility, generateConfigSchema, getDshRuntimeVersion, initProfile, installFailLoud, isNativeConfigSchema, loadEnv, loadLayeredEnv, loadOptionalPatches, loadOverlayPatches, loadProfile, loadProfileDirectory, mountRootInclude, pluginCompatibilityWarning, prepareProfileEntries, prepareProfilePatches, readBundlePatches, readPluginMeta, readProfileCompatibility, readProfileManifest, readProfilePatches, readProfilePlugins, readProfileVersionExemptions, recomposeProfile, reconcileProfilePatches, reconcileProfilePlugins, removeLinkProjections, renderConfigDump, reportSkippedBundles, resolveBundleDir, resolveConfigPath, resolvePluginResource, resolveProfileDir, resolveTelemetryPatch, sanitizeProfile, setProfileVersionExemption, validatePluginVersionExemption, writeProfileBundles, writeProfileManifest };
++
++function __diagBoot(msg) { try { const __line = `[DIAGH Boot ${Date.now()} ${process.pid}] ${msg}\n`; const __f = process.env.DSH_DIAG_LOG_FILE; if (__f) process.getBuiltinModule('node:fs').appendFileSync(__f, __line); else process.stderr.write(__line); } catch {} }
+--- a/node_modules/@deepseek-ai/cordis-plugin-loader/lib/index.js
++++ b/node_modules/@deepseek-ai/cordis-plugin-loader/lib/index.js
+@@ -74,6 +74,7 @@
+ 	remove(id, isDispose = false) {
+ 		const entry = this.tree.store[id];
+ 		if (!entry || entry.parent !== this) return;
++		__diagLoader(`group.remove id=${id} isDispose=${isDispose} hasFiber=${entry.fiber !== void 0}`);
+ 		delete this.tree.store[id];
+ 		entry.fiber?.dispose();
+ 		if (!isDispose) this.unlink(entry.options);
+@@ -480,12 +481,15 @@
+ 		return evaluate(this.ctx, expr);
+ 	}
+ 	async _patchContext(diff) {
++		__diagLoader(`patchContext id=${this.options.id} diff=${diff.join(',')} group=${Boolean(this.options.group)} fiberUid=${this.fiber?.uid ?? 'none'}`);
+ 		await this.context.waterfall("loader/patch-context", this, async () => {
+ 			Object.setPrototypeOf(this.ctx, this.parent.ctx);
+ 			if (this.fiber?.uid && (diff.includes("config") || this.options.group)) {
+ 				const fiber = this.fiber.ctx.fiber;
+ 				for (const name of Object.keys(fiber.inject)) fiber._checkImpl(name);
++				__diagLoader(`patchContext fiber.update id=${this.options.id} diff=${diff.join(',')} group=${Boolean(this.options.group)}`);
+ 				await fiber.update(this.options.config, true);
++				__diagLoader(`patchContext fiber.update-done id=${this.options.id}`);
+ 			}
+ 		});
+ 	}
+@@ -502,6 +506,7 @@
+ 		else this.options[key] = value;
+ 		sortKeys(this.options);
+ 		if (this.disabled) {
++			__diagLoader(`entry.update-disabled-dispose id=${this.options.id}`);
+ 			await this.fiber?.dispose();
+ 			return;
+ 		}
+@@ -513,10 +518,12 @@
+ 			const volatileOnly = changes.length === 1 && changes[0] === "config" && this.fiber.state === 2 && Object.getPrototypeOf(this.ctx) === this.parent.ctx && equalExceptVolatile(legacy.config, this.options.config, this.fiber.runtime?.Config);
+ 			if (volatileOnly) this.fiber.rawConfig = this.options.config;
+ 			const pending = volatileOnly && this._commitVolatile() ? [] : changes;
++			const __interesting = /ssh-tui|agent-default-model|hmr|settings|agents|agent-loop|tool-ask-user|present|config-editor|app-boot/.test(String(this.options.id));
++			if (__interesting || pending.length > 0) __diagLoader(`entry.update id=${this.options.id} name=${this.options.name} changes=${changes.join(',')} volatileOnly=${volatileOnly} pending=${pending.join(',')} force=${force} state=${this.fiber.state}`);
+ 			if (!pending.length && !force) return;
+ 			this.context.emit("loader/partial-dispose", this, legacy, true);
+ 			await this._patchContext(pending);
+-		} else await this.init();
++		} else { __diagLoader(`entry.init id=${this.options.id} name=${this.options.name}`); await this.init(); }
+ 	}
+ 	/**
+ 	* Parse a volatile-only raw config change and commit its values into the running fiber's references.
+@@ -818,3 +825,5 @@
+ };
+ //#endregion
+ export { Entry, EntryGroup, EntryTree, GlobalRealm, Group, Loader, Loader as default, LocalRealm, ModuleLoader, Realm, evaluate, interpolate, isJsExpr };
++
++function __diagLoader(msg) { try { const __line = `[DIAGH Loader ${Date.now()} ${process.pid}] ${msg}\n`; const __f = process.env.DSH_DIAG_LOG_FILE; if (__f) process.getBuiltinModule('node:fs').appendFileSync(__f, __line); else process.stderr.write(__line); } catch {} }
+--- a/node_modules/@deepseek-ai/cordis/lib/index.js
++++ b/node_modules/@deepseek-ai/cordis/lib/index.js
+@@ -369,8 +369,13 @@
+ 			this.dispose = parent.fiber.effect(() => {
+ 				const remove = runtime.fibers.push(this);
+ 				return async () => {
++					const __id = this.entry?.options?.id;
++					const __name = this.entry?.options?.name;
++					const __stack = String(__id).includes('ssh-tui') || String(__name).includes('ssh-tui') || String(__id).includes('agent-default-model') ? ` stack=${__diagCordisStack()}` : '';
++					__diagCordis(`fiber dispose enter entry=${__id} name=${__name} uid=${this.uid} state=${this.state}${__stack}`);
+ 					this.uid = null;
+ 					emitPluginDisposed(this.context, this);
++					__diagCordis(`fiber dispose emitted entry=${__id} name=${__name}`);
+ 					if (this.ctx.registry.has(runtime.callback)) {
+ 						remove();
+ 						if (!runtime.fibers.length) this.ctx.registry.delete(runtime.callback);
+@@ -386,6 +391,7 @@
+ 			try {
+ 				this.context.emit("internal/plugin", this);
+ 			} catch (error) {
++				__diagCordis(`fiber constructor-error entry=${this.entry?.options?.id} err=${error?.message}`);
+ 				Promise.resolve(this.dispose()).catch((reason) => this.ctx.logger.error(reason));
+ 				throw error;
+ 			}
+@@ -618,12 +624,16 @@
+ 			}
+ 			epoch += ":" + impl.uid;
+ 		}
++		const __id = this.entry?.options?.id;
++		const __interesting = /ssh-tui|agent-default-model|hmr|settings|agents|agent-loop|tool-ask-user|present/.test(String(__id));
++		if (__interesting) __diagCordis(`refresh entry=${__id} name=${this.entry?.options?.name} epoch=${epoch} old=${this._runner.epoch} revision=${this._revision}`);
+ 		this._setEpoch(epoch);
+ 	}
+ 	_setEpoch(epoch) {
+ 		const oldEpoch = this._runner.epoch;
+ 		if (epoch === oldEpoch) return;
+ 		if (this._error) return;
++		__diagCordis(`setEpoch entry=${this.entry?.options?.id} name=${this.entry?.options?.name} old=${oldEpoch} new=${epoch} uid=${this.uid} state=${this.state} inertia=${Boolean(this.inertia)}`);
+ 		this._runner.epoch = epoch;
+ 		if (this.inertia) return;
+ 		this._updateState(() => {
+@@ -737,10 +747,12 @@
+ 	*/
+ 	async restart() {
+ 		const fiber = this.ctx.fiber;
++		__diagCordis(`restart entry=${fiber.entry?.options?.id} name=${fiber.entry?.options?.name} stack=${__diagCordisStack()}`);
+ 		fiber.assertActive();
+ 		fiber._revision++;
+ 		fiber._refresh();
+ 		await fiber.await();
++		__diagCordis(`restart done entry=${fiber.entry?.options?.id}`);
+ 	}
+ 	/**
+ 	* Resolve a candidate, retain its raw config and apply it through the update waterfall.
+@@ -751,6 +763,8 @@
+ 	*/
+ 	update(config, noSave = false) {
+ 		const fiber = this.ctx.fiber;
++		const __idu = fiber.entry?.options?.id;
++		if (/ssh-tui|agent-default-model|hmr|settings|agents|agent-loop|tool-ask-user|present/.test(String(__idu))) __diagCordis(`fiber.update call entry=${__idu} name=${fiber.entry?.options?.name} noSave=${noSave}`);
+ 		fiber.assertActive();
+ 		const loaded = fiber._runner.epoch !== INACTIVE;
+ 		const resolved = loaded ? fiber.resolveConfig(config) : void 0;
+@@ -768,7 +782,9 @@
+ 		const publish = () => {
+ 			if (!restarted && fiber.uid !== null && fiber._configRevision === configRevision && fiber._runner.epoch === epoch && fiber.committed === committed) fiber._effectiveConfig = resolved;
+ 		};
++		__diagCordis(`fiber.update waterfall call entry=${__idu} loaded=${loaded}`);
+ 		const result = loaded ? fiber.context.waterfall(fiber, "internal/update", resolved, restart) : restart();
++		__diagCordis(`fiber.update waterfall returned entry=${__idu} restarted=${restarted} result=${result === void 0 ? 'sync' : 'async'}`);
+ 		if (result === void 0) {
+ 			publish();
+ 			return;
+@@ -1899,3 +1915,6 @@
+ };
+ //#endregion
+ export { Context, CordisError, DisposableList, EventsService, Fiber, Inject, Logger, LoggerService, RegistryService, Service, ValidationError, buildOuterStack, c16, c256, composeError, createCallable, defaultFormatters, getPropertyDescriptor, getTraceable, isBailed, isConstructor, isObject, joinPrototype, resolveConfig, symbols, withProps };
++
++function __diagCordis(msg) { try { const __line = `[DIAGH Cordis ${Date.now()} ${process.pid}] ${msg}\n`; const __f = process.env.DSH_DIAG_LOG_FILE; if (__f) process.getBuiltinModule('node:fs').appendFileSync(__f, __line); else process.stderr.write(__line); } catch {} }
++function __diagCordisStack() { try { return (new Error().stack || '').split('\n').slice(2, 8).map(s => s.trim()).join(' <- ') } catch { return '' } }
+--- a/node_modules/@deepseek-ai/dsh-settings/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-settings/lib/index.js
+@@ -468,8 +468,10 @@
+ 	* @param expectedRevision Revision returned by describe.
+ 	*/
+ 	async update(ns, patch, expectedRevision) {
++		__diagSet(`settings.update enter ns=${ns}`);
+ 		const input = cloneJsonShaped(patch);
+ 		await this.write(ns, (current) => mergeLayers(current, input), expectedRevision);
++		__diagSet(`settings.update done ns=${ns}`);
+ 	}
+ 	/** Reset all live fields, then set the supplied fields; ordinary config is preserved.
+ 	* @param ns Profile entry id.
+@@ -477,8 +479,10 @@
+ 	* @param expectedRevision Revision returned by describe.
+ 	*/
+ 	async replace(ns, section, expectedRevision) {
++		__diagSet(`settings.replace enter ns=${ns}`);
+ 		const input = cloneJsonShaped(section);
+ 		await this.write(ns, (_current, base) => mergeLayers(base, input), expectedRevision);
++		__diagSet(`settings.replace done ns=${ns}`);
+ 	}
+ 	/** Apply field edits without restating redacted secrets; unsetting an array index removes its element.
+ 	* @param ns Profile entry id.
+@@ -486,6 +490,7 @@
+ 	* @param expectedRevision Revision returned by describe.
+ 	*/
+ 	async mutate(ns, ops, expectedRevision) {
++		__diagSet(`settings.mutate enter ns=${ns} ops=${ops.length}`);
+ 		await this.write(ns, (current, base, schema) => ops.reduce((value, op) => {
+ 			if (op.op === "set") return applyPathOp(value, op, schema);
+ 			const parent = op.path.slice(0, -1).reduce((node, key) => member(node, key), value);
+@@ -497,14 +502,17 @@
+ 				value: inherited
+ 			}, schema);
+ 		}, current), expectedRevision, ops.map((op) => op.path));
++		__diagSet(`settings.mutate done ns=${ns}`);
+ 	}
+ 	async write(ns, change, expected, paths = []) {
+ 		const entry = this.ownerContext.configEditor.entries().find((row) => row.options.id === ns);
+ 		const schema = entry === void 0 ? void 0 : this.schema(entry);
+ 		if (entry === void 0 || schema === void 0) throw new Error(`No configurable plugin entry "${ns}"`);
++		__diagSet(`settings.write enter ns=${ns} entryFound=${entry !== void 0}`);
+ 		const form = volatileForm(schema);
+ 		if (form === void 0) throw new Error(`Plugin entry "${ns}" has no volatile fields`);
+ 		for (const path of paths) if (path.length && !isVolatilePath(schema, path)) throw new Error(`Config field "${path.join(".")}" is not volatile`);
++		__diagSet(`settings.write configEditor.edit-call ns=${ns}`);
+ 		await this.ownerContext.configEditor.edit(entry, (raw, inherited) => {
+ 			const descriptor = this.describe().find((row) => row.ns === ns);
+ 			if (descriptor === void 0) throw new Error(`Plugin entry "${ns}" is no longer configurable`);
+@@ -533,6 +541,7 @@
+ 			};
+ 			return mergeLayers(strip(raw, form), next);
+ 		});
++		__diagSet(`settings.write edit-done ns=${ns}`);
+ 		this.describe();
+ 	}
+ 	schema(entry) {
+@@ -542,3 +551,5 @@
+ };
+ //#endregion
+ export { SettingsConflictError, SettingsForms, SettingsForms as default, redactSecrets };
++
++function __diagSet(msg) { try { const __line = `[DIAGH Set ${Date.now()} ${process.pid}] ${msg}\n`; const __f = process.env.DSH_DIAG_LOG_FILE; if (__f) process.getBuiltinModule('node:fs').appendFileSync(__f, __line); else process.stderr.write(__line); } catch {} }
+--- a/node_modules/@deepseek-ai/dsh-agent-default-model/lib/index.js
++++ b/node_modules/@deepseek-ai/dsh-agent-default-model/lib/index.js
+@@ -51,6 +51,7 @@
+ 	* @returns fulfillment after the optional profile write settles.
+ 	*/
+ 	async saveSelection(next) {
++		__diagAdm(`saveSelection enter provider=${next.provider}`);
+ 		const entry = this.ownerContext.fiber.entry;
+ 		if (entry === void 0) return;
+ 		const editor = this.ctx.get("configEditor");
+@@ -63,7 +64,10 @@
+ 		const saved = this.saves.then(() => editor.edit(entry, () => config));
+ 		this.saves = saved.catch(() => {});
+ 		await saved;
++		__diagAdm('saveSelection done');
+ 	}
+ };
+ //#endregion
+ export { AgentDefaultModelConfig, AgentDefaultModelConfig as default };
++
++function __diagAdm(msg) { try { const __line = `[DIAGH Adm ${Date.now()} ${process.pid}] ${msg}\n`; const __f = process.env.DSH_DIAG_LOG_FILE; if (__f) process.getBuiltinModule('node:fs').appendFileSync(__f, __line); else process.stderr.write(__line); } catch {} }
