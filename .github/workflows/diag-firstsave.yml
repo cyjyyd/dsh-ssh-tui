@@ -1,0 +1,86 @@
+name: diag-firstsave
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diag-win-022-rc5:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install pnpm for dsh plugin add
+        run: npm install -g pnpm@10 --no-audit --no-fund
+      - name: Install dependencies (default tree, 0.2.2-rc.5)
+        shell: bash
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+      - name: Build baseline pack and instrumented diagnostic copy
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p diag-out diag-evidence
+          npm pack --pack-destination diag-out
+          ls -la diag-out
+          sha256sum diag-out/dsh-ssh-tui-*.tgz | tee diag-evidence/baseline-pack-sha256.txt
+          mkdir -p diag-out/unpacked
+          tar -xzf diag-out/dsh-ssh-tui-0.9.3.tgz -C diag-out/unpacked
+          (cd diag-out/unpacked/package && git apply --whitespace=nowarn "$GITHUB_WORKSPACE/diag/plugin-instrumentation.patch")
+          mkdir -p diag-out/packroot/package
+          cp -a diag-out/unpacked/package/. diag-out/packroot/package/
+          (cd diag-out/packroot && tar -czf ../dsh-ssh-tui-0.9.3-diag-instrumented.tgz package)
+          sha256sum diag-out/dsh-ssh-tui-0.9.3-diag-instrumented.tgz | tee diag-evidence/instrumented-pack-sha256.txt
+          git apply --whitespace=nowarn diag/host-022-rc5-instrumentation.patch
+          echo host-instrumentation-applied
+      - name: Run one cold packed first-save probe with diagnostic capture
+        shell: bash
+        run: |
+          set -uo pipefail
+          ROOTW="$(cygpath -m "$PWD")"
+          HOMEDIR="$(cygpath -m "$RUNNER_TEMP")/dshfs-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          rm -rf "$HOMEDIR"
+          mkdir -p diag-evidence/run-probe diag-evidence/diag
+          node scripts/probe-home.mjs --home "$HOMEDIR" --tarball "$ROOTW/diag-out/dsh-ssh-tui-0.9.3-diag-instrumented.tgz" --unconfigured > diag-evidence/probe-home.log 2>&1
+          home_rc=$?
+          echo "probe-home rc=$home_rc"
+          set +e
+          PROBE_HOME="$HOMEDIR" \
+          PROBE_FI1_FIRST_SAVE=1 \
+          PROBE_REQUIRE_WIZARD=1 \
+          PROBE_REQUIRE_PTY=1 \
+          PROBE_DIAG_ALWAYS=1 \
+          PROBE_DIAG_DIR="$ROOTW/diag-evidence/run-probe" \
+          DSH_DIAG_KEEP_HOST_STDERR=1 \
+          DSH_DIAG_LOG_FILE="$ROOTW/diag-evidence/diag/diag.log" \
+          DSH_TUI_LAUNCH_TRACE="$ROOTW/diag-evidence/diag/launch-trace.log" \
+          node scripts/tui-setup-probe.mjs > diag-evidence/probe.log 2>&1
+          probe_rc=$?
+          set -e
+          echo "$probe_rc" > diag-evidence/probe.rc
+          echo "probe rc=$probe_rc"
+          echo "=== probe log tail ==="
+          tail -n 80 diag-evidence/probe.log || true
+          echo "=== host stderr files ==="
+          find "$HOMEDIR" -type f -name '*.err' -print || true
+          cp -a "$HOMEDIR" diag-evidence/home-copy || true
+          cp -a diag-evidence/run-probe diag-evidence/probe-diagnostics-snapshot || true
+      - name: Upload diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diag-firstsave-win-022-rc5-${{ github.run_id }}-${{ github.run_attempt }}
+          path: diag-evidence
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Report probe exit code
+        if: always()
+        shell: bash
+        run: |
+          rc="$(cat diag-evidence/probe.rc 2>/dev/null || echo 1)"
+          if [ -f diag-evidence/probe-home.log ]; then cat diag-evidence/probe-home.log; fi
+          exit "$rc"
