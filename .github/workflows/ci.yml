@@ -19,17 +19,18 @@ jobs:
         # runs the full probe set; every other Linux leg rewrites the manifest
         # with scripts/ci-pin-line.mjs and installs from scratch.
         #
-        # The declared window is the exact eight-version union
+        # The declared window is the exact ten-version union
         # `0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5
-        # || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3` (peer dependencies and
-        # dshReleases state the same fact), not an unbounded semver range. Every
-        # declared Linux version keeps a leg: the default runs the full probe set,
-        # the other seven typecheck plus the suite and the host-independent probes.
+        # || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5` (peer
+        # dependencies and dshReleases state the same fact), not an unbounded
+        # semver range. Every declared Linux version keeps a leg: the default runs
+        # the full probe set, the other nine typecheck plus the suite and the
+        # host-independent probes.
         #
-        # The Windows ConPTY leg runs the same eight versions here: 0.2.2-rc.1 … rc.5
-        # and 0.3.0-rc.1 / rc.2 / rc.3. ConPTY is where the delegate carries the
-        # teardown and frame facts, so the newest line is covered there rather than
-        # only on Linux.
+        # The Windows ConPTY leg runs the same ten versions here: 0.2.2-rc.1 … rc.5
+        # and 0.3.0-rc.1 / rc.2 / rc.3 / rc.4 / rc.5. ConPTY is where the delegate carries
+        # the teardown and frame facts, so the newest line is covered there rather
+        # than only on Linux.
         #
         # The 0.1.7, 0.2.0 and 0.2.1 lines are no longer declared — their
         # `dshReleases` entries say `incompatible` and their legs are gone with
@@ -39,8 +40,12 @@ jobs:
         # Pinning a leg to an older rc *within* a line does not resolve when that
         # rc peer-ranges a sibling the family later re-pinned, so each line keeps
         # every rc this candidate declares: 0.2.2-rc.1 … rc.5 plus 0.3.0-rc.1,
-        # rc.2 and rc.3.
-        dsh: ["0.2.2-rc.5", "0.2.2-rc.4", "0.2.2-rc.3", "0.2.2-rc.2", "0.2.2-rc.1", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3"]
+        # rc.2, rc.3, rc.4 and rc.5.
+        dsh: ["0.2.2-rc.5", "0.2.2-rc.4", "0.2.2-rc.3", "0.2.2-rc.2", "0.2.2-rc.1", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3", "0.3.0-rc.4", "0.3.0-rc.5"]
+    env:
+      # Only npm download tarballs, keyed per OS/Node/Host/manifest below.
+      # node_modules and built artifacts never cross Host lines or SHAs.
+      NPM_CONFIG_CACHE: ${{ github.workspace }}/.npm-cache-tmp
     steps:
       - uses: actions/checkout@v4
       - name: Record checkout LICENSE raw bytes
@@ -48,6 +53,7 @@ jobs:
           git ls-files --eol LICENSE
           node -e "const {createHash}=require('node:crypto'); const {readFileSync}=require('node:fs'); const raw=readFileSync('LICENSE'); if (raw.includes(0x0d)) { console.error('LICENSE checkout contains CR bytes'); process.exit(1) } console.log('LICENSE checkout sha256', createHash('sha256').update(raw).digest('hex'))"
       - uses: actions/setup-node@v4
+        id: node
         with:
           node-version: 24
       # One rewrite for every non-default line. It replaces two inline node -e
@@ -61,6 +67,11 @@ jobs:
         run: |
           node scripts/ci-pin-line.mjs ${{ matrix.dsh }}
           rm -f package-lock.json
+      - name: Cache npm downloads (OS/Node/Host/manifest exact key)
+        uses: actions/cache@v4
+        with:
+          path: .npm-cache-tmp/_cacache
+          key: npm-${{ runner.os }}-node-${{ steps.node.outputs.node-version }}-dsh-${{ matrix.dsh }}-${{ hashFiles('package.json', 'package-lock.json') }}
       - name: Install
         run: npm install --no-audit --no-fund
       # Peer resolution stays *on* for every leg: `scripts/ci-pin-line.mjs` pins
@@ -90,105 +101,76 @@ jobs:
       - name: Synthetic question-projection event replay (5k / 20k / 55k)
         if: matrix.dsh == '0.2.2-rc.5'
         run: node scripts/bench-long-question.mjs
-      # End to end on a real PTY, against a profile this repo builds for itself:
-      # a headless runner has no ~/.dsh, which is why this never ran here before.
-      - name: End-to-end PTY probe (throwaway profile)
-        run: |
-          npm install -g pnpm@10 --no-audit --no-fund
-          node scripts/probe-home.mjs --probe
-      # The first-run wizard, as a *blocking* gate and on a home this step builds
-      # unconfigured. This is the path 0.8.3 broke for real users ("the pasted API key
-      # never reached the field") and the one probe that had never run here: the other
-      # probes drive a configured home, so the wizard was only ever walked by hand.
-      # `--unconfigured` also tells the probe the wizard is *required* — a skip there
-      # would be a green gate over the incident it exists for.
-      - name: Fresh-home setup wizard (real PTY, pasted key)
-        if: matrix.dsh == '0.2.2-rc.5'
-        run: node scripts/probe-home.mjs --probe --unconfigured --script tui-setup-probe.mjs
-      # …and the same path on the artifact a user actually installs. Every other probe
-      # here runs `link:<repo>` — the checkout, with its `src/` and its tests. This one
-      # packs (`npm pack`), inspects the manifest, installs the tarball into a home
-      # outside the repository, proves the plugin resolves to the profile rather than
-      # the checkout, and then runs the wizard and workspace probes against it.
-      # It also runs on rc.5: that is the only step that invokes the default
-      # `dsh plugin add` end to end, so it is where the ninth peer window is
-      # proven to install without `allow-version`.
+      - name: Install pnpm@10 for dsh plugin add
+        run: npm install -g pnpm@10 --no-audit --no-fund
+      # …the same path on the artifact a user actually installs. Packed gates stay
+      # serial before the lanes because they swap package.json while packing.
       - name: Packed-artifact smoke (npm pack → install → probes)
-        if: matrix.dsh == '0.2.2-rc.5' || matrix.dsh == '0.3.0-rc.1' || matrix.dsh == '0.3.0-rc.2' || matrix.dsh == '0.3.0-rc.3'
+        if: matrix.dsh == '0.2.2-rc.5' || matrix.dsh == '0.3.0-rc.1' || matrix.dsh == '0.3.0-rc.2' || matrix.dsh == '0.3.0-rc.3' || matrix.dsh == '0.3.0-rc.4' || matrix.dsh == '0.3.0-rc.5'
+        env:
+          DSH_REUSE_JOB_BUILD: "1"
         run: node scripts/artifact-smoke.mjs
       - name: Unmodified pack against this Host Cordis graph
-        if: matrix.dsh == '0.3.0-rc.3'
+        if: matrix.dsh == '0.3.0-rc.3' || matrix.dsh == '0.3.0-rc.4' || matrix.dsh == '0.3.0-rc.5'
+        env:
+          DSH_REUSE_JOB_BUILD: "1"
         run: node scripts/packed-unmodified-host.mjs
-      - name: Terminal-capability probe
-        run: node scripts/probe-home.mjs --probe --script tui-term-probe.mjs
-      # The desktop shape: no PTY anywhere. A parent that puts bytes on a pipe (a
-      # PTY panel, an embedder's own terminal widget, a GUI that shells out) hosts
-      # the TUI by declaring `DSH_TUI_DISPLAY=stdio`; this boots the same
-      # throwaway profile with pipes and checks that it paints, takes a
-      # keystroke, repaints when the parent reports a new size
-      # (`CSI 8 ; rows ; cols t`, since a pipe fires no `resize`), and exits
-      # cleanly. It is also the only probe that would run on a machine with no
-      # terminal at all, which is why it runs on both legs.
-      - name: Stdio pipe probe (no PTY, desktop shape)
-        run: node scripts/probe-home.mjs --probe --script tui-stdio-probe.mjs
-      # "Is a window really on this session?" is a question the lock cannot
-      # answer: a cut SSH link leaves the launcher connected for as long as sshd
-      # takes to notice. This drives the real PTY, answers the relay's cursor
-      # probes, then stops — the cut-link shape, with every process still alive —
-      # and asserts the Host's answer follows. One leg is enough: the frames and
-      # the probe round trip are host-line independent, and the probe skips
-      # itself when node-pty is missing.
-      # A user's most common input is a paste, and the one incident this project
-      # shipped to users (0.8.2) was a pasted key the field never received. The
-      # wizard has its own gate above; this drives the workspace side of the same
-      # contract — a pasted newline must not submit, a paste behind a Screen or a
-      # picker must reach neither, and an ESC-looking tail inside a paste is text.
-      - name: Paste probe (composer, Screen, picker)
-        if: matrix.dsh == '0.2.2-rc.5'
-        run: node scripts/probe-home.mjs --probe --script tui-paste-probe.mjs
-      - name: Cut-link liveness probe
-        if: matrix.dsh == '0.2.2-rc.5'
-        run: node scripts/probe-home.mjs --probe --script tui-cut-probe.mjs
-      # The link is measured at attach *and* re-measured afterwards, because one
-      # measurement taken while the session was booting used to decide the footer
-      # chip — and the paint cadence with it — for the whole session: a red chip
-      # that never recovered. This plays a terminal that is slow for the first
-      # seconds and fast afterwards and reads the chip out of the real PTY.
-      - name: Link-quality probe
-        if: matrix.dsh == '0.2.2-rc.5'
-        run: node scripts/probe-home.mjs --probe --script tui-rtt-probe.mjs
-      # The link chip with nothing measured — the shape the field reported twice
-      # (`SSH ○○○○ 160ms`, where 160ms was the paint cadence, not a latency). A
-      # PTY cannot play that terminal on Windows (ConPTY answers `CSI 6n` itself),
-      # and no pty is needed anyway: the parent *is* the terminal here, so it can
-      # simply stay silent. Runs on both legs.
-      - name: Unmeasured link-chip probe (pipe parent)
-        run: node scripts/probe-home.mjs --probe --script tui-unmeasured-probe.mjs
-      # The keep-alive promise, mid-turn: the window closes (SIGHUP here) and the
-      # Host has to outlive it so the running turn is not lost. The same probe
-      # runs on the Windows leg, where the window close is a ConPTY teardown.
-      #
-      # It runs on every leg whose install is complete: a
-      # `--legacy-peer-deps` tree left the DeepSeek adapter fiberless
-      # (`no adapter registered for provider "deepseek-official"`), which was an
-      # install defect, not a probe one.
-      - name: Busy-drop probe (window closed mid-turn)
-        run: node scripts/tui-mock-probe.mjs --busy
-      # The status row on an ASCII console. The footer pass' meters are the newest
-      # place a UTF-8 cell could leak into a terminal that cannot decode one, and
-      # the probe asserts the row's glyph set over a real PTY.
-      - name: Terminal-capability probe (ASCII console)
-        run: DSH_TUI_ASCII=1 node scripts/probe-home.mjs --probe --script tui-term-probe.mjs
-      # The other half of that script: a scripted turn, then the copy paths a
-      # reader actually takes — `/find` highlights the match, a drag over the
-      # reply copies exactly what it covered, and the copy key takes the
-      # *selected* reply as written (its `▶` marker is chrome, not text). The
-      # mouse reports come from the probe rebuilding the screen, so this is also
-      # where the marker's cell accounting is pinned. One leg: it needs the mock
-      # model, and the frames it asserts are host-line independent.
-      - name: Reply copy probe (scripted turn)
-        if: matrix.dsh == '0.2.2-rc.5'
-        run: node scripts/tui-mock-probe.mjs
+      # Each lane runs probes that build their own throwaway DSH_HOME, socket,
+      # lock and loopback port. The two tui-mock-probe calls stay sequential in
+      # lane B because that script owns a fixed pid file. Both lanes finish before
+      # the step returns, and every log is preserved under .ci-diagnostics.
+      - name: Isolated PTY probes (2 lanes, throwaway homes)
+        shell: bash
+        run: |
+          set -uo pipefail
+          LOG_DIR=".ci-diagnostics/parallel-probes"
+          rm -rf "$LOG_DIR"
+          mkdir -p "$LOG_DIR"
+          run_probe() {
+            local name="$1"; shift
+            local rc=0
+            echo "=== start $name $(date -u +%FT%TZ) ===" > "$LOG_DIR/$name.log"
+            "$@" >> "$LOG_DIR/$name.log" 2>&1 || rc=$?
+            echo "=== end $name rc=$rc $(date -u +%FT%TZ) ===" >> "$LOG_DIR/$name.log"
+            return "$rc"
+          }
+          lane_b() {
+            set -e
+            run_probe tui-probe node scripts/probe-home.mjs --probe
+            run_probe term-probe node scripts/probe-home.mjs --probe --script tui-term-probe.mjs
+            run_probe stdio-probe node scripts/probe-home.mjs --probe --script tui-stdio-probe.mjs
+            run_probe unmeasured-probe node scripts/probe-home.mjs --probe --script tui-unmeasured-probe.mjs
+            run_probe busy-drop node scripts/tui-mock-probe.mjs --busy
+            run_probe picker-enter node scripts/tui-mock-probe.mjs --picker-enter
+            if [ "${{ matrix.dsh }}" = "0.2.2-rc.5" ]; then
+              run_probe reply-copy node scripts/tui-mock-probe.mjs
+            fi
+          }
+          lane_c() {
+            set -e
+            if [ "${{ matrix.dsh }}" = "0.2.2-rc.5" ]; then
+              run_probe setup-wizard node scripts/probe-home.mjs --probe --unconfigured --script tui-setup-probe.mjs
+              run_probe paste-probe node scripts/probe-home.mjs --probe --script tui-paste-probe.mjs
+              run_probe cut-link node scripts/probe-home.mjs --probe --script tui-cut-probe.mjs
+              run_probe link-quality node scripts/probe-home.mjs --probe --script tui-rtt-probe.mjs
+            fi
+            run_probe term-ascii env DSH_TUI_ASCII=1 node scripts/probe-home.mjs --probe --script tui-term-probe.mjs
+          }
+          lane_b & pid_b=$!
+          lane_c & pid_c=$!
+          rc=0
+          wait "$pid_b" || rc=1
+          wait "$pid_c" || rc=1
+          for log in "$LOG_DIR"/*.log; do
+            [ -f "$log" ] || continue
+            echo "::group::$(basename "$log")"
+            cat "$log"
+            echo "::endgroup::"
+          done
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::one or more isolated probes failed; see logs above and .ci-diagnostics artifact"
+          fi
+          exit "$rc"
       # A red probe now writes a sanitised packet: synthetic screen, transcript,
       # child exit status, elapsed ms and toolchain versions. Upload it only on
       # failure, and never let a missing packet turn a red job green.
@@ -203,39 +185,51 @@ jobs:
           retention-days: 7
   # rc.5 is the default development line since 0.9.1-rc.3 — declared compatible and
   # installed by the default leg — and the real Host legs above prove its
-  # installation and lifecycle. This
-  # job keeps the independent characterization evidence: it installs the exact
-  # rc.5 family (and rc.4 only as the differential baseline) into its own trees,
-  # outside the repository dependency graph, and runs the synthetic
-  # loopback/refusal/event tests. No step reads a real key or reaches an external
-  # endpoint; the default-endpoint case replaces `fetch` with a tripwire. The
-  # suite skips in the normal `test` job, where those trees do not exist, so this
-  # job is where the rc.5 behavioral claim is actually executed.
+  # installation and lifecycle. This job keeps the independent characterization
+  # evidence: it installs the exact 0.2.2-rc.5 family (with 0.2.2-rc.4 as the
+  # differential baseline) and the exact 0.3.0-rc.5 family (with 0.3.0-rc.4 as
+  # the differential baseline) into its own trees, outside the repository
+  # dependency graph, and runs the synthetic loopback/refusal/event tests plus
+  # the 0.3.0-rc.5 change and rc.4-differential checks. No step reads a real key
+  # or reaches an external endpoint; the default-endpoint case replaces `fetch`
+  # with a tripwire. The suite skips in the normal `test` job, where those trees
+  # do not exist, so this job is where the rc.5 behavioral claim is actually
+  # executed.
   rc5-characterization:
     runs-on: ubuntu-latest
+    env:
+      NPM_CONFIG_CACHE: ${{ github.workspace }}/.npm-cache-tmp
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
+        id: node
         with:
           node-version: 24
+      - name: Cache npm downloads (OS/Node/rc.5+rc.4 manifest exact key)
+        uses: actions/cache@v4
+        with:
+          path: .npm-cache-tmp/_cacache
+          key: npm-${{ runner.os }}-node-${{ steps.node.outputs.node-version }}-dsh-0.2.2-rc.5+0.2.2-rc.4+0.3.0-rc.5+0.3.0-rc.4-char-${{ hashFiles('package.json', 'package-lock.json') }}
       - name: Install Relay build dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Build
         run: npm run build
-      - name: Strict single-family rc.5 install (rc.4 comparator)
+      - name: Strict single-family rc.5 install (rc.4 comparator, 0.2.2 and 0.3.0 lines)
         run: |
           set -euo pipefail
-          for version in 0.2.2-rc.5 0.2.2-rc.4; do
+          for version in 0.2.2-rc.5 0.2.2-rc.4 0.3.0-rc.5 0.3.0-rc.4; do
             root=".probe-tree/dsh-${version}"
             mkdir -p "$root"
             printf '{"name":"dsh-%s-strict","private":true,"version":"1.0.0","dependencies":{"@deepseek-ai/dsh":"%s"}}\n' "$version" "$version" > "$root/package.json"
             (cd "$root" && npm install --ignore-scripts --no-audit --no-fund)
           done
-      - name: rc.5 characterization (synthetic HTTP, refusal, replay)
+      - name: rc.5 characterization (synthetic HTTP, refusal, replay, 0.3.0-rc.5 change differential)
         env:
           DSH_RC5_ROOT: ${{ github.workspace }}/.probe-tree/dsh-0.2.2-rc.5
           DSH_RC4_ROOT: ${{ github.workspace }}/.probe-tree/dsh-0.2.2-rc.4
-        run: node --test --test-reporter=spec tests/rc5-compat-characterization.test.mjs tests/rc5-rc4-differential.test.mjs
+          DSH_030_RC5_ROOT: ${{ github.workspace }}/.probe-tree/dsh-0.3.0-rc.5
+          DSH_030_RC4_ROOT: ${{ github.workspace }}/.probe-tree/dsh-0.3.0-rc.4
+        run: node --test --test-reporter=spec tests/rc5-compat-characterization.test.mjs tests/rc5-rc4-differential.test.mjs tests/rc5-030-compat-characterization.test.mjs tests/rc5-030-rc4-differential.test.mjs
   # The display channel is an AF_UNIX socket on POSIX but a \\.\pipe\ named
   # pipe on Windows (fs.access() cannot see pipes), so the Windows startup
   # path only gets real coverage on a Windows runner.
@@ -244,7 +238,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dsh: ["0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3"]
+        dsh: ["0.2.2-rc.1", "0.2.2-rc.2", "0.2.2-rc.3", "0.2.2-rc.4", "0.2.2-rc.5", "0.3.0-rc.1", "0.3.0-rc.2", "0.3.0-rc.3", "0.3.0-rc.4", "0.3.0-rc.5"]
+    env:
+      NPM_CONFIG_CACHE: ${{ github.workspace }}/.npm-cache-tmp
     steps:
       - uses: actions/checkout@v4
         env:
@@ -255,6 +251,7 @@ jobs:
           GIT_CONFIG_KEY_0: core.autocrlf
           GIT_CONFIG_VALUE_0: "false"
       - uses: actions/setup-node@v4
+        id: node
         with:
           node-version: 24
       - name: Record checkout LICENSE raw bytes
@@ -266,6 +263,11 @@ jobs:
         run: |
           node scripts/ci-pin-line.mjs ${{ matrix.dsh }}
           Remove-Item package-lock.json -Force
+      - name: Cache npm downloads (OS/Node/Host/manifest exact key)
+        uses: actions/cache@v4
+        with:
+          path: .npm-cache-tmp/_cacache
+          key: npm-${{ runner.os }}-node-${{ steps.node.outputs.node-version }}-dsh-${{ matrix.dsh }}-${{ hashFiles('package.json', 'package-lock.json') }}
       - run: npm install --no-audit --no-fund
       - run: npx tsc -p tsconfig.json --noEmit
       # Two Windows legs isolate timing-sensitive test files into a serial step:
@@ -312,65 +314,76 @@ jobs:
       - name: Synthetic question-projection event replay (Windows)
         run: node scripts/bench-long-question.mjs
 
-      # Windows is where "it worked on Linux" stopped being evidence: this drives
-      # the real TUI in a ConPTY on a real Windows host, so a lifecycle that only
-      # holds on POSIX fails here instead of on a user's desktop.
-      - name: End-to-end PTY probe (ConPTY, throwaway profile)
-        run: |
-          npm install -g pnpm@10 --no-audit --no-fund
-          node scripts/probe-home.mjs --probe
-      # The first-run wizard on ConPTY: the same gate as the Linux leg, on the terminal
-      # family where a real user met the 0.8.3 incident. ConPTY rewrites the frame's row
-      # addressing, so the byte-level assertions stand down there — but "the pasted key
-      # reaches the field", "no extra keypress is needed after the save" and "the second
-      # boot does not show the wizard" are read off the grid and hold on both.
-      - name: Fresh-home setup wizard (ConPTY, pasted key)
-        run: node scripts/probe-home.mjs --probe --unconfigured --script tui-setup-probe.mjs
+      - name: Install pnpm@10 for dsh plugin add
+        run: npm install -g pnpm@10 --no-audit --no-fund
       # The packed artifact on ConPTY: the Windows install path is the one the community
       # reports pnpm/manifest trouble on, so this is where the failure would show. A
       # failure here is reported with its classification and is never worked around in
-      # this repository — see `classifyInstallFailure` in the script.
+      # this repository — see `classifyInstallFailure` in the script. Packed gates stay
+      # serial before the lanes because they swap package.json while packing.
       - name: Packed-artifact smoke (ConPTY)
+        env:
+          DSH_REUSE_JOB_BUILD: "1"
         run: node scripts/artifact-smoke.mjs
       - name: Unmodified pack against this Host Cordis graph
-        if: matrix.dsh == '0.3.0-rc.3'
+        if: matrix.dsh == '0.3.0-rc.3' || matrix.dsh == '0.3.0-rc.4' || matrix.dsh == '0.3.0-rc.5'
+        env:
+          DSH_REUSE_JOB_BUILD: "1"
         run: node scripts/packed-unmodified-host.mjs
-      # The same paste contract on ConPTY, where the terminal's own bracketed-paste
-      # handling differs from a POSIX pty's. The frame-shape checks stand down
-      # there; "the composer keeps the paste", "a pasted newline does not submit"
-      # and "a paste behind a layer reaches neither" are read off the grid.
-      - name: Paste probe (ConPTY, composer + layers)
-        run: node scripts/probe-home.mjs --probe --script tui-paste-probe.mjs
-      - name: End-to-end drop/reattach probe (ConPTY)
-        run: node scripts/probe-home.mjs --probe --script tui-drop-probe.mjs
-      # "The Host keeps running when you close the window" used to be a claim
-      # verified by hand on one desktop. Here the window is closed for real (a
-      # ConPTY teardown, the closest thing Windows has to a hangup) while a turn
-      # streams, and the Host's own console — the one `windowsHide` gives it — is
-      # what has to keep it out of the console-close event.
-      - name: Busy-drop probe (ConPTY window close)
-        run: node scripts/tui-mock-probe.mjs --busy
-      # The Windows-only terminal profiles (Windows Terminal, conhost) need a real
-      # win32 platform, so this leg is the only one that can run them. The probe
-      # also asserts the status row itself — its glyph set, its width, and that
-      # the counters which left the default row really left it — in each console.
-      - name: Terminal-capability probe (incl. Windows profiles)
-        run: node scripts/probe-home.mjs --probe --script tui-term-probe.mjs
+      # Windows is where "it worked on Linux" stopped being evidence: the real TUI
+      # must run in a ConPTY on a real Windows host. The two lanes each probe a
+      # throwaway DSH_HOME, socket, lock and loopback port; they do not share
+      # state. The serial identity-probe (rc.4) and slow-write (rc.5) test groups
+      # above stay serial and unchanged. All lane logs are kept in .ci-diagnostics.
+      - name: Isolated PTY probes (2 lanes, ConPTY, throwaway homes)
+        shell: bash
+        run: |
+          set -uo pipefail
+          LOG_DIR=".ci-diagnostics/parallel-probes"
+          rm -rf "$LOG_DIR"
+          mkdir -p "$LOG_DIR"
+          run_probe() {
+            local name="$1"; shift
+            local rc=0
+            echo "=== start $name $(date -u +%FT%TZ) ===" > "$LOG_DIR/$name.log"
+            "$@" >> "$LOG_DIR/$name.log" 2>&1 || rc=$?
+            echo "=== end $name rc=$rc $(date -u +%FT%TZ) ===" >> "$LOG_DIR/$name.log"
+            return "$rc"
+          }
+          lane_b() {
+            set -e
+            run_probe tui-probe node scripts/probe-home.mjs --probe
+            run_probe term-probe node scripts/probe-home.mjs --probe --script tui-term-probe.mjs
+            run_probe busy-drop node scripts/tui-mock-probe.mjs --busy
+            run_probe picker-enter node scripts/tui-mock-probe.mjs --picker-enter
+          }
+          lane_c() {
+            set -e
+            run_probe setup-wizard node scripts/probe-home.mjs --probe --unconfigured --script tui-setup-probe.mjs
+            run_probe drop-probe node scripts/probe-home.mjs --probe --script tui-drop-probe.mjs
+            run_probe paste-probe node scripts/probe-home.mjs --probe --script tui-paste-probe.mjs
+            run_probe stdio-probe node scripts/probe-home.mjs --probe --script tui-stdio-probe.mjs
+            run_probe unmeasured-probe node scripts/probe-home.mjs --probe --script tui-unmeasured-probe.mjs
+          }
+          lane_b & pid_b=$!
+          lane_c & pid_c=$!
+          rc=0
+          wait "$pid_b" || rc=1
+          wait "$pid_c" || rc=1
+          for log in "$LOG_DIR"/*.log; do
+            [ -f "$log" ] || continue
+            echo "::group::$(basename "$log")"
+            cat "$log"
+            echo "::endgroup::"
+          done
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::one or more isolated probes failed; see logs above and .ci-diagnostics artifact"
+          fi
+          exit "$rc"
       # The footer pass' Windows matrix: every Windows terminal this project
       # supports, painted through the same capability functions the TUI calls.
       - name: Status-row capability matrix (Windows terminals)
         run: node scripts/footer-windows-probe.mjs
-      # The desktop shape, on the platform whose desktop build is the one users
-      # run: no PTY, no ConPTY, just pipes. Also the cheapest check that this
-      # plugin's painting path is not quietly relying on a console — the desktop
-      # launcher is an Electron-as-Node process with none.
-      - name: Stdio pipe probe (no PTY, desktop shape)
-        run: node scripts/probe-home.mjs --probe --script tui-stdio-probe.mjs
-      # Windows is where the unmeasured chip is reachable at all: ConPTY answers
-      # `CSI 6n` for the app, so the PTY probes see a measurement and cannot play
-      # a silent terminal — the pipe parent can, and does, on this leg too.
-      - name: Unmeasured link-chip probe (pipe parent)
-        run: node scripts/probe-home.mjs --probe --script tui-unmeasured-probe.mjs
       # A red probe now writes a sanitised packet: synthetic screen, transcript,
       # child exit status, elapsed ms and toolchain versions. Upload it only on
       # failure, and never let a missing packet turn a red job green.

@@ -54,9 +54,10 @@ const RELEASE = Object.freeze({
   nodeFloor: '24.9.0',
 });
 
-// 0.9.2 declares the same eight Hosts as 0.9.2-rc.1: 0.9.1-rc.3 dropped the
-// 0.2.0 and 0.2.1 lines and added upstream's 0.3.0-rc.1 line; the 0.9.2 line
-// adds 0.3.0-rc.2 / rc.3.
+// The 0.9.2 stable published eight Hosts (0.9.1-rc.3 dropped 0.2.0 / 0.2.1
+// and added 0.3.0-rc.1; 0.9.2 added rc.2 / rc.3). This 0.9.3 development branch
+// adds 0.3.0-rc.4 and 0.3.0-rc.5 as the ninth/tenth declared Hosts; the published 0.9.2 scope stays
+// historical at eight.
 const HOSTS = Object.freeze([
   '0.2.2-rc.1',
   '0.2.2-rc.2',
@@ -66,6 +67,8 @@ const HOSTS = Object.freeze([
   '0.3.0-rc.1',
   '0.3.0-rc.2',
   '0.3.0-rc.3',
+  '0.3.0-rc.4',
+  '0.3.0-rc.5',
 ]);
 const UNION = HOSTS.join(' || ');
 
@@ -76,9 +79,10 @@ function firstFence(text) {
 }
 
 // Full identities only. `(?![\w.-])` keeps `v0.9.2` from matching a longer
-// prerelease, while the rc.4 / rc.2 / 0.9.3 rules reject claims that no
-// authorized publication supports: 0.9.2 stable, 0.9.2-rc.1 and the prior
-// published identities are real.
+// prerelease, while the rc.4 / rc.2 / 0.9.3 stable rules reject claims that no
+// authorized publication supports: 0.9.2 stable, 0.9.2-rc.1, 0.9.3-rc.1,
+// 0.9.3-rc.2 and the prior published identities are real; the stable 0.9.3
+// candidate is not published yet.
 const UNAUTHORIZED_RELEASE_CLAIMS = Object.freeze([
   /releases\/tag\/v0\.9\.1-rc\.4(?![\w.-])/u,
   /dsh-ssh-tui@0\.9\.1-rc\.4(?![\w.-])/u,
@@ -86,9 +90,9 @@ const UNAUTHORIZED_RELEASE_CLAIMS = Object.freeze([
   /releases\/tag\/v0\.9\.2-rc\.2(?![\w.-])/u,
   /dsh-ssh-tui@0\.9\.2-rc\.2(?![\w.-])/u,
   /(?<![\w.-])v0\.9\.2-rc\.2(?![\w.-])/u,
-  /releases\/tag\/v0\.9\.3(?:-rc\.\d+)?(?![\w.-])/u,
-  /dsh-ssh-tui@0\.9\.3(?:-rc\.\d+)?(?![\w.-])/u,
-  /(?<![\w.-])v0\.9\.3(?:-rc\.\d+)?(?![\w.-])/u,
+  /releases\/tag\/v0\.9\.3(?![\w.-])/u,
+  /dsh-ssh-tui@0\.9\.3(?![\w.-])/u,
+  /(?<![\w.-])v0\.9\.3(?![\w.-])/u,
 ]);
 
 function assertNoUnauthorizedReleaseClaims(name, text) {
@@ -623,6 +627,7 @@ test('release-claim oracle accepts the published RCs and rejects unpublished ver
     'Published stable: [v0.9.1](https://example.invalid/releases/tag/v0.9.1); latest = next = 0.9.1.',
     'Install dsh-ssh-tui@0.9.2-rc.1 from next; latest = 0.9.2.',
     'Published stable: [v0.9.2](https://example.invalid/releases/tag/v0.9.2); latest = 0.9.2, next = 0.9.2-rc.1.',
+    'Published 0.9.3 prereleases: [v0.9.3-rc.1](https://example.invalid/releases/tag/v0.9.3-rc.1) / [v0.9.3-rc.2](https://example.invalid/releases/tag/v0.9.3-rc.2); install dsh-ssh-tui@0.9.3-rc.2 from next.',
   ].join('\n');
   assert.doesNotThrow(
     () => assertNoUnauthorizedReleaseClaims('published-rcs-fixture', published),
@@ -718,18 +723,18 @@ test('release-claim oracle accepts the published RCs and rejects unpublished ver
   );
 });
 
-test('READMEs keep the exact eight-Host union, matrix counts and qualified limits', () => {
+test('READMEs keep the exact ten-Host union, matrix counts and qualified limits', () => {
   for (const name of ['README.md', 'README.en.md']) {
     const text = read(name);
-    assert.ok(text.includes(UNION), `${name} must keep the exact eight-Host union`);
+    assert.ok(text.includes(UNION), `${name} must keep the exact ten-Host union`);
     for (const host of HOSTS) {
       assert.ok(text.includes(host), `${name} must list the exact Host pin ${host}`);
     }
-    assert.match(text, /八条 Host|eight (?:exact )?Hosts?/i, `${name} must state the eight-Linux matrix`);
+    assert.match(text, /十条 Host|ten (?:exact )?Hosts?/i, `${name} must state the ten-Linux matrix`);
     assert.match(
       text,
-      /八条 ConPTY|eight-line ConPTY|eight ConPTY/i,
-      `${name} must state the eight-line ConPTY subset`,
+      /十条 ConPTY|ten-line ConPTY|ten ConPTY/i,
+      `${name} must state the ten-line ConPTY subset`,
     );
     assert.match(
       text,

@@ -36,10 +36,23 @@ function committedManifest() {
 function packUnmodified() {
   const manifestPath = join(REPO, 'package.json')
   const working = readFileSync(manifestPath)
+  const reuseBuild = process.env.DSH_REUSE_JOB_BUILD === '1'
+  if (reuseBuild) {
+    for (const name of ['index.js', 'tui.js']) {
+      if (statSync(join(REPO, 'lib', name), { throwIfNoEntry: false }) === undefined) {
+        throw new Error(`DSH_REUSE_JOB_BUILD=1 but lib/${name} is missing; build the exact SHA before packing`)
+      }
+    }
+  }
   writeFileSync(manifestPath, committedManifest())
   const packDir = mkdtempSync(join(tmpdir(), 'dsh-unmodified-pack-'))
   try {
-    const packed = spawnSync('npm', ['pack', '--pack-destination', packDir, '--cache', join(REPO, '.npm-cache-tmp')], {
+    const packed = spawnSync('npm', [
+      'pack',
+      '--pack-destination', packDir,
+      '--cache', join(REPO, '.npm-cache-tmp'),
+      ...(reuseBuild ? ['--ignore-scripts'] : []),
+    ], {
       cwd: REPO, encoding: 'utf8', windowsHide: true, shell: process.platform === 'win32',
     })
     if (packed.status !== 0) {
@@ -130,8 +143,8 @@ async function main(argv) {
     check(copies.length === 1, `expected one Cordis copy, found ${copies.length}: ${JSON.stringify(copies)}`)
     check(versions.length === 1 && versions[0] === hostCordis,
       `Cordis copies: ${JSON.stringify(copies)} (host ${hostCordis})`)
-    if (hostVersion === '0.3.0-rc.3') {
-      check(hostCordis === '4.2.1', `rc.3 must resolve Cordis 4.2.1, got ${hostCordis}`)
+    if (hostVersion === '0.3.0-rc.3' || hostVersion === '0.3.0-rc.4' || hostVersion === '0.3.0-rc.5') {
+      check(hostCordis === '4.2.1', `${hostVersion} must resolve Cordis 4.2.1, got ${hostCordis}`)
       check(
         String(committed.peerDependencies['@deepseek-ai/cordis']).split('||').map(part => part.trim()).includes('4.2.1'),
         'the committed peer must admit Cordis 4.2.1',

@@ -17,7 +17,27 @@ dsh plugin --profile tui add dsh-ssh-tui@0.9.2
 dsh --profile tui
 ```
 
-`0.9.2` 是 2026-12-21 发布的当前 Stable（八条精确 Host）；`0.2.2-rc.5` + `0.9.2` 是一个已知的精确组合。不要省略 Host 版本：更新的 0.2.3 alpha 或八条 pin 之外的 Host 是 **NOT_ADMITTED**，不要用 `--force` / `--legacy-peer-deps` 绕过 peer 解析。`0.9.1` 是上一 Stable（2026-12-15，六条精确 Host，历史版本），`0.9.0` 是更早 Stable（九条 Host，历史版本）；`0.9.1-rc.1` / `rc.2` / `rc.3` 与 `0.9.2-rc.1` 是已发布预发布历史（`0.9.2-rc.1` 于 2026-12-20 发布为 GitHub Pre-release + npm `next`；`latest` 为 `0.9.2`、`next` 保留 `0.9.2-rc.1`）；此前未发布的开发候选 `0.9.2` 身份从未发布，旧 Windows 手工测试候选 tarball 保持历史。当前 Stable 声明八条精确 Host，Windows 手工安装卡见 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)（Windows 结果待验证，本轮不重测）。
+> **0.9.3 正式候选（2026-12-26，`RELAY-093-STABLE-FREEZE-01`，未发布正式候选）**：
+> 本隔离分支 `release/relay-0.9.3` 的 tracked package identity 为 `0.9.3`（基于 exact RC.2
+> `4eccccf…`；**不是**已发布预发布 `0.9.3-rc.2` / `0.9.3-rc.1`，也不是旧未发布
+> `0.9.3-dev.rc5.1`；不创建 tag/GitHub Release/npm 版本，不改 dist-tag，不合并 `main`，
+> 不切生产）。声明窗口保持第 10 条精确 Host `0.3.0-rc.5`，Linux 与 Windows ConPTY 各十条 leg；
+> 当前实测（2026-12-26 只读读回）`latest` = `0.9.2`、`next` = `0.9.3-rc.2`（2026-12-24 已发布
+> 预发布，GitHub Pre-release release id `496010593` / asset `934067801`）；本候选 `0.9.3`
+> 尚未发布（无 registry 条目）。相对 exact RC.2 只做发布身份/文档/断言收口，不改运行行为或
+> 兼容矩阵；详见 [release-notes-0.9.3.md](release-notes-0.9.3.md)。2026-12-23/24 历史 rc.1/rc.2
+> 准备记录保留如下（`0.9.3-rc.2` 已于 2026-12-24 发布为 npm `next` 与 GitHub Pre-release）。
+
+> **历史准备记录 — 0.9.3-rc.2 定向复核修复候选（2026-12-24，`RELAY-093-RC2-REVIEW-FIX-01`，未发布 RC 候选；该候选后于 2026-12-24 发布为 npm `next` 与 GitHub Pre-release，见顶部）**：
+> 本隔离分支 `release/relay-0.9.3-rc2` 的 tracked package identity 为
+> `0.9.3-rc.2`（**不是** registry 中的 `0.9.3-rc.1`，也不是旧未发布 `0.9.3-dev.rc5.1`；不代表 PR #138，
+> 不创建 tag/GitHub Release/npm 版本，不改 dist-tag，不合并 `main`，不切生产）。声明窗口保持
+> 第 10 条精确 Host `0.3.0-rc.5`，Linux 与 Windows ConPTY 各十条 leg；当前实测（2026-12-24
+> 只读读回）`latest` = `0.9.2`、`next` = `0.9.3-rc.1`；本候选尚未发布（无 registry 条目）。
+> 只对 exact `246c211` 基线做两项复核修复（promotion 文本误判与 Host 版本双路径冲突），
+> 详见 [release-notes-0.9.3-rc.2.md](release-notes-0.9.3-rc.2.md)。2026-12-23 历史 rc.1 准备记录保留如下。
+
+`0.9.2` 是 2026-12-21 发布的当前 Stable（八条精确 Host）；`0.2.2-rc.5` + `0.9.2` 是一个已知的精确组合。不要省略 Host 版本：更新的 0.2.3 alpha 或九条 pin 之外的 Host 是 **NOT_ADMITTED**（已发布 `0.9.2` 仍为八条），不要用 `--force` / `--legacy-peer-deps` 绕过 peer 解析。历史 `0.9.3-rc.1` 准备记录（PR #138 分支，未发布预发布候选，声明窗口曾新增第 9 条 `0.3.0-rc.4` 并增加 Linux/Windows ConPTY leg）：**tracked package identity 为 `0.9.3-rc.1`（已发布历史预发布候选；此前未发布开发候选身份 `0.9.3` 从未发布；不创建 tag/GitHub Release/npm 版本，不改 dist-tag；2026-12-23 实测 `latest` = `next` = `0.9.2`，2026-12-24 实测 `latest` = `0.9.2`、`next` = `0.9.3-rc.1`，`0.9.3-rc.1` 已作为历史预发布保留；2026-12-21 历史读回为 `latest` = `0.9.2`、`next` = `0.9.2-rc.1`；2026-12-23 实测 `0.9.3-rc.1` 尚未发布（registry E404）；若经 Owner 另行批准发布，拟将 `0.9.3-rc.1` 只发布到 `next`，`latest` 保留 `0.9.2`）**。`0.9.1` 是上一 Stable（2026-12-15，六条精确 Host，历史版本），`0.9.0` 是更早 Stable（九条 Host，历史版本）；`0.9.1-rc.1` / `rc.2` / `rc.3` 与 `0.9.2-rc.1` 是已发布预发布历史（`0.9.2-rc.1` 于 2026-12-20 发布为 GitHub Pre-release + npm `next`，2026-12-21 历史读回 `latest` = `0.9.2`、`next` = `0.9.2-rc.1`；2026-12-23 实测两者均为 `0.9.2`）；此前未发布的开发候选 `0.9.2` 身份从未发布，旧 Windows 手工测试候选 tarball 保持历史。当前 Stable 声明八条精确 Host、rc.1 候选曾声明九条精确 Host、本 rc.2 定向候选声明十条精确 Host，旧 Windows 手工安装卡见 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)（历史 RC 的手工步骤；真机 Windows 结果待验证，本轮不重测）。精确候选冻结/验证证据与真人 Windows Terminal SSH 长任务验收清单见 `.dispatch/RELAY-093-F4-F5-REPORT.md`、`.dispatch/RELAY-093-RC1-PREP-01-REPORT.md` 与 PR #138。
 
 精确回退示例（仍留在 0.9.2 的八条已准入 Host 内）：
 
@@ -166,11 +186,70 @@ Host 的 stderr 记在 `%USERPROFILE%\.dsh\tui-socks\`，锁在 `%USERPROFILE%\.
   PowerShell 身份探针不可用时按此状态处理，通道可达也必须由用户明确确认后才接入。
 
 Windows ConPTY 下的恢复状态尚未在本任务中做真机实测（**NOT_MEASURED**）；Linux/mock 结果
-不能代替 Windows 实测。完整状态表、八条精确 Host 的 Linux/Windows 验证边界见
+不能代替 Windows 实测。完整状态表、九条精确 Host（本开发分支；已发布 `0.9.2` 为八条）的 Linux/Windows 验证边界见
 [session-recovery.md](session-recovery.md)。已发布预发布 `0.9.2-rc.1` 的 Windows 手工验收卡（文件名沿用历史
 `windows-0.9.2-test-card.md`；其中旧 `0.9.2` 手工 tarball 是历史候选，未改名/重打）
 含同 Host 重连 / Host 重启仅回读历史 / 身份不明待确认步骤；Windows 结果仍全部**待验证 /
 NOT_MEASURED**，本轮不重测 Windows。
+
+## 验收边界：Windows Terminal 经 SSH vs 本机原生 ConPTY
+
+这两条路径完全不同，不能用其中一个的通过结果冒充另一个：
+
+| 路径 | 实际运行位置 | CI 能证明什么 | 仍需真人验收什么 |
+|---|---|---|---|
+| **本机原生 ConPTY** | Windows Terminal / PowerShell 直接运行 `dsh --profile tui`；Host 由隐藏 PowerShell + ConPTY + 命名管道启动 | GitHub Windows runner 的 `test-windows` 十条 leg（十条精确 Host）覆盖单元套件、packed-artifact smoke、unmodified-pack 单 Cordis、真实 PTY 探针（含 `--busy`、`--picker-enter` 真实 Picker Enter 接回同一 Host、`--crash`/drop 等）；这不等同于 Windows Server 支持，也不替代真机 Windows 11/IME 组合 | 隐藏 Host 控制台在你的桌面确实不可见；`%USERPROFILE%` 与 `$HOME` 不一致账户；真实 Windows 11 / Windows Terminal / IME 组合；长时间真实使用 |
+| **Windows Terminal 经 SSH 到远端** | Windows 本地终端只发起 `ssh host`；`dsh --profile tui` 运行在远端 Linux Host 上，走远端 Linux PTY + SSH relay | Linux 十条 CI legs 覆盖远端 Linux PTY 行为；Windows Terminal 只体现客户端终端能力（颜色/Unicode/鼠标/OSC 52 等） | 2026-12-23 Owner 对冻结 dev `0.9.3` artifact 完成核心 1–6 PASS（见下）；`0.9.3-rc.1` RC bytes、原生 ConPTY、特定终端/IME 与真人额外通知项仍为 `NOT_MEASURED` |
+
+### 2026-12-23 Owner 验收记录（冻结 dev 0.9.3 artifact；RC bytes 仍 NOT_MEASURED）
+
+- 2026-12-23 10:31 CST Owner 在 Windows Terminal 经 SSH 到 Linux Host `0.3.0-rc.4` 上，
+  对冻结 dev `0.9.3` artifact 完成核心 1–6 PASS（**scoped Owner PASS**）：同一长任务约 1m28s、
+  断开 22s、小范围（Picker 显示同一会话「忙 · 已断线、可重新接入」并接回同一 Host；
+  Owner **未报告调用 `/disconnect`**，实际是关闭 SSH 窗口、continue policy 使任务在 Host
+  后台继续；`/status` 显示实时回合状态并与完成时间一致，`/exit` 后仅历史由 Owner 确认）；
+  Linux 隔离 mock 160/160。该结果属于冻结 dev artifact 的字节，**不是** `0.9.3-rc.1` RC
+  包字节。
+- `0.9.3-rc.1` 仅做版本/文档/identity-only 收口，行为差异继承冻结 dev 候选；**RC 包字节（`dsh-ssh-tui-0.9.3-rc.1.tgz`）尚未真人测试**，不冒充已测。原生 ConPTY、特定 Windows 11/IME 组合与真人额外通知项仍为 `NOT_MEASURED`；Windows Server 仍不在支持范围。
+- 既有 Windows 首存间歇继续 `OPEN`（最终 CI 未复现，不宣称根因已修）；Escape timer 等旧异常保留单独证据。
+
+### 真人 Windows Terminal SSH 长任务验收清单（0.9.3-rc.1 RC bytes 仍 NOT_MEASURED）
+
+以下清单保留为未来对 RC bytes 的真机验收步骤；本轮 RC bytes 未真人测试。
+
+在私人 Windows 10/11 桌面 + Windows Terminal 上执行并记录结果（PASS / FAIL / 待验证）：
+
+1. 将本次 RC 的**实际本地 tarball** `dsh-ssh-tui-0.9.3-rc.1.tgz` 复制到远端 Linux 主机
+   （`0.9.3-rc.1` 尚未发布，没有可安装的 npm tag/版本；不要从 registry 安装或使用
+   `dsh-ssh-tui@...`），在 Windows Terminal 中 `ssh` 到远端 Linux 主机后执行（隔离
+   `DSH_HOME`/profile，不覆盖生产 profile）：
+
+   ```bash
+   node --version                             # 需要 >= 24.9.0
+   dsh --version                              # 必须是九条精确 Host 之一（默认 0.2.2-rc.5）
+   sha256sum ./dsh-ssh-tui-0.9.3-rc.1.tgz     # 应与本次 RC 交付报告记录的 SHA-256 一致
+   export DSH_HOME="$HOME/.dsh-093rc1-win-test"
+   dsh plugin --profile tui add ./dsh-ssh-tui-0.9.3-rc.1.tgz
+   node -e "console.log(require(process.env.DSH_HOME + '/profiles/tui/node_modules/dsh-ssh-tui/package.json').version)"
+   # 应输出 0.9.3-rc.1（本地 tarball 安装，不是 registry/checkout 链接）
+   ```
+
+   后续新窗口先设置同一个 `DSH_HOME`；确认安装的是本地 tarball 产物而不是 checkout 链接或
+   registry 安装。
+2. 发起长任务（reasoning + 多个工具调用 + 子代理；本清单可选先显式执行产品命令
+   `/disconnect continue`，这不代表上方 Owner 验收调用过 `/disconnect`），中途调整窗口
+   宽度/高度、最小化还原、复制文本，确认无乱码/错位/输入丢失；`/status` 显示任务/回合
+   状态、开始时间、耗时与来源，Picker 徽标与恢复文案正确。
+3. 配置 `ssh-tui.notify` 测试目标与 `/notify events completed failed waiting`（隔离 home），
+   保持无人接入让长任务完成/失败/进入等待：每类事件只收到一次，内容仅稳定标识/状态/时间/
+   计数，不含提示词/工具参数/路径/凭据；断线重连不重发旧事实，后续新回合仍通知；子进程
+   失败/超时不影响回合与连接，`/notify` 显示最近结果。
+4. 关闭窗口后重新 `dsh --profile tui --resume`：在真实 Picker 中按 Enter 接回**同一存活
+   Host pid**（锁 `attached`、workspace、重连通知、历史转录恢复）；另测 Host 退出/重启后
+   `仅可回读历史` 与身份/健康未核实 `待确认` 确认流程；记录旧/新 Host pid。
+5. 记录 Windows 版本、Windows Terminal 版本、Host 版本、日期与每步观察；失败时只附最小
+   脱敏日志（不要上传 API key、`env.cmd`、`.credentials.yaml`、完整生产 transcript 或未脱敏
+   绝对路径）。本清单未在 CI 中执行，**不得**以 Linux PTY 或原生 ConPTY CI 结果标为 PASS。
 
 ## CI 证明不了、需要你自己看一眼的
 

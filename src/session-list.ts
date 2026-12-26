@@ -32,6 +32,7 @@ import {
   type SessionIndexEntry,
 } from './session-index.js'
 import { hasUnfinishedTurn, isUserMessageEvent, sessionHasReply } from './session-blank.js'
+import type { SessionStatusSnapshot } from './host-status.js'
 
 
 
@@ -218,6 +219,12 @@ export interface ResumableSession {
    * turns into a title two seconds later.
    */
   labelPending?: boolean
+  /**
+   * Read-only status observed by the picker after the row's recovery verdict
+   * settled. Kept separate from `recovery`/`attach`: it adds a badge/summary and
+   * never changes what Enter does.
+   */
+  status?: SessionStatusSnapshot
 }
 
 /**

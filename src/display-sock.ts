@@ -22,13 +22,16 @@
  *   9 probe?  — relay → host: 1 live, 2 silent (answered before, not now), 0 unknown
  *  10 query   — any process → host: is a window really on this session?
  *  11 query?  — host → that process: 1 attached, 2 detached, 0 cannot tell
+ *  12 metrics — relay → host: ambiguous-glyph measurement
+ *  13 status  — any process → host: read-only task/turn status snapshot request
+ *  14 status? — host → that process: JSON HostStatusPayload
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { StringDecoder } from 'node:string_decoder'
 import { createHash } from 'node:crypto'
 import { createConnection, createServer, type Server, type Socket } from 'node:net'
 import { mkdir, readFile, unlink } from 'node:fs/promises'
-import { closeSync, constants as fsConstants, mkdirSync, openSync, readFileSync, rmSync } from 'node:fs'
+import { appendFileSync, closeSync, constants as fsConstants, mkdirSync, openSync, readFileSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import {
   INPUT_HOLD_MS,
@@ -49,6 +52,7 @@ import { createParentResizeFilter } from './display-mode.js'
 import { ambiguousWidthIsTwo, setAmbiguousWidthMeasured, setAmbiguousWidthReserve } from './term-text.js'
 import { measureAmbiguousGlyphWidth } from './glyph-measure.js'
 import type { GlyphWidthMeasurement } from './glyph-measure.js'
+import type { HostStatusPayload } from './host-status.js'
 
 export const FRAME_STDIN = 1
 export const FRAME_STDOUT = 2
@@ -74,6 +78,10 @@ export const FRAME_QUERY_REPLY = 11
  * that owns the terminal to measure on.
  */
 export const FRAME_METRICS = 12
+/** A prober → Host: read-only status snapshot request. Does not claim display. */
+export const FRAME_STATUS_QUERY = 13
+/** Host → prober: a JSON {@link HostStatusPayload} answering FRAME_STATUS_QUERY. */
+export const FRAME_STATUS_REPLY = 14
 
 /**
  * What a relay's own terminal round trip said.
@@ -567,6 +575,23 @@ export function decodeQueryReply(payload: Buffer): AttachmentVerdict {
   return value === 1 ? 'attached' : value === 2 ? 'detached' : 'unknown'
 }
 
+/**
+ * Ask a live Host for its read-only task/turn status snapshot.
+ *
+ * The payload is a tiny versioned JSON object so future fields stay additive:
+ * a Host that only knows v1 can ignore unknown properties, and an older Host
+ * that does not know this frame ignores it entirely (the prober treats the
+ * timeout as an unavailable capability, never as "idle").
+ */
+export function encodeStatusQuery(version = 1): Buffer {
+  return encodeFrame(FRAME_STATUS_QUERY, Buffer.from(JSON.stringify({ v: version }), 'utf8'))
+}
+
+/** Host → prober reply carrying a status payload. */
+export function encodeStatusReply(payload: HostStatusPayload | Record<string, unknown>): Buffer {
+  return encodeFrame(FRAME_STATUS_REPLY, Buffer.from(JSON.stringify(payload), 'utf8'))
+}
+
 /** Incremental decoder for one socket. */
 export class FrameReader {
   private buffer = Buffer.alloc(0)
@@ -595,6 +620,12 @@ export interface DisplayHostHandlers {
   onRtt?(rttMs: number | undefined): void
   /** The relay measured this terminal's ambiguous glyphs; adopt the verdict. */
   onMetrics?(metrics: { wide: boolean; reserve: boolean }): void
+  /**
+   * Answer a read-only FRAME_STATUS_QUERY. The Host must not claim a display or
+   * change any lifecycle state for it. Returning undefined keeps the old-Host
+   * behaviour where the capability is simply absent.
+   */
+  onStatus?(info: { attached: boolean }): HostStatusPayload | Record<string, unknown> | undefined
   onDetach(info?: { replaced?: boolean }): void
   onAttach(): void
 }
@@ -750,6 +781,9 @@ export class DisplayHost {
           // deliberately not a claim: answering must never steal the display
           // from the window the question is about.
           void this.answerQuery(socket)
+        } else if (frame.type === FRAME_STATUS_QUERY) {
+          // Read-only status observer: same no-claim rule as FRAME_QUERY.
+          this.answerStatus(socket)
         } else if (!claimed || this.socket !== socket) {
           // A replaced relay remains locally 'claimed' until its async farewell
           // drains. Once another socket owns the session, old input, resize,
@@ -805,6 +839,30 @@ export class DisplayHost {
       socket.write(encodeQueryReply(verdict))
     } catch {
       // The prober gave up on its own deadline; nothing left to answer to.
+    }
+  }
+
+  /**
+   * Answer one status query from the Host's current runtime snapshot.
+   *
+   * Pure observation: no claim, no detach, no probe of the terminal, no model
+   * wake-up and no lock/socket write. A Host without an `onStatus` handler is
+   * the legacy capability (its prober sees a bounded timeout -> unknown).
+   */
+  private answerStatus(socket: Socket): void {
+    const handler = this.handlers.onStatus
+    if (handler === undefined) return
+    let payload: HostStatusPayload | Record<string, unknown> | undefined
+    try {
+      payload = handler({ attached: this.attached === true && this.socket !== undefined })
+    } catch {
+      return
+    }
+    if (payload === undefined) return
+    try {
+      socket.write(encodeStatusReply(payload))
+    } catch {
+      // The prober gave up; nothing left to answer to.
     }
   }
 
@@ -1598,6 +1656,15 @@ export async function runDisplayRelay(
   const stdin = options.stdin ?? process.stdin
   const stdout = options.stdout ?? process.stdout
   const signals = options.signals ?? process
+  const launchTracePath = process.env.DSH_TUI_LAUNCH_TRACE
+  const traceRelay = (event: string, detail = ''): void => {
+    if (launchTracePath === undefined || launchTracePath === '') return
+    try {
+      appendFileSync(launchTracePath, `${Date.now()} ${process.pid} ${event}${detail === '' ? '' : ` ${detail}`}\n`)
+    } catch {
+      // Diagnostics must never affect the relay.
+    }
+  }
   // The relay and the Host must agree on the screen: both ask the capability
   // table, so a console without an alternate screen never gets half of one.
   const useAltScreen = terminalCapabilities().alternateScreen
@@ -1672,6 +1739,7 @@ export async function runDisplayRelay(
     const finish = (reason: RelayResult['reason']): void => {
       if (settled) return
       settled = true
+      traceRelay('relay-finish', reason)
       note(`settling: ${reason}`)
       void releaseTerminal().then(() => {
         cleanup()
@@ -1682,6 +1750,7 @@ export async function runDisplayRelay(
     const fail = (error: unknown): void => {
       if (settled) return
       settled = true
+      traceRelay('relay-fail', error instanceof Error ? `${error.name}: ${error.message}` : String(error))
       note(`failed: ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)}`)
       void releaseTerminal().then(() => {
         cleanup()
@@ -1989,6 +2058,7 @@ export async function runDisplayRelay(
       fail(error)
     })
     socket.on('connect', () => {
+      traceRelay('relay-socket-connect')
       void (async () => {
         try {
           // Optional: a pipe parent (`DSH_TUI_DISPLAY=stdio`) has no line
@@ -2019,6 +2089,7 @@ export async function runDisplayRelay(
           // repaint, and a request queued behind that burst measures the
           // repaint (1900 ms) instead of the link (50 ms).
           const rtt = await pump.measure()
+          traceRelay('relay-rtt', String(rtt))
           if (settled) return
           // The baseline a liveness check is compared against: a terminal that
           // answered once and is silent later is gone, one that never answered
@@ -2038,6 +2109,7 @@ export async function runDisplayRelay(
             encodeResize(columns, rows),
             encodeRtt(rtt),
           ]))
+          traceRelay('relay-hello-sent', `${columns}x${rows}`)
           live = true
           // Measure what this terminal does with `①` and friends, now that the
           // pump is running and the reply will be swallowed rather than echoed.

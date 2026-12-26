@@ -901,26 +901,34 @@ function childProcess(script, args, env = {}) {
 async function spawnEnqueueHolder(fixture, cfg, { name, bundleId, mode = 'hold', maxEntries = 8, env = {} }) {
   const script = join(fixture.dir, `lock-holder-${name}.mjs`)
   await writeFile(script, `
-import { access, writeFile } from 'node:fs/promises'
+import { access, appendFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import * as spoolModule from ${JSON.stringify(SPOOL_LIB)}
 const { SpoolStore } = spoolModule
 
-if (process.env.DSH_LOCK_PROBE_READY) {
+const [spoolDir, verifiedDir, ready, go, bundleId, mode, maxEntries, name] = process.argv.slice(2)
+const tracePath = process.env.DSH_LOCK_TRACE
+const trace = async (event, extra = {}) => {
+  if (tracePath === undefined || tracePath === '') return
+  await appendFile(tracePath, JSON.stringify({ at: Date.now(), name, pid: process.pid, event, ...extra }) + '\\n').catch(() => {})
+}
+const probeReady = process.env.DSH_LOCK_PROBE_READY
+if (probeReady || tracePath !== undefined) {
   if (typeof spoolModule.setAdmissionLockProbeForTest === 'function') {
     spoolModule.setAdmissionLockProbeForTest(async point => {
-      if (point !== process.env.DSH_LOCK_PROBE_POINT) return
-      await writeFile(process.env.DSH_LOCK_PROBE_READY, '')
-      for (;;) {
-        try { await access(process.env.DSH_LOCK_PROBE_GO); break } catch { await new Promise(resolve => setTimeout(resolve, 10)) }
+      await trace(point)
+      if (probeReady && point === process.env.DSH_LOCK_PROBE_POINT) {
+        await writeFile(probeReady, '')
+        for (;;) {
+          try { await access(process.env.DSH_LOCK_PROBE_GO); break } catch { await new Promise(resolve => setTimeout(resolve, 10)) }
+        }
       }
     })
-  } else {
-    await writeFile(process.env.DSH_LOCK_PROBE_READY + '.missing', '')
+  } else if (probeReady) {
+    await writeFile(probeReady + '.missing', '')
   }
 }
 
-const [spoolDir, verifiedDir, ready, go, bundleId, mode, maxEntries, name] = process.argv.slice(2)
 const cfg = {
   enabled: true, maxAttempts: 5, maxSpoolEntries: Number(maxEntries),
   maxSpoolBytes: 8 * 1024 * 1024, sourceSha: null,
@@ -929,11 +937,13 @@ const cfg = {
 }
 const spool = new SpoolStore(spoolDir, { now: Date.now })
 spool.findByFailureId = async () => {
+  await trace('entered')
   await writeFile(ready, String(process.pid))
   if (mode === 'crash') process.exit(0)
   for (;;) {
     try { await access(go); break } catch { await new Promise(resolve => setTimeout(resolve, 10)) }
   }
+  await trace('go-seen')
   return undefined
 }
 const bundle = {
@@ -943,18 +953,28 @@ const bundle = {
   envelope: Buffer.from('envelope-' + bundleId),
   manifest: { redaction: { policy: 'p', ruleset: 'r', withheld: [], blocked: [] } },
 }
+if (process.env.DSH_LOCK_CONTEND_READY) await writeFile(process.env.DSH_LOCK_CONTEND_READY, String(process.pid))
+await trace('contend-start')
 try {
   await spool.enqueue(bundle, cfg, 1)
+  await trace('exited', { code: 0 })
   process.exit(0)
 } catch (error) {
-  await writeFile(join(spoolDir, '.lock-error-' + name), String(error && error.code || error))
+  const code = String(error && error.code || error)
+  await writeFile(join(spoolDir, '.lock-error-' + name), code)
+  await trace('exited', { code: 2, errorCode: code })
   process.exit(2)
 }
 `)
   const ready = join(fixture.dir, `lock-ready-${name}`)
   const go = join(fixture.dir, `lock-go-${name}`)
-  const proc = childProcess(script, [cfg.spoolDir, cfg.verifiedDir, ready, go, bundleId, mode, String(maxEntries), name], env)
-  return { ...proc, name, ready, go }
+  const trace = join(fixture.dir, `lock-trace-${name}.jsonl`)
+  const proc = childProcess(
+    script,
+    [cfg.spoolDir, cfg.verifiedDir, ready, go, bundleId, mode, String(maxEntries), name],
+    { DSH_LOCK_TRACE: trace, ...env },
+  )
+  return { ...proc, name, ready, go, trace }
 }
 
 async function spawnRetireHolder(fixture, cfg, { name, bundleId, fakeNow }) {
@@ -1114,7 +1134,7 @@ test('a late release after a stolen lock cannot delete the successor', async () 
   }
 })
 
-test('concurrent reclaim contenders cannot both enter after a genuine exit', async () => {
+test('concurrent reclaim contenders cannot both enter after a genuine exit', async t => {
   const fixture = await createDiagnosticsFixture()
   const cfg = config({
     spoolDir: join(fixture.dir, 'spool'),
@@ -1132,14 +1152,63 @@ test('concurrent reclaim contenders cannot both enter after a genuine exit', asy
     assert.equal(await pathExists(lockPath), true, 'a crash leaves a durable owner record')
     await utimes(lockPath, LOCK_OLD(), LOCK_OLD())
     for (let index = 0; index < 4; index += 1) {
+      const name = `contender-${index}`
       contenders.push(await spawnEnqueueHolder(fixture, cfg, {
-        name: `contender-${index}`,
+        name,
         bundleId: lockBundleId(80 + index),
+        env: { DSH_LOCK_CONTEND_READY: join(fixture.dir, `lock-contending-${name}`) },
       }))
     }
-    await new Promise(resolve => setTimeout(resolve, 2_600))
+    // Barrier 1: every contender process has started and reached the admission
+    // call. A fixed sleep raced slow child startup under CI load: a contender
+    // that had not reached the lock yet could acquire it after the winner
+    // released and look like a second entrant (the run 51046793940 oracle bug).
+    const barrierDeadline = Date.now() + 15_000
+    for (;;) {
+      let started = 0
+      for (const contender of contenders) {
+        if (await pathExists(join(fixture.dir, `lock-contending-${contender.name}`))) started += 1
+      }
+      if (started === contenders.length) break
+      if (Date.now() >= barrierDeadline) {
+        assert.fail(`only ${started}/${contenders.length} contenders reached the admission call`)
+      }
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    // Barrier 2: while the winner is held at the `go` gate inside the critical
+    // section, every contender has settled to either "entered" (ready marker)
+    // or "refused" (durable lock-error record). The winner holds the lock, so a
+    // refusal here is the fail-closed admission timeout, never a second entrant.
+    const settledDeadline = Date.now() + 15_000
+    for (;;) {
+      let settled = 0
+      for (const contender of contenders) {
+        if (await pathExists(contender.ready)
+          || await pathExists(join(cfg.spoolDir, `.lock-error-${contender.name}`))
+          || contender.child.exitCode !== null) settled += 1
+      }
+      if (settled === contenders.length) break
+      if (Date.now() >= settledDeadline) assert.fail('contenders did not reach a settled admission state')
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
     const ready = []
     for (const contender of contenders) if (await pathExists(contender.ready)) ready.push(contender)
+    for (const contender of contenders) {
+      if (ready.includes(contender)) continue
+      assert.equal(
+        await pathExists(join(cfg.spoolDir, `.lock-error-${contender.name}`)),
+        true,
+        `${contender.name} must have recorded a durable refusal before go`,
+      )
+    }
+    if (process.platform === 'linux') {
+      assert.equal(ready.length, 1, 'exactly one contender reclaims the exited owner while holding the lock')
+      const readyPid = Number((await readFile(ready[0].ready, 'utf8')).trim())
+      assert.equal(readyPid, ready[0].child.pid, 'the ready marker belongs to the contender inside the critical section')
+      const owner = JSON.parse(await readFile(lockPath, 'utf8'))
+      assert.equal(owner.pid, readyPid, 'the canonical lock owner is the contender inside the critical section')
+    }
+    const goAt = Date.now()
     for (const contender of contenders) await writeFile(contender.go, '').catch(() => {})
     const exits = await Promise.all(contenders.map(contender => waitForExit(contender.child)))
     const successes = exits.filter(exit => exit.code === 0).length
@@ -1147,12 +1216,76 @@ test('concurrent reclaim contenders cannot both enter after a genuine exit', asy
       assert.equal(ready.length, 1, 'exactly one contender reclaims the exited owner')
       assert.equal(successes, 1, 'exactly one contender enters the critical section')
       assert.equal(await pathExists(lockPath), false, 'the winner releases its own lock')
+      for (let index = 0; index < contenders.length; index += 1) {
+        if (contenders[index] === ready[0]) {
+          assert.equal(exits[index].code, 0, `the winner exits cleanly: ${contenders[index].stderr()}`)
+        } else {
+          assert.equal(exits[index].code, 2, `${contenders[index].name} refused admission`)
+          assert.equal(
+            (await readFile(join(cfg.spoolDir, `.lock-error-${contenders[index].name}`), 'utf8')).trim(),
+            'SPOOL_FAILED',
+          )
+        }
+      }
+      // Timing evidence: the probe hook records each actual acquire/release
+      // interval under the real lock. It must show one entry, begun before go
+      // was written, and no overlapping ownership window.
+      const traces = []
+      for (const contender of contenders) {
+        const lines = (await readFile(contender.trace, 'utf8')).trim().split('\n').filter(Boolean)
+        traces.push({ contender, events: lines.map(line => JSON.parse(line)) })
+      }
+      const allEvents = traces.flatMap(entry => entry.events.map(event => ({ ...event, contender: entry.contender.name })))
+      const acquired = allEvents.filter(event => event.event === 'acquire:linked')
+      const released = allEvents.filter(event => event.event === 'release:owner-checked')
+      const entered = allEvents.filter(event => event.event === 'entered')
+      for (const entry of traces) {
+        const start = entry.events.find(event => event.event === 'contend-start')
+        assert.ok(start !== undefined, `${entry.contender.name} recorded its contention start`)
+        assert.ok(start.at <= goAt, `${entry.contender.name} began contending before go`)
+      }
+      assert.equal(acquired.length, 1, 'exactly one acquire:linked event')
+      assert.equal(released.length, 1, 'exactly one release:owner-checked event')
+      assert.equal(entered.length, 1, 'exactly one contender entered findByFailureId')
+      assert.equal(acquired[0].pid, ready[0].child.pid, 'the recorded owner is the ready contender')
+      assert.equal(released[0].pid, ready[0].child.pid, 'the ready contender releases the lock')
+      assert.ok(acquired[0].at < goAt, 'the critical section started before go')
+      assert.ok(released[0].at >= goAt, 'the critical section was held until go')
+      const windows = traces
+        .map(({ contender, events }) => {
+          const acquire = events.find(event => event.event === 'acquire:linked')
+          const release = events.find(event => event.event === 'release:owner-checked')
+          return acquire === undefined || release === undefined ? undefined : { contender: contender.name, acquire: acquire.at, release: release.at }
+        })
+        .filter(window => window !== undefined)
+      for (let left = 0; left < windows.length; left += 1) {
+        for (let right = left + 1; right < windows.length; right += 1) {
+          const a = windows[left]
+          const b = windows[right]
+          assert.equal(
+            a.acquire < b.release && b.acquire < a.release,
+            false,
+            `critical sections overlap: ${a.contender} [${a.acquire}, ${a.release}] vs ${b.contender} [${b.acquire}, ${b.release}]`,
+          )
+        }
+      }
+      const base = Math.min(...allEvents.filter(event => event.event === 'contend-start').map(event => event.at))
+      const timeline = {
+        base,
+        goAt: goAt - base,
+        contenders: traces.map(({ contender, events }) => ({
+          name: contender.name,
+          events: events.map(event => ({ event: event.event, at: event.at - base })),
+        })),
+      }
+      t.diagnostic(`spool timing ${JSON.stringify(timeline)}`)
     } else {
       // No supported liveness proof: recovery is intentionally fail-closed and
       // manual. All contenders must time out rather than steal a possibly-live
       // owner, and an operator can recover after proving no process is using it.
       assert.equal(ready.length, 0, 'unsupported liveness proof refuses automatic reclaim')
       assert.equal(successes, 0, 'no contender enters while ownership cannot be proven')
+      assert.equal(exits.every(exit => exit.code === 2), true, 'each contender fails closed')
       assert.equal(await pathExists(lockPath), true)
       await rm(lockPath, { force: true })
       for (const name of await readdir(cfg.spoolDir)) {

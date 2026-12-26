@@ -11,6 +11,7 @@
  */
 
 import { StringDecoder } from 'node:string_decoder'
+import { appendFileSync } from 'node:fs'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import {
@@ -25,11 +26,21 @@ import {
 } from './session-list.js'
 import { composePaintOutput, isEscapePrefix, pickerWindowStart } from './paint.js'
 import { queryDisplayAttachment } from './display-sock.js'
+import {
+  formatSessionStatusBadgeText,
+  historySessionStatus,
+  probeAttachedHostStatus,
+  withObservedDisplay,
+  type SessionStatusBadge,
+} from './host-status.js'
 import { terminalCapabilities, type TerminalCapabilities } from './terminal-caps.js'
 import { truncateToWidth } from './term-text.js'
 import { TerminalInputGuard } from './terminal-input.js'
 import { t } from './i18n/index.js'
 import { activeTheme, themeExtraToken, themeThresholdToken, themeToken } from './theme.js'
+
+/** Upper bound on the independent status badge, in terminal cells. */
+export const PICKER_STATUS_BADGE_MAX_WIDTH = 18
 
 /** What the launch picker decided. */
 export type SessionPickerResult =
@@ -134,6 +145,20 @@ export function sessionMatchesQuery(session: ResumableSession, query: string): b
  */
 export function sessionAttachedElsewhere(session: ResumableSession): boolean {
   return session.attach?.state === 'attached'
+}
+
+/**
+ * The independent, bounded status badge for one row.
+ *
+ * The four recovery states (`attachFree`/`attachHeld`/`history`/`pending`) and
+ * the takeover/confirmation prompt keep their own vocabulary and actions. This
+ * badge only summarizes the read-only Host status and never upgrades a history
+ * row to online.
+ */
+export function pickerStatusBadge(session: ResumableSession): string {
+  const badge: SessionStatusBadge = session.status?.badge
+    ?? (session.attach === undefined ? 'history' : 'unknown')
+  return truncateToWidth(formatSessionStatusBadgeText(badge), PICKER_STATUS_BADGE_MAX_WIDTH)
 }
 
 /** Sessions still visible under the current filter, in list order. */
@@ -545,6 +570,18 @@ export interface SessionPickerOptions {
   openPager?: typeof openResumableSessionPager
   /** The terminal to act on; defaults to reading the environment (tests inject). */
   terminalCaps?: TerminalCapabilities
+  /**
+   * The caller is about to become the display relay (or otherwise hand the
+   * TTY to the launcher) and wants the picker to leave stdin in raw mode.
+   *
+   * Switching Windows ConPTY stdin back to cooked mode here and then to raw
+   * again in the relay races libuv's console-read cancellation
+   * (`setRawMode EPIPE`, observed by `tui-mock-probe --picker-enter`), so the
+   * production launcher keeps raw mode across the handoff. The caller still
+   * restores the terminal on exit; default callers keep the historical
+   * restore-before-resolving contract.
+   */
+  keepRawForHandoff?: boolean
 }
 
 export async function showSessionPicker(
@@ -575,6 +612,22 @@ export async function showSessionPicker(
    * every later terminal resize.
    */
   let done = false
+  /**
+   * Optional probe-only trace of what actually reached the picker process and
+   * what the picker did with it. Off unless `DSH_TUI_PICKER_TRACE` names a
+   * file; it exists so a ConPTY/PTY probe can tell "the key never arrived"
+   * apart from "the picker received it and ignored/dropped it" without
+   * changing the picker's behaviour.
+   */
+  const tracePath = process.env.DSH_TUI_PICKER_TRACE
+  const trace = (event: string, detail = ''): void => {
+    if (tracePath === undefined || tracePath === '') return
+    try {
+      appendFileSync(tracePath, `${Date.now()} ${process.pid} ${event}${detail === '' ? '' : ` ${detail}`}\n`)
+    } catch {
+      // Diagnostics must never affect the picker.
+    }
+  }
 
   const paintLines = (width: number, height: number): string[] => {
     const windowSize = pickerCapacity(height)
@@ -642,7 +695,8 @@ export async function showSessionPicker(
               ? t('picker.attachHeld', { pid: session.attach.pid })
               : t('picker.attachFree', { pid: session.attach?.pid ?? 0 })
         const meta = `${session.unreadable === true ? t('resume.unreadable') : ''}${formatSessionTime(session.updatedAt)} · ${session.cwd}`
-        const detail = recoveryNote === '' ? meta : `${recoveryNote} · ${meta}`
+        const stateSummary = `${recoveryNote === '' ? '' : `${recoveryNote} · `}${meta}`
+        const detail = `[${pickerStatusBadge(session)}] ${stateSummary}`
         const detailColor = recovery.kind === 'pending'
           ? themeThresholdToken(activeTheme(), 'warn')
           : recovery.kind === 'reattach'
@@ -721,17 +775,27 @@ export async function showSessionPicker(
     const cleanup = (result: SessionPickerResult): void => {
       if (done) return
       done = true
+      trace('cleanup', result === null ? 'null' : JSON.stringify(result))
       if (escapeTimer !== undefined) clearTimeout(escapeTimer)
       inputGuard.stop()
       signal?.removeEventListener('abort', onAbort)
       stdin.removeListener('data', onData)
       stdout.removeListener('resize', onResize)
-      try {
-        stdin.setRawMode(false)
-      } catch {
-        // The stream may already be closed during shutdown; restoring is best-effort.
+      trace('cleanup-listeners-removed')
+      if (options.keepRawForHandoff !== true) {
+        try {
+          stdin.setRawMode(false)
+        } catch {
+          // The stream may already be closed during shutdown; restoring is best-effort.
+        }
+        trace('cleanup-raw-off')
       }
-      stdin.pause()
+      try {
+        stdin.pause()
+      } catch {
+        // A dying stream cannot be paused.
+      }
+      trace('cleanup-paused')
       try {
         // Unconditional for the same reason as the TUI teardown: a leave that is
         // skipped strands the screen, a leave that was not needed is ignored.
@@ -739,12 +803,14 @@ export async function showSessionPicker(
       } catch {
         // The TTY may already be gone (EPIPE/ERR_STREAM_DESTROYED).
       }
+      trace('cleanup-resolve')
       resolve(result)
     }
     const onAbort = (): void => {
       cleanup(null)
     }
     const applyChunk = (text: string): void => {
+      trace('chunk', Buffer.from(text, 'utf8').toString('hex'))
       const windowSize = pickerCapacity(Math.max(12, stdout.rows || 24))
       const previous = state
       const actions: SessionPickerAction[] = []
@@ -765,7 +831,10 @@ export async function showSessionPicker(
     }
     const onData = (chunk: Buffer): void => {
       const decoded = decoder.write(chunk)
-      if (decoded !== '') inputGuard.push(decoded)
+      if (decoded !== '') {
+        trace('data', Buffer.from(decoded, 'utf8').toString('hex'))
+        inputGuard.push(decoded)
+      }
     }
     /** One decoded read, replies already removed. */
     const handleKeys = (text: string): void => {
@@ -844,6 +913,7 @@ export async function showSessionPicker(
         cursor: retainCursor(focusedId, nextFiltered, state.cursor),
       }
       await resolveAttachedRows()
+      await resolveStatusRows()
       if (done) return
       render()
     }
@@ -886,6 +956,38 @@ export async function showSessionPicker(
         }
         session.recovery = sessionRecovery(session)
       }
+    }
+
+    /**
+     * Read the independent status badge for every row on the page.
+     *
+     * This reuses F1: live rows ask their own Host over the read-only status
+     * frame, history rows get a history-only snapshot without any probe. The
+     * page is settled before the first frame, exactly like the recovery verdict,
+     * so a badge never appears as `running` and then corrects itself to busy.
+     */
+    const resolveStatusRows = async (): Promise<void> => {
+      if (state.sessions.length === 0) return
+      const settledRows = await Promise.all(state.sessions.map(async session => {
+        if (session.attach === undefined) {
+          return { session, snapshot: historySessionStatus(session.id, { observedAt: Date.now() }) }
+        }
+        const attach = session.attach
+        const snapshot = await probeAttachedHostStatus({
+          sessionId: session.id,
+          pid: attach.pid,
+          sock: attach.sock,
+          ...(attach.state === undefined ? {} : { state: attach.state }),
+          ...(attach.identity === undefined ? {} : { identity: attach.identity }),
+          ...(attach.health === undefined ? {} : { health: attach.health }),
+        })
+        return {
+          session,
+          snapshot: withObservedDisplay(snapshot, sessionAttachedElsewhere(session) ? 'attached' : 'detached'),
+        }
+      }))
+      if (done) return
+      for (const { session, snapshot } of settledRows) session.status = snapshot
     }
 
     const loadPage = async (): Promise<void> => {

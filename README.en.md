@@ -30,17 +30,21 @@ SSH-flavoured screen.
 ```bash
 node --version                    # plugin floor is >= 24.9.0; this Host (0.2.2-rc.5) also requires >=24.9.0
 npm i -g @deepseek-ai/dsh@0.2.2-rc.5
-dsh --version                     # should print 0.2.2-rc.5 (one of the eight exact pins)
+dsh --version                     # should print 0.2.2-rc.5 (one of the ten exact pins)
 dsh plugin --profile tui add dsh-ssh-tui@0.9.2
 dsh --profile tui
 ```
 
-The current published stable release is `0.9.2` (2026-12-21), covering eight exact Hosts (`0.2.2-rc.1` … `0.2.2-rc.5` and `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3`); the previous stable `0.9.1` (2026-12-15, six exact Hosts) is historical ([Release v0.9.1](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1)), and `0.9.0` (2026-11-26, nine exact Hosts) is historical as well. `0.8.6` (seven frozen Hosts) is historical, and `0.9.0-rc.1` (2026-11-24) is historical. `0.9.1-rc.1` (2026-12-07), `0.9.1-rc.2` (2026-12-12), `0.9.1-rc.3` (2026-12-13) and `0.9.2-rc.1` (2026-12-20) were published as GitHub Pre-releases ([rc.1](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1-rc.1) / [rc.2](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1-rc.2) / [rc.3](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1-rc.3) / [0.9.2-rc.1](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.2-rc.1)) and are kept as prerelease history. **As of this document's readback (2026-12-21)**, npm `latest` points at `0.9.2` and `next` remains at `0.9.2-rc.1`; `0.9.2-rc.1` is published prerelease history (package identity `0.9.2-rc.1`; the earlier `0.9.2` development candidate identity was never published), and the `0.9.2` stable package identity is `0.9.2`. `0.2.2-rc.5` + `0.9.2` is a known exact pair, and both require Node.js `>=24.9.0`. Do not omit the Host version and do not treat a newer, unadmitted Host as the default; see the eight exact pins and the `NOT_ADMITTED` boundary under [Which host lines this covers](#which-host-lines-this-covers). Reconnect with `dsh --profile tui --resume`.
+The current published stable release is `0.9.2` (2026-12-21), covering eight exact Hosts (`0.2.2-rc.1` … `0.2.2-rc.5` and `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3`); the previous stable `0.9.1` (2026-12-15, six exact Hosts) is historical ([Release v0.9.1](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1)), and `0.9.0` (2026-11-26, nine exact Hosts) is historical as well. `0.8.6` (seven frozen Hosts) is historical, and `0.9.0-rc.1` (2026-11-24) is historical. `0.9.1-rc.1` (2026-12-07), `0.9.1-rc.2` (2026-12-12), `0.9.1-rc.3` (2026-12-13) and `0.9.2-rc.1` (2026-12-20) were published as GitHub Pre-releases ([rc.1](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1-rc.1) / [rc.2](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1-rc.2) / [rc.3](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.1-rc.3) / [0.9.2-rc.1](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.2-rc.1)) and are kept as prerelease history. **As of this document's readback (2026-12-21)**, npm `latest` points at `0.9.2` and `next` remains at `0.9.2-rc.1`; `0.9.2-rc.1` is published prerelease history (package identity `0.9.2-rc.1`; the earlier `0.9.2` development candidate identity was never published), and the `0.9.2` stable package identity is `0.9.2`. `0.2.2-rc.5` + `0.9.2` is a known exact pair, and both require Node.js `>=24.9.0`. Do not omit the Host version and do not treat a newer, unadmitted Host as the default; see the ten exact pins on this development branch (the published `0.9.2` scope stays eight) and the `NOT_ADMITTED` boundary under [Which host lines this covers](#which-host-lines-this-covers). Reconnect with `dsh --profile tui --resume`.
+> **Published prereleases (2026-12-23 / 2026-12-24):** `0.9.3-rc.1` (released 2026-12-23, GitHub Pre-release, release id `494046022` / asset `925925371`, tag object `f7193594…`) and `0.9.3-rc.2` (released 2026-12-24, GitHub Pre-release, release id `496010593` / asset `934067801`, tag `v0.9.3-rc.2` peeling to `4eccccf…`) are published historical prereleases ([v0.9.3-rc.1](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.3-rc.1) / [v0.9.3-rc.2](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.3-rc.2)); `0.9.3-rc.2` moved npm `next` while `latest` stayed `0.9.2`. This `0.9.3` stable candidate is not published.
 
-> **Channel status (2026-12-21 publication readback):** `@latest` resolves to the published `0.9.2`
-> ([Release v0.9.2](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.2));
-> `@next` remains at the published prerelease `0.9.2-rc.1`
+> **Version identity of this candidate branch (2026-12-26, `RELAY-093-STABLE-FREEZE-01`, unreleased stable candidate)**: this isolated branch `release/relay-0.9.3` carries tracked package identity `0.9.3` (an unreleased stable `0.9.3` candidate based on exact RC.2 `4eccccf…`; **not** the published prereleases `0.9.3-rc.2` / `0.9.3-rc.1` and not the earlier unpublished development candidate `0.9.3-dev.rc5.1`; no tag, GitHub Release, npm version, `main` merge or production switch is created, and it is not a registry install source). **Published channels are distinct**: npm `latest` = `0.9.2` (published Stable) and `next` = `0.9.3-rc.2` (published prerelease); this `0.9.3` candidate is **not published** (no registry entry), changes no dist-tag and publishes nothing. Historical `0.9.3-rc.2` / `0.9.3-rc.1` observations and `0.9.3-dev.rc5.1` evidence belong to their own candidates and must not be mixed with `0.9.3` evidence. If separately approved in the future, this candidate is proposed for an Owner-decided channel only; any `next` update is a separate decision while `latest` stays `0.9.2` (not executed here). Relative to exact RC.2 this candidate changes only release identity/docs/assertions and keeps all existing compatibility behavior, defaults, persistence and CI matrix; boundaries are in [release-notes-0.9.3.md](docs/release-notes-0.9.3.md).
+
+> **Current channels (2026-12-26 measured readback):** npm `latest` = `0.9.2` (published Stable, 2026-12-21) and `next` = `0.9.3-rc.2` (published prerelease on 2026-12-24, GitHub Pre-release release id `496010593` / asset `934067801`); this `0.9.3` candidate is not published (no registry entry) and no dist-tag is changed. The published prereleases `0.9.3-rc.2` ([Pre-release v0.9.3-rc.2](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.3-rc.2)) and `0.9.3-rc.1` ([Pre-release v0.9.3-rc.1](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.3-rc.1), released 2026-12-23, release id `494046022` / asset `925925371`), together with the historical prereleases `0.9.1-rc.1` / `rc.2` / `rc.3` and `0.9.2-rc.1`, remain in the registry and are neither overwritten nor unpublished.
+> **Channel status (2026-12-23 measured readback; 2026-12-21 historical readback):** the 2026-12-23 measured readback npm `latest` = `next` = `0.9.2` (both published); at the 2026-12-21 historical readback `@latest` resolved to the published `0.9.2`
+> ([Release v0.9.2](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.2)), and `@next` remained at the published prerelease `0.9.2-rc.1`
 > ([Pre-release v0.9.2-rc.1](https://github.com/cyjyyd/dsh-ssh-tui/releases/tag/v0.9.2-rc.1)).
+> The published historical prerelease `0.9.3-rc.2` (released 2026-12-24 as npm `next` and GitHub Pre-release release id `496010593` / asset `934067801`) and the published prerelease `0.9.3-rc.1` and historical prereleases `0.9.1-rc.1` / `rc.2` / `rc.3` and `0.9.2-rc.1` remain in the registry and are neither overwritten nor unpublished; this `0.9.3` stable candidate is not published (no registry entry).
 > The historical prereleases `0.9.1-rc.1` / `rc.2` / `rc.3` and `0.9.2-rc.1` remain in the registry and
 > are neither overwritten nor unpublished.
 > The install command is unchanged: `dsh plugin --profile tui add dsh-ssh-tui@latest` or
@@ -96,9 +100,9 @@ dsh --profile tui
 Current `dsh` requires `--profile` (`dsh plugin add …` errors without it).
 Swap `tui` for another profile name.
 
-**Which host line?** The current published stable release is `0.9.2` (2026-12-21, Node `>=24.9.0`), covering eight exact Hosts (`0.2.2-rc.1` … `0.2.2-rc.5` and `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3`). The previous stable `0.9.1` (2026-12-15, six exact Hosts) is historical, and `0.9.0` (2026-11-26, nine exact Hosts) is historical. `0.8.6` (seven frozen Hosts) is historical, and `0.9.0-rc.1` (2026-11-24) is historical. The eight Hosts keep **qualified technical admission** (`EVIDENCE_LIMITED`) within the published scope; the `0.2.1` and older lines were dropped in `0.9.1-rc.3` and are refused by the launcher. This is not a claim that every terminal/platform combination was measured. At the 2026-11-26 publication readback, npm `latest` / `next` both pointed at `0.9.0`; after the 2026-12-07 `0.9.1-rc.1` release, `latest` stayed `0.9.0` and `next` pointed at `0.9.1-rc.1`; after the 2026-12-13 `0.9.1-rc.3` release, `latest` stayed `0.9.0` and `next` pointed at `0.9.1-rc.3`; at the 2026-12-15 `0.9.1` readback, `latest` / `next` both pointed at `0.9.1` (2026-12-19 recheck agrees); at the 2026-12-20 `0.9.2-rc.1` readback, `latest` stayed `0.9.1` and `next` pointed at `0.9.2-rc.1`; at the 2026-12-21 `0.9.2` readback, `latest` pointed at `0.9.2` and `next` at `0.9.2-rc.1`. These are readback snapshots, not a timeless pointer guarantee. The final independent registry/asset byte readback remains HOLD; do not treat the release receipt as independently verified bytes. The current published `0.9.2` stable declares eight exact Hosts (see the table above), which is not a claim that every combination was measured.
+**Which host line?** The current published stable release is `0.9.2` (2026-12-21, Node `>=24.9.0`), covering eight exact Hosts (`0.2.2-rc.1` … `0.2.2-rc.5` and `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3`). The previous stable `0.9.1` (2026-12-15, six exact Hosts) is historical, and `0.9.0` (2026-11-26, nine exact Hosts) is historical. `0.8.6` (seven frozen Hosts) is historical, and `0.9.0-rc.1` (2026-11-24) is historical. The eight Hosts keep **qualified technical admission** (`EVIDENCE_LIMITED`) within the published scope; this `0.9.3` candidate (following the published `0.9.3-rc.2` prerelease) declares `0.3.0-rc.4` and `0.3.0-rc.5` as the ninth and tenth exact Hosts (the `0.9.3` stable candidate itself is not yet published), and the `0.2.1` and older lines were dropped in `0.9.1-rc.3` and are refused by the launcher. This is not a claim that every terminal/platform combination was measured. At the 2026-11-26 publication readback, npm `latest` / `next` both pointed at `0.9.0`; after the 2026-12-07 `0.9.1-rc.1` release, `latest` stayed `0.9.0` and `next` pointed at `0.9.1-rc.1`; after the 2026-12-13 `0.9.1-rc.3` release, `latest` stayed `0.9.0` and `next` pointed at `0.9.1-rc.3`; at the 2026-12-15 `0.9.1` readback, `latest` / `next` both pointed at `0.9.1` (2026-12-19 recheck agrees); at the 2026-12-20 `0.9.2-rc.1` readback, `latest` stayed `0.9.1` and `next` pointed at `0.9.2-rc.1`; at the 2026-12-21 `0.9.2` readback, `latest` pointed at `0.9.2` and `next` at `0.9.2-rc.1`. These are readback snapshots, not a timeless pointer guarantee. The final independent registry/asset byte readback remains HOLD; do not treat the release receipt as independently verified bytes. The current published `0.9.2` stable declares eight exact Hosts (see the table above), and this branch declares nine exact Hosts by adding `0.3.0-rc.4`; neither is a claim that every combination was measured.
 
-**The published prereleases are `0.9.1-rc.1` (2026-12-07), `0.9.1-rc.2` (2026-12-12), `0.9.1-rc.3` (2026-12-13) and `0.9.2-rc.1` (2026-12-20) (GitHub Pre-release, kept in the registry; `0.9.2-rc.1` moved `next` only while `latest` stayed `0.9.1`); the current published stable is `0.9.2` (2026-12-21, package identity `0.9.2`, promoted from `0.9.2-rc.1`), with `latest` = `0.9.2` and `next` = `0.9.2-rc.1`. The published `0.9.2-rc.1` package identity stays `0.9.2-rc.1`, the published `0.9.1` package identity stays `0.9.1`, and the published `0.9.0` package identity stays `0.9.0`**; the earlier `0.9.2` development candidate identity was never published, and the old retained tarball stays untouched. Anything outside the eight exact pins (for example a `0.3.0` alpha or an undeclared rc) is **NOT_ADMITTED**: do not swap the Host just because it is newer, and do not bypass peer resolution with `--force` / `--legacy-peer-deps`. On this branch `0.2.2-rc.5` is the default development line; the `0.2.0` and `0.2.1` lines were dropped in `0.9.1-rc.3` and are refused by the launcher's version check. The `0.1.7` line was dropped in 0.8.4-rc.1 and is refused by the launcher's version check, as is everything older. **0.1.5 and older hosts are no longer supported as of 0.8.0.**
+**The published prereleases are `0.9.1-rc.1` (2026-12-07), `0.9.1-rc.2` (2026-12-12), `0.9.1-rc.3` (2026-12-13) and `0.9.2-rc.1` (2026-12-20) (GitHub Pre-release, kept in the registry; `0.9.2-rc.1` moved `next` only while `latest` stayed `0.9.1`); the current published stable is `0.9.2` (2026-12-21, package identity `0.9.2`, promoted from `0.9.2-rc.1`), with `latest` = `0.9.2` and `next` = `0.9.2-rc.1`. The published `0.9.2-rc.1` package identity stays `0.9.2-rc.1`, the published `0.9.1` package identity stays `0.9.1`, and the published `0.9.0` package identity stays `0.9.0`**; the earlier `0.9.2` development candidate identity was never published, and the old retained tarball stays untouched. Anything outside this branch's ten exact pins (for example a `0.3.0` alpha or an undeclared rc; the published `0.9.2` scope stays eight) is **NOT_ADMITTED**: do not swap the Host just because it is newer, and do not bypass peer resolution with `--force` / `--legacy-peer-deps`. On this branch `0.2.2-rc.5` is the default development line; the `0.2.0` and `0.2.1` lines were dropped in `0.9.1-rc.3` and are refused by the launcher's version check. The `0.1.7` line was dropped in 0.8.4-rc.1 and is refused by the launcher's version check, as is everything older. **0.1.5 and older hosts are no longer supported as of 0.8.0.**
 
 > **⚠️ Windows Server is outside the `0.9.2` supported scope**
 >
@@ -108,7 +112,7 @@ Swap `tui` for another profile name.
 >
 > Original RED: [Actions 44881356855 / job 136777141174](https://github.com/cyjyyd/dsh-ssh-tui/actions/runs/44881356855/job/136777141174). Independent bounded D5 audit: [PR #89 comment 7090676703](https://github.com/cyjyyd/dsh-ssh-tui/pull/89#issuecomment-7090676703). Server compatibility may only be investigated separately on new feedback/tests; it is neither a release promise nor a 0.9.2 blocker.
 >
-> **Supported desktop Windows scope**: Windows 10 / Windows 11 desktop editions using Windows Terminal or conhost. Windows 10 is only **bounded-measured** within the existing CI / real-machine scope, not a claim that every Windows 10 configuration passed. CI covers the eight ConPTY Host lines on the GitHub Windows runner; that runner is test infrastructure and does not make Windows Server a supported OS. Real-machine Windows 11 and specific terminal/IME combinations remain `NOT_MEASURED`; this release does not claim that every desktop Windows combination passed.
+> **Supported desktop Windows scope**: Windows 10 / Windows 11 desktop editions using Windows Terminal or conhost. Windows 10 is only **bounded-measured** within the existing CI / real-machine scope, not a claim that every Windows 10 configuration passed. CI covers the ten ConPTY Host lines on the GitHub Windows runner; that runner is test infrastructure and does not make Windows Server a supported OS. Real-machine Windows 11 and specific terminal/IME combinations remain `NOT_MEASURED`; this release does not claim that every desktop Windows combination passed.
 
 **Stable updates should name a version or `@latest`.** `dsh plugin` forwards the rest
 of the line to pnpm in the profile directory. A bare `add dsh-ssh-tui` keeps the version
@@ -170,7 +174,7 @@ repaints the whole screen.
 
 Both commands above are the evidence: `npm run bench` (the numbers), `npm run freeze`
 (that the architecture stayed what it claims). CI re-runs them on every leg — Linux and
-Windows, eight exact hosts, the eight-line ConPTY subset and the synthetic characterization job. The link-side promises have their own real-PTY probes:
+Windows, ten exact hosts, the ten-line ConPTY subset and the synthetic characterization job. The link-side promises have their own real-PTY probes:
 drop/reattach, a host that outlives the window mid-turn, a resume with history, and the
 "terminal does not answer cursor probes" case; `npm run freeze` lists them.
 
@@ -240,18 +244,34 @@ The plugin declares and tests **every `@deepseek-ai/dsh` line in flight**:
 
 | Host line | Status |
 | --- | --- |
-| `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` | exact targets of the published `0.9.2` stable; Node `>=24.9.0`, one strict DSH family per target; rc.2/rc.3 provenance is `EVIDENCE_LIMITED` |
-| `0.2.2-rc.4` / `0.2.2-rc.5` | exact targets of the published `0.9.2` stable; Node `>=24.9.0`, one strict DSH family per target; provenance is `EVIDENCE_LIMITED`. Qualified technical admission within the published scope; not every combination was measured; the rc.5 Windows trailing-newline flake remains `INCONCLUSIVE` |
-| `0.3.0-rc.1` | new in `0.9.1-rc.3` and shipped in the `0.9.1` and `0.9.2` stable lines: the upstream 0.3.0 line RC. **That Host requires Node `^24.22.3 || >=26.13.1`** (this plugin's own floor stays `>=24.9.0`, but installing this Host must satisfy the Host's engines). Cordis 4.2 / one strict family. Upstream removed its declarative agent list, so this plugin creates and resumes through its own `ctx.agents` path |
-| `0.3.0-rc.2` | new in the `0.9.2-rc.1` line and shipped in the `0.9.2` stable: upstream's next RC (tag `dsh-v0.3.0-rc.2`). It has the same Node requirement (`^24.22.3 || >=26.13.1`), Cordis 4.2 / plugin 1.2 / timer 1.3 / `schemastery` 3.20 and one strict family. Linux/Windows verification boundaries are in [session-recovery.md](docs/session-recovery.md) |
-| `0.3.0-rc.3` | new in the `0.9.2-rc.1` line and shipped in the `0.9.2` stable: upstream's next RC (tag `dsh-v0.3.0-rc.3`), with the same Node requirement (`^24.22.3 || >=26.13.1`). This RC moves the root patch floors to Cordis 4.2.1 / plugin 1.2.1 / timer 1.3.1 / `schemastery` 3.20.1 (read from its published peers, not guessed) and keeps one strict family. Linux/Windows verification boundaries are in [session-recovery.md](docs/session-recovery.md) |
-| `0.2.2-rc.5` | **default development line**: the committed manifest and lock install it and the default Linux leg runs the full probe set; the Windows ConPTY leg covers `0.2.2-rc.1` … `rc.5`, `0.3.0-rc.1`, `0.3.0-rc.2` and `0.3.0-rc.3` |
+| `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` | exact targets of the published `0.9.2` stable; Node `>=24.9.0`, one strict DSH family per target (Cordis `4.1.0` / plugin include+loader+group `1.1.0` / timer `1.2.0` / `schemastery 3.19.0`); rc.2/rc.3 provenance is `EVIDENCE_LIMITED` |
+| `0.2.2-rc.4` / `0.2.2-rc.5` | exact targets of the published `0.9.2` stable; Node `>=24.9.0`, one strict DSH family per target (Cordis `4.1.0` / plugin include+loader+group `1.1.0` / timer `1.2.0` / `schemastery 3.19.0`); provenance is `EVIDENCE_LIMITED`. Qualified technical admission within the published scope; not every combination was measured; the rc.5 Windows trailing-newline flake remains `INCONCLUSIVE` |
+| `0.3.0-rc.1` | new in `0.9.1-rc.3` and shipped in the `0.9.1` and `0.9.2` stable lines: the upstream 0.3.0 line RC. **That Host requires Node `^24.22.3 || >=26.13.1`** (this plugin's own floor stays `>=24.9.0`, but installing this Host must satisfy the Host's engines). Cordis `4.2.0` / plugin include+loader+group `1.2.0` / timer `1.3.0` / `schemastery 3.20.0`, one strict family. Upstream removed its declarative agent list, so this plugin creates and resumes through its own `ctx.agents` path |
+| `0.3.0-rc.2` | new in the `0.9.2-rc.1` line and shipped in the `0.9.2` stable: upstream's next RC (tag `dsh-v0.3.0-rc.2`). It has the same Node requirement (`^24.22.3 || >=26.13.1`), Cordis `4.2.0` / plugin include+loader+group `1.2.0` / timer `1.3.0` / `schemastery 3.20.0` and one strict family. Linux/Windows verification boundaries are in [session-recovery.md](docs/session-recovery.md) |
+| `0.3.0-rc.3` | new in the `0.9.2-rc.1` line and shipped in the `0.9.2` stable: upstream's next RC (tag `dsh-v0.3.0-rc.3`), with the same Node requirement (`^24.22.3 || >=26.13.1`). This RC moves the root patch floors to Cordis `4.2.1` / plugin include+loader+group `1.2.1` / timer `1.3.1` / `schemastery` 3.20.1 (read from its published peers, not guessed) and keeps one strict family. Linux/Windows verification boundaries are in [session-recovery.md](docs/session-recovery.md) |
+| `0.3.0-rc.4` | retained on this `0.9.3` candidate line (unpublished; inherited from the published `0.9.3-rc.2` prerelease): upstream's RC (tag `dsh-v0.3.0-rc.4`, commit `22a53e1`) with the same Node requirement (`^24.22.3 || >=26.13.1`). Cordis `4.2.1` / plugin include+loader+group `1.2.1` / timer `1.3.1` / `schemastery` 3.20.1 (read from its own published peers, not guessed). This Host allows Bash to omit `description`; the plugin's tool-card and result semantics pin that with structural assertions. Linux/Windows verification boundaries are in [session-recovery.md](docs/session-recovery.md) |
+| `0.3.0-rc.5` | new on this `0.9.3` candidate line (unpublished; inherited from the published `0.9.3-rc.2` prerelease): `@deepseek-ai/dsh@0.3.0-rc.5` (official tarball 5,862,840 B, SHA-256 `ddae093c…b247d7`) with the same Node requirement (`^24.22.3 || >=26.13.1`). Cordis `4.2.1` / plugin include+loader+group `1.2.1` / timer `1.3.1` / `schemastery` 3.20.1, one strict family. This Host allows PowerShell to omit `description`; the plugin's rc.5-targeted tool-card/result semantics and foreground timeout → background state are pinned with assertions. Linux/Windows verification boundaries are in [session-recovery.md](docs/session-recovery.md) |
+| `0.2.2-rc.5` | **default development line**: the committed manifest and lock install it and the default Linux leg runs the full probe set; the Windows ConPTY leg covers `0.2.2-rc.1` … `rc.5`, `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, `0.3.0-rc.4` and `0.3.0-rc.5` |
 | `0.2.1-rc.5` / `0.2.1-rc.2` / `0.2.0-rc.1` / `0.2.0-rc.2` | **dropped in `0.9.1-rc.3`**: `dshReleases` says `incompatible`, so a store still on one refuses instead of loading an unverified host |
 | `0.1.7-rc.1` / `0.1.7-rc.2` | **dropped in 0.8.4-rc.1**: `dshReleases` says `incompatible` and the launcher refuses it, so a user still on that line gets "upgrade" rather than a half-working plugin |
 | `0.1.5` and older | **unsupported as of 0.8.0**, with an explicit `incompatible` entry in `dshReleases` |
 
 The declared window is the exact union
-`0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3`
+`0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5`
+Exact dependency matrix: root peer `@deepseek-ai/cordis` is
+`4.1.0 || 4.2.0 || 4.2.1`; the 15 `@deepseek-ai/dsh-*` peers
+(`dsh-agent`, `dsh-agent-default-model`, `dsh-agent-loop`, `dsh-agent-preset`,
+`dsh-agent-preset-registry`, `dsh-cmdline`, `dsh-commands`, `dsh-credentials`,
+`dsh-llm`, `dsh-session`, `dsh-session-persistence`, `dsh-settings`,
+`dsh-subagent`, `dsh-user-approval`, `dsh-user-questions`) and
+`dsh.compatibility.dsh` carry the same exact ten-version union; `dshReleases`
+marks those ten `compatible` and the other 25 historical lines explicitly
+`incompatible` (never silent acceptance); profile is `tui` only. The default
+`0.2.2-rc.5` line commits `commander` and `@deepseek-ai/schemastery 3.19.0`.
+The full per-Host matrix and verification boundaries are in
+[release-notes-0.9.3.md](docs/release-notes-0.9.3.md) and
+[session-recovery.md](docs/session-recovery.md).
+
 (peer dependencies and `dshReleases` state the same fact), not an unbounded
 semver range. Node.js `>=24.9.0` is required. Every release re-installs those
 versions in a clean tree and re-runs the types, the suite and the real-PTY
@@ -304,9 +324,36 @@ The full diagnosis, both desktop defects, the strategy and a copy-paste-ready up
 ## Requirements
 
 - Node.js >= 24.9.0
-- `@deepseek-ai/dsh` CLI: `npm i -g @deepseek-ai/dsh@0.2.2-rc.5` (install it at one of the eight exact hosts: `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` / `0.2.2-rc.4` / `0.2.2-rc.5` / `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3`. The `0.2.0` and `0.2.1` lines were dropped in `0.9.1-rc.3`. The default leg installs the committed manifest and gets the full real-PTY probe set; every other leg rewrites the manifest with `scripts/ci-pin-line.mjs` and installs from scratch without a lock. `test-windows` runs the same eight ConPTY lines. **`0.1.7` and older are no longer supported** — if the install is refused, upgrade the host first)
+- `@deepseek-ai/dsh` CLI: `npm i -g @deepseek-ai/dsh@0.2.2-rc.5` (install it at one of the nine exact hosts: `0.2.2-rc.1` / `0.2.2-rc.2` / `0.2.2-rc.3` / `0.2.2-rc.4` / `0.2.2-rc.5` / `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3` / `0.3.0-rc.4` / `0.3.0-rc.5`. The `0.2.0` and `0.2.1` lines were dropped in `0.9.1-rc.3`. The default leg installs the committed manifest and gets the full real-PTY probe set; every other leg rewrites the manifest with `scripts/ci-pin-line.mjs` and installs from scratch without a lock. `test-windows` runs the same ten ConPTY lines. **`0.1.7` and older are no longer supported** — if the install is refused, upgrade the host first)
 - pnpm (used by `dsh plugin` to manage profile dependencies)
 - an ANSI terminal (SSH directly, or PowerShell / Windows Terminal on Windows)
+
+**Windows acceptance boundary (Windows Terminal over SSH vs native local ConPTY)**:
+these are two different acceptance paths. ① **Native local ConPTY**: running
+`dsh --profile tui` directly in Windows Terminal / PowerShell, where the Host is
+started through hidden PowerShell + ConPTY and named pipes. CI's `test-windows`
+runs its ten legs only on the GitHub Windows runner's native ConPTY (unit suite,
+packed-artifact smoke, unmodified-pack single Cordis, real PTY probes including
+`--picker-enter` real Picker Enter attaching the same Host); that runner is test
+infrastructure, does not make Windows Server supported, and does not replace
+real-machine acceptance. ② **Windows Terminal over SSH to a remote host**:
+`ssh host` and running `dsh --profile tui` on a Linux host uses the Linux PTY +
+SSH relay; Windows Terminal only contributes client terminal capabilities, so
+the Windows Host path (hidden PowerShell, named pipes, ConPTY) is not exercised
+by CI. ③ **Real-person Windows Terminal SSH long-task acceptance**: on
+2026-12-23 the Owner completed core 1–6 on Windows Terminal over SSH to a Linux
+`0.3.0-rc.4` host using the frozen dev `0.9.3` artifact: PASS (same long task
+about 1m28s, disconnect 22s, narrow scope); Linux isolated mock 160/160. Those
+results belong to the frozen dev artifact bytes; **the RC bytes (`0.9.3-rc.1`)
+have NOT been human-tested** and are not claimed as tested; the published `0.9.3-rc.2`
+prerelease and this unpublished `0.9.3` stable candidate bytes have also not been
+human-tested on real Windows. Windows 11,
+specific terminal/IME combinations and extra human notification items remain
+`NOT_MEASURED`; the Windows first-save intermittent remains `OPEN` (the final
+CI did not reproduce it; no claim that the root cause is fixed).
+`node scripts/tui-mock-probe.mjs --picker-enter` is an independent real Picker
+Enter scenario kept on both Linux and Windows isolated probe lanes; direct
+`--resume` or logical `stepPicker` coverage is **not** an equivalent substitute.
 - **Windows**: install, troubleshooting and how to read `/doctor` are in [docs/windows.md](docs/windows.md)
 
 ## Install
@@ -369,6 +416,49 @@ new active session. A reachable pending channel attaches only after explicit
 does not start a new Host. When a row says occupied, `--resume <session-id>` is
 refused rather than kicking that window: take it over from the **picker** instead
 — select the row and confirm with `y` / Enter, and the other window exits.
+
+The `0.9.3` candidate line (unreleased; inherited from the published `0.9.3-rc.2` prerelease; read-only status F1–F3 retained from the published `0.9.3-rc.1` candidate line) adds an
+independent status badge beside those four recovery states: picker rows can show
+**busy · detached**, **waiting for you**, **history only**, **needs
+confirmation** or **status unknown** without changing the recovery text,
+takeover confirmation, sorting/filtering/paging/keys or history actions; `/status`
+appends the verified task/turn state, turn start, duration, last activity,
+pending questions, active subagents and source/trust tier. Missing old-Host
+capability or unhealthy fields read **unknown** — never a fake percentage and
+never history treated as online. See [session recovery](docs/session-recovery.md).
+
+The `0.9.3` candidate line (unreleased; inherited from the published `0.9.3-rc.2` prerelease; F4, retained from the published `0.9.3-rc.1` candidate line) also extends `/notify` from
+question-wait alerts into **optional** background lifecycle notifications:
+`/notify events` shows the switches; `/notify events completed failed waiting`
+explicitly opts in to turn completed / turn failed / waiting for user (aliases
+`error`, `waiting-user`; commas allowed); `/notify events off` clears the three
+switches; `/notify off` clears target and switches. All three new events are
+**off by default**, and old configs (just an `ssh-tui.notify` command) keep
+legacy question-notify semantics; missing fields after migration remain off;
+`/notify mail|smtp|local ...` only sets the target and never opts in implicitly.
+Events reuse the same read-only F1 Host lifecycle model, distinguish the
+single turn from task/Host state, and fire only while nobody is attached
+(background): one notification per turn/state, absorbed across status polls,
+duplicate events, reconnects and history replay (future facts still notify
+after reconnect). Payloads carry only stable ids/states/times/counts (session
+id, turn number, task/turn state, safe outcome token, ISO timestamp,
+pending/subagent counts, resume command) — never prompts, question text, tool
+arguments, error messages, full paths, credentials/keys or private logs. With
+the minimal `waiting` event enabled, a waiting question is announced by that
+redacted event instead of the legacy question body; with it off, the legacy
+body keeps its original semantics. Legacy question notifications keep the
+existing environment contract: they inherit configured
+`DSH_TUI_NOTIFY_SMTP_USER` / `DSH_TUI_NOTIFY_SMTP_PASSWORD` and other
+same-prefix transport settings from `process.env`, overriding only the current
+question facts and explicit SMTP values; lifecycle events strip only known old
+question/lifecycle payload fields while preserving configured transport/SMTP
+fallback and explicit SMTP overrides (support boundary in
+[docs/remote-ops.md](docs/remote-ops.md)). Delivery is asynchronous on the existing
+shell-command backend (no built-in Slack/mail service, no public ingress, no
+auto-approval, no second session writer); spawn errors, timeouts or non-zero
+exits are recorded to Host stderr and shown as the last result in `/notify`
+status without affecting the turn result, UI or connection. See
+[docs/remote-ops.md](docs/remote-ops.md).
 
 **A cut link does not block you.** When SSH dies the server usually does not
 know yet: sshd waits for TCP keepalive (which can be hours), the launcher stays

@@ -4386,6 +4386,52 @@ test('a transcript that already carries the reminder does not send another', asy
   assert.equal(followups.length, 0, 'the log already carries this list\'s one reminder')
 })
 
+test('a followup that throws rolls back the queued notice and allows one retry', async () => {
+  const ctx = { get: () => undefined, on() { return () => {} } }
+  const followups = []
+  let failNext = true
+  const agent = {
+    id: 'main-session', options: {}, status: 'running',
+    session: { id: 'main-session', events: [] }, cancel() {},
+    followup(message) {
+      if (failNext) {
+        failNext = false
+        throw new Error('followup refused')
+      }
+      followups.push(message)
+    },
+  }
+  const tui = new SshTui(ctx, agent, { sessionId: 'main-session', color: false })
+  tui.handleSessionEvent(agent.session, {
+    type: 'todo/write',
+    data: { todos: [{ content: 'a', status: 'in_progress' }] },
+  })
+  tui.handleSessionEvent(agent.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  agent.status = 'idle'
+  await new Promise(resolve => setImmediate(resolve))
+
+  const plan = tui.rows.find(row => row.kind === 'plan')
+  assert.equal(followups.length, 0, 'the thrown followup did not reach the model')
+  assert.equal(plan.nudged, false, 'the reminder is re-armed for a retry')
+  assert.equal(tui.planNudgePending, false, 'the pending guard is released')
+  assert.equal(
+    tui.rows.some(row => row.kind === 'system' && String(row.text).includes(t('plan.nudgeQueued'))),
+    false,
+    'the notice that announced the failed followup is withdrawn',
+  )
+  const failedFeedback = feedbackText(tui)
+  assert.ok(failedFeedback.includes('followup refused'), 'the failure is reported to the reader')
+  assert.equal(failedFeedback.includes(t('plan.nudgeQueued')), false, 'the queued message was withdrawn')
+
+  // The next turn end is allowed to retry the reminder exactly once.
+  agent.status = 'running'
+  tui.handleSessionEvent(agent.session, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } })
+  agent.status = 'idle'
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(followups.length, 1, 'the retry sends the reminder once')
+  assert.ok(feedbackText(tui).includes(t('plan.nudgeQueued')), 'the queued notice appears on the successful retry')
+})
+
 test('planCloseNudgeText lists leftover items only', () => {
   const text = planCloseNudgeText({
     todos: [

@@ -360,22 +360,165 @@ export function diffHunksFromArgs(name: string, argsRaw: string): ToolDiffHunk[]
   return null
 }
 
+/**
+ * Validate the shell tools' argument shape.
+ *
+ * 0.3.0-rc.4 made Bash's `description` optional. A shell call is a real
+ * command only when `command` is a non-empty string and every other field that
+ * is present has the expected type: a present-but-blank/non-string description
+ * is malformed and must fall back to the generic tool card rather than being
+ * papered over. `description` may be absent.
+ */
+export interface ShellCallArgs {
+  command: string
+  description: string | undefined
+  workdir: string | undefined
+  background: boolean
+}
+
+export function shellCallArgs(name: string, args: string): ShellCallArgs | null {
+  if (!SHELL_TOOL_NAMES.has(name)) return null
+  const parsed = parseJsonArgs(args)
+  if (parsed === null) return null
+  const { command, description, timeoutMs, workdir, run_in_background: background } = parsed
+  if (typeof command !== 'string' || command.trim() === '') return null
+  if (timeoutMs !== undefined && (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0)) return null
+  if (workdir !== undefined && typeof workdir !== 'string') return null
+  if (background !== undefined && typeof background !== 'boolean') return null
+  if (description !== undefined && (typeof description !== 'string' || description.trim() === '')) return null
+  return {
+    command,
+    description,
+    workdir,
+    background: background === true,
+  }
+}
+
+/** Whether a string is an absolute POSIX or Windows workspace path. */
+export function isAbsoluteWorkspacePath(value: string): boolean {
+  if (value === '') return false
+  if (value.startsWith('/') || value.startsWith('\\')) return true
+  return /^[A-Za-z]:[\\/]/u.test(value)
+}
+
+/**
+ * Read one recorded absolute location from opaque tool-result metadata.
+ * Malformed or relative metadata is ignored, never guessed into a path.
+ */
+export function recordedAbsolutePath(meta: unknown, field: 'path' | 'cwd' = 'cwd'): string | undefined {
+  if (typeof meta !== 'object' || meta === null || Array.isArray(meta)) return undefined
+  const value = (meta as Record<string, unknown>)[field]
+  return typeof value === 'string' && isAbsoluteWorkspacePath(value) ? value : undefined
+}
+
+export type ShellResultMode = 'shell' | 'background' | 'generic'
+
+/**
+ * 0.3.0-rc.5 also made PowerShell's `description` optional. The presentation
+ * bridge for that Host release opts into the pwsh one-shot result path instead
+ * of changing the behaviour of the nine previously admitted Hosts.
+ */
+export const RC5_COMPAT_HOST = '0.3.0-rc.5'
+
+/** Context the transcript fold has for a settled shell result. */
+export interface ShellResultContext {
+  /** Rendered result text, which may carry the foreground-promotion marker. */
+  output?: string
+  /** Exact running Host version, when the caller knows it. */
+  hostVersion?: string
+  /**
+   * The durable job registered for this same tool call that has not settled
+   * yet, when the session log provided one. The promotion marker's job id is
+   * only trusted when it matches this independently recorded identity; text
+   * printed by a command is never authority for a background job.
+   */
+  activeJobId?: string
+}
+
+/**
+ * Extract the job id a promotion-shaped marker at the very end of a result
+ * claims. The marker shape is 0.3.0-rc.5's
+ * `[still running after <timeoutMs>ms; moved to background job <id>]`; a
+ * command can print the same text, so this is only a claim until paired with
+ * a durable job registration for the same call.
+ */
+export function promotedForegroundJobId(output: unknown): string | undefined {
+  if (typeof output !== 'string') return undefined
+  const match = /\[still running after \d+ms; moved to background job ([^\]\r\n]+)\]\s*$/u.exec(output)
+  return match?.[1] === undefined ? undefined : match[1]
+}
+
+/**
+ * Whether a settled foreground shell result is the promotion acknowledgement
+ * for a durable job registered to this exact call. 0.3.0-rc.5 renders the
+ * marker above at the end of a promoted result; a separate `job/registered`
+ * event linked by the tool call id is the authority that the job exists.
+ * Both identities must agree. Without that association the caller presents
+ * the text conservatively instead of inventing a background job or exit code.
+ */
+export function isPromotedForegroundResult(output: unknown, activeJobId?: unknown): boolean {
+  if (typeof activeJobId !== 'string' || activeJobId === '') return false
+  return promotedForegroundJobId(output) === activeJobId
+}
+
+/**
+ * How a settled Bash/PowerShell result should be presented.
+ *
+ * A present description keeps the existing shell-card behavior. When Bash
+ * omits `description` (0.3.0-rc.4), only an absolute recorded result `cwd`
+ * identifies a one-shot command; without it the result is generic to avoid
+ * inferring an exit status for a persistent shell. A background shell result
+ * is a job acknowledgement, not an exit status.
+ */
+export function shellResultMode(
+  name: string,
+  args: string,
+  meta: unknown,
+  context: ShellResultContext = {},
+): { mode: ShellResultMode; cwd?: string } {
+  const call = shellCallArgs(name, args)
+  if (call === null) return { mode: 'generic' }
+  const resultCwd = recordedAbsolutePath(meta, 'cwd')
+  const rc5 = context.hostVersion === RC5_COMPAT_HOST
+  const cwd = resultCwd ?? call.workdir
+  if (call.background) return { mode: 'background', ...(cwd === undefined ? {} : { cwd }) }
+  const markerJobId = rc5 ? promotedForegroundJobId(context.output) : undefined
+  const promoted = rc5 && isPromotedForegroundResult(context.output, context.activeJobId)
+  if (markerJobId !== undefined && !promoted) {
+    // The text looks like a promotion acknowledgement, but no still-open job
+    // registered to this call confirms it. Do not infer a background job OR a
+    // shell exit status from command-authored text: present a generic card
+    // with the recorded output unchanged.
+    return { mode: 'generic' }
+  }
+  if (call.description === undefined) {
+    const oneShot = resultCwd !== undefined && (name === 'bash' || (rc5 && name === 'pwsh'))
+    if (!oneShot && !promoted) return { mode: 'generic' }
+  }
+  if (promoted) return { mode: 'background', ...(cwd === undefined ? {} : { cwd }) }
+  return { mode: 'shell', ...(cwd === undefined ? {} : { cwd }) }
+}
+
 /** One-line friendly tool-call presentation (command / path / arg summary). */
 export function presentToolCall(name: string, args: string): {
   title: string
   summary: string
   command?: string
   cwd?: string
+  background?: boolean
   diff?: ToolDiffHunk[]
 } {
   const parsed = parseJsonArgs(args)
   if (SHELL_TOOL_NAMES.has(name)) {
-    const command = typeof parsed?.command === 'string' ? parsed.command : sliceCodePoints(args, 80)
-    return {
-      title: toolTitle(name),
-      summary: `$ ${command}`,
-      command,
-      cwd: typeof parsed?.workdir === 'string' ? parsed.workdir : undefined,
+    const call = shellCallArgs(name, args)
+    if (call !== null) {
+      return {
+        title: toolTitle(name),
+        summary: `$ ${call.command}`,
+        command: call.command,
+        cwd: call.workdir,
+        ...(call.background ? { background: true } : {}),
+      }
     }
   }
   if (DIFF_TOOL_NAMES.has(name)) {

@@ -75,6 +75,34 @@ const RC030_RC3_LINE_ROOTS = {
   '@deepseek-ai/cordis-plugin-timer': '1.3.1',
   '@deepseek-ai/cordis-plugin-group': '1.2.1',
 }
+/**
+ * rc.4's roots, read from its own published peers rather than copied from rc.3:
+ * `dsh-app-boot@0.3.0-rc.4` asks `~4.2.1` / `~1.2.1` for group, loader and
+ * include, `dsh-hmr@0.3.0-rc.4` asks `~1.3.1` for the timer, and the CLI keeps
+ * `schemastery ~3.20.1`. The patch floors match rc.3 because upstream kept them,
+ * not because this table assumes it.
+ */
+const RC030_RC4_LINE_ROOTS = {
+  '@deepseek-ai/cordis': '4.2.1',
+  '@deepseek-ai/cordis-plugin-include': '1.2.1',
+  '@deepseek-ai/cordis-plugin-loader': '1.2.1',
+  '@deepseek-ai/cordis-plugin-timer': '1.3.1',
+  '@deepseek-ai/cordis-plugin-group': '1.2.1',
+}
+/**
+ * rc.5's roots, read from its own published peers rather than copied from rc.4:
+ * `dsh-app-boot@0.3.0-rc.5` asks `~4.2.1` / `~1.2.1` for group, loader and
+ * include, `dsh-hmr@0.3.0-rc.5` asks `~1.3.1` for the timer, and the CLI keeps
+ * `schemastery ~3.20.1`. The values happen to match rc.4, but are verified
+ * against rc.5's published metadata.
+ */
+const RC030_RC5_LINE_ROOTS = {
+  '@deepseek-ai/cordis': '4.2.1',
+  '@deepseek-ai/cordis-plugin-include': '1.2.1',
+  '@deepseek-ai/cordis-plugin-loader': '1.2.1',
+  '@deepseek-ai/cordis-plugin-timer': '1.3.1',
+  '@deepseek-ai/cordis-plugin-group': '1.2.1',
+}
 /** The presets split: the plural has no release on this line at all. */
 const NEW_LINE_PRESETS = ['@deepseek-ai/dsh-agent-preset', '@deepseek-ai/dsh-agent-preset-registry']
 
@@ -154,6 +182,25 @@ export const LINES = {
   // published `dsh-app-boot` / `dsh-hmr` peers are the source of these values.
   '0.3.0-rc.3': {
     roots: RC030_RC3_LINE_ROOTS,
+    presets: NEW_LINE_PRESETS,
+    overrides: true,
+    schemastery: '3.20.1',
+    dropDev: ['@deepseek-ai/dsh-invariants'],
+  },
+  // rc.4 is upstream's newest 0.3.0 RC. It made Bash's `description` optional
+  // and keeps the same published Cordis / plugin / timer / schemastery floors.
+  '0.3.0-rc.4': {
+    roots: RC030_RC4_LINE_ROOTS,
+    presets: NEW_LINE_PRESETS,
+    overrides: true,
+    schemastery: '3.20.1',
+    dropDev: ['@deepseek-ai/dsh-invariants'],
+  },
+  // rc.5 is the targeted compatibility candidate. It made PowerShell's
+  // `description` optional and keeps the same published Cordis / plugin /
+  // timer / schemastery floors as rc.4.
+  '0.3.0-rc.5': {
+    roots: RC030_RC5_LINE_ROOTS,
     presets: NEW_LINE_PRESETS,
     overrides: true,
     schemastery: '3.20.1',

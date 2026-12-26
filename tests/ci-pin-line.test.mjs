@@ -84,7 +84,8 @@ test('the family root pins follow the line, including the launcher-only one', ()
   // / `dsh-hmr` peers rather than from a guess. 0.9.1-rc.3 dropped the 0.2.0 and
   // 0.2.1 lines and added 0.3.0-rc.1 / rc.2, which moved cordis to 4.2, the
   // plugins to 1.2 and the timer to 1.3. rc.3 moved the patch floors again
-  // (cordis 4.2.1, plugins 1.2.1, timer 1.3.1), read from its own peers.
+  // (cordis 4.2.1, plugins 1.2.1, timer 1.3.1), read from its own peers; rc.4
+  // keeps those floors, confirmed from rc.4's own published metadata.
   const roots = {
     '0.2.2-rc.1': {
       '@deepseek-ai/cordis': '4.1.0',
@@ -139,6 +140,20 @@ test('the family root pins follow the line, including the launcher-only one', ()
       '@deepseek-ai/cordis-plugin-group': '1.2.0',
     },
     '0.3.0-rc.3': {
+      '@deepseek-ai/cordis': '4.2.1',
+      '@deepseek-ai/cordis-plugin-include': '1.2.1',
+      '@deepseek-ai/cordis-plugin-loader': '1.2.1',
+      '@deepseek-ai/cordis-plugin-timer': '1.3.1',
+      '@deepseek-ai/cordis-plugin-group': '1.2.1',
+    },
+    '0.3.0-rc.4': {
+      '@deepseek-ai/cordis': '4.2.1',
+      '@deepseek-ai/cordis-plugin-include': '1.2.1',
+      '@deepseek-ai/cordis-plugin-loader': '1.2.1',
+      '@deepseek-ai/cordis-plugin-timer': '1.3.1',
+      '@deepseek-ai/cordis-plugin-group': '1.2.1',
+    },
+    '0.3.0-rc.5': {
       '@deepseek-ai/cordis': '4.2.1',
       '@deepseek-ai/cordis-plugin-include': '1.2.1',
       '@deepseek-ai/cordis-plugin-loader': '1.2.1',

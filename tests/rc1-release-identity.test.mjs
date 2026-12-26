@@ -5,10 +5,19 @@
 // 2026-12-13 as GitHub Pre-releases; 0.9.1 was promoted to Stable on
 // 2026-12-15 (GitHub Release + npm; latest = next = 0.9.1). 0.9.2-rc.1 was
 // published as a GitHub Pre-release + npm next on 2026-12-20, and 0.9.2 was
-// promoted to Stable on 2026-12-21 (latest = 0.9.2; next = 0.9.2-rc.1). The
-// stable release on this branch keeps the historical facts this test protects:
-//   - package/lock identity 0.9.2, license MITNC-1.0, and the exact eight-Host union (0.9.1-rc.3
-//     dropped the 0.2.0 and 0.2.1 lines and added 0.3.0-rc.1; the 0.9.2 line adds rc.2 / rc.3);
+// promoted to Stable on 2026-12-21 (historical readback: latest = 0.9.2;
+// next = 0.9.2-rc.1). On 2026-12-23 the registry readback measures latest =
+// next = 0.9.2; 0.9.3-rc.1 is still unpublished (npm E404). The facts this test
+// protects are kept in their own time layers:
+//   - the released 0.9.2 stable facts stay historical (package identity 0.9.2 when
+//     it was cut, license MITNC-1.0, eight Hosts); this unreleased 0.9.3-rc.1 RC
+//     carries tracked package identity 0.9.3-rc.1 and the exact nine-Host union
+//     (0.9.1-rc.3 dropped the 0.2.0 and 0.2.1 lines and added 0.3.0-rc.1; 0.9.2
+//     added rc.2 / rc.3; the 0.9.3 dev candidate added rc.4; 0.9.3-rc.1 is a
+//     version/docs/identity-only closure without publishing or tagging);
+//   - the earlier unreleased 0.9.3 development candidate identity was never
+//     published; if approved, 0.9.3-rc.1 is proposed for npm `next` only while
+//     `latest` stays 0.9.2;
 //   - the immutable published 0.9.1 stable release, its exact GitHub/npm
 //     readback evidence, and the published 0.9.0 release evidence;
 //   - 0.8.6 and 0.9.0-rc.1 as historical, never current; 0.9.0 as previous stable;
@@ -31,7 +40,8 @@ import { existsSync, readFileSync } from 'node:fs';
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
 
 // 0.9.1-rc.3 dropped the 0.2.0 and 0.2.1 lines (their `dshReleases` verdicts stay
-// explicit) and added upstream's newest line, 0.3.0-rc.1; the 0.9.2 line adds rc.2 / rc.3.
+// explicit) and added upstream's newest line, 0.3.0-rc.1; 0.9.2 added rc.2 / rc.3
+// and this development branch adds rc.4.
 const HOSTS = [
   '0.2.2-rc.1',
   '0.2.2-rc.2',
@@ -41,14 +51,24 @@ const HOSTS = [
   '0.3.0-rc.1',
   '0.3.0-rc.2',
   '0.3.0-rc.3',
+  '0.3.0-rc.4',
+  '0.3.0-rc.5',
 ];
 const DROPPED_HOSTS = ['0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.5'];
 const UNION = HOSTS.join(' || ');
+// The published 0.9.2 stable and its release notes carry the historical
+// eight-host union; this development branch adds the ninth Host on top.
+const HISTORICAL_8_UNION = HOSTS.filter(host => host !== '0.3.0-rc.4' && host !== '0.3.0-rc.5').join(' || ');
+// The nine-Host union carried by the rc.1 preparation documents (now historical).
+const HISTORICAL_9_UNION = HOSTS.filter(host => host !== '0.3.0-rc.5').join(' || ');
 // The nine Hosts the earlier candidates declared. Their release notes are history:
 // they listed all nine at the time, so the historical-note checks read this set,
-// not the eight-version window this candidate declares.
+// not the nine-version window this candidate declares.
 const HISTORICAL_HOSTS = [...DROPPED_HOSTS, ...HOSTS.filter(host => host.startsWith('0.2.2'))];
 const RELEASE = '0.9.2';
+const RC_IDENTITY = '0.9.3';
+const PUBLISHED_RC2 = '0.9.3-rc.2';
+const PREVIOUS_RC_IDENTITY = '0.9.3-rc.1';
 const STABLE_DATE = '2026-12-21';
 const RC = '0.9.2-rc.1';
 const RC_DATE = '2026-12-20';
@@ -152,18 +172,24 @@ const EN_092_DISCLOSURE =
 const LICENSE_SHA256 =
   '3604cc73ccb1f5f316f94df35fef7adb4b4f8b73faa94071f18368139a474101';
 
-test('package identity is the 0.9.2 stable release with eight Hosts and MITNC-1.0 license', () => {
+test('package identity is the unreleased 0.9.3 stable candidate with ten Hosts and MITNC-1.0 license', () => {
   const pkg = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
   const license = read('LICENSE');
 
-  assert.equal(pkg.version, RELEASE, `package.json must identify the ${RELEASE} stable release`);
-  assert.equal(lock.version, RELEASE, 'package-lock.json root version must match the package');
+  assert.equal(pkg.version, RC_IDENTITY, `package.json must identify the unreleased ${RC_IDENTITY} release candidate`);
+  assert.equal(lock.version, RC_IDENTITY, 'package-lock.json root version must match the package');
   assert.equal(
     lock.packages['']?.version,
-    RELEASE,
+    RC_IDENTITY,
     'package-lock.json packages[""].version must match the package',
   );
+  assert.notEqual(pkg.version, RELEASE,
+    `the published ${RELEASE} stable must not remain the unreleased development package identity`);
+  assert.notEqual(pkg.version, PREVIOUS_RC_IDENTITY,
+    'the published 0.9.3-rc.1 prerelease must not remain the package identity');
+  assert.notEqual(pkg.version, PUBLISHED_RC2,
+    'the published 0.9.3-rc.2 prerelease must not remain the package identity');
   assert.notEqual(pkg.version, RC,
     `the published ${RC} prerelease must not remain the package identity`);
   assert.notEqual(pkg.version, PREVIOUS_STABLE,
@@ -190,7 +216,7 @@ test('package identity is the 0.9.2 stable release with eight Hosts and MITNC-1.
   assert.equal(
     compat.dsh,
     UNION,
-    'dsh.compatibility.dsh must stay the exact eight-Host union, with no declared Host dropped',
+    'dsh.compatibility.dsh must stay the exact ten-Host union, with no declared Host dropped',
   );
   assert.equal(
     pkg.peerDependencies['@deepseek-ai/dsh-agent'],
@@ -206,7 +232,7 @@ test('package identity is the 0.9.2 stable release with eight Hosts and MITNC-1.
     );
     assert.ok(
       UNION.split(' || ').includes(host),
-      `${host} must be in the declared eight-Host union`,
+      `${host} must be in the declared ten-Host union`,
     );
   }
   // The dropped lines keep an explicit refusal rather than disappearing: a store
@@ -221,13 +247,13 @@ test('package identity is the 0.9.2 stable release with eight Hosts and MITNC-1.
     assert.equal(
       UNION.split(' || ').includes(dropped),
       false,
-      `${dropped} must not be in the declared eight-Host union`,
+      `${dropped} must not be in the declared ten-Host union`,
     );
   }
   assert.equal(
     Object.values(compat.dshReleases).filter((state) => state === 'compatible').length,
-    8,
-    `exactly eight Host releases are compatible for the ${RELEASE} stable release`,
+    10,
+    `exactly ten Host releases are compatible for the ${RC_IDENTITY} candidate`,
   );
 });
 
@@ -260,6 +286,34 @@ test('READMEs distinguish 0.9.2 stable / published 0.9.2-rc.1 from historical 0.
       `${name} must keep the not-measured boundary explicit`,
     );
     assert.match(text, /NOT_ADMITTED/, `${name} must distinguish newer unadmitted Hosts`);
+    assert.match(
+      text,
+      /package identity[^\n]{0,80}`0\.9\.3`/i,
+      `${name} must name the unreleased ${RC_IDENTITY} stable candidate package identity`,
+    );
+    assert.match(
+      text,
+      /`0\.9\.3`[^\n]{0,120}(?:未发布|尚未发布|unreleased|not yet published|not published)/i,
+      `${name} must mark ${RC_IDENTITY} as unreleased`,
+    );
+    assert.match(
+      text,
+      /`0\.9\.3-rc\.2`[^\n]{0,200}(?:已发布|published)/i,
+      `${name} must record the published ${PUBLISHED_RC2} historical prerelease`,
+    );
+    assert.ok(
+      text.includes(PUBLISHED_RC2),
+      `${name} must name the published ${PUBLISHED_RC2} prerelease`,
+    );
+    assert.ok(
+      text.includes('0.9.3-rc.1'),
+      `${name} must keep the published 0.9.3-rc.1 historical prerelease identity`,
+    );
+    assert.doesNotMatch(
+      text,
+      /dsh-ssh-tui@0\.9\.3(?![\w.-])|releases\/tag\/v0\.9\.3(?![\w.-])/u,
+      `${name} must not claim an unauthorized 0.9.3 stable release`,
+    );
   }
 
   // Current published stable is 0.9.2, dated 2026-12-21.
@@ -341,8 +395,18 @@ test('READMEs distinguish 0.9.2 stable / published 0.9.2-rc.1 from historical 0.
     );
     assert.doesNotMatch(
       text,
-      /v0\.9\.2-rc\.2(?![\w.-])|v0\.9\.3(?:-rc\.\d+)?(?![\w.-])/u,
+      /v0\.9\.2-rc\.2(?![\w.-])|v0\.9\.3(?![\w.-])/u,
       `${name} must not invent an unauthorized later release`,
+    );
+    assert.match(
+      text,
+      /releases\/tag\/v0\.9\.3-rc\.2(?![\w.-])/u,
+      `${name} must link the published v0.9.3-rc.2 prerelease`,
+    );
+    assert.match(
+      text,
+      /releases\/tag\/v0\.9\.3-rc\.1(?![\w.-])/u,
+      `${name} must link the published v0.9.3-rc.1 prerelease`,
     );
     assert.match(
       text,
@@ -353,6 +417,11 @@ test('READMEs distinguish 0.9.2 stable / published 0.9.2-rc.1 from historical 0.
       text,
       /`?next`?[^\n]{0,40}`0\.9\.2-rc\.1`/u,
       `${name} must record next = 0.9.2-rc.1`,
+    );
+    assert.match(
+      text,
+      /`?next`?[^\n]{0,60}`0\.9\.3-rc\.2`/u,
+      `${name} must record next = 0.9.3-rc.2`,
     );
     assert.match(
       text,
@@ -370,6 +439,49 @@ test('READMEs distinguish 0.9.2 stable / published 0.9.2-rc.1 from historical 0.
       `${name} must record the historical next = 0.9.1-rc.3 readback`,
     );
   }
+
+  // Keep the dated historical readback separate from the current measured
+  // readback and from the proposed (not executed) prerelease channel.
+  assert.match(
+    zh,
+    /2026-12-21[^\n]{0,160}`latest`[^\n]{0,40}`0\.9\.2`[^\n]{0,80}`next`[^\n]{0,40}`0\.9\.2-rc\.1`/u,
+    'README.md must keep the dated 2026-12-21 latest = 0.9.2 / next = 0.9.2-rc.1 readback',
+  );
+  assert.match(
+    en,
+    /2026-12-21[^\n]{0,160}`latest`[^\n]{0,40}`0\.9\.2`[^\n]{0,80}`next`[^\n]{0,40}`0\.9\.2-rc\.1`/i,
+    'README.en.md must keep the dated 2026-12-21 latest = 0.9.2 / next = 0.9.2-rc.1 readback',
+  );
+  assert.match(
+    zh,
+    /2026-12-23[^\n]{0,80}`latest`[^\n]{0,30}`next`[^\n]{0,60}`0\.9\.2`/u,
+    'README.md must record the 2026-12-23 readback latest = next = 0.9.2',
+  );
+  assert.match(
+    en,
+    /2026-12-23[^\n]{0,80}`latest`[^\n]{0,30}`next`[^\n]{0,60}`0\.9\.2`/i,
+    'README.en.md must record the 2026-12-23 readback latest = next = 0.9.2',
+  );
+  assert.match(
+    zh,
+    /2026-12-26[^\n]{0,120}`latest`[^\n]{0,40}`0\.9\.2`[^\n]{0,80}`next`[^\n]{0,40}`0\.9\.3-rc\.2`/u,
+    'README.md must record the 2026-12-26 readback latest = 0.9.2 / next = 0.9.3-rc.2',
+  );
+  assert.match(
+    en,
+    /2026-12-26[^\n]{0,120}`latest`[^\n]{0,40}`0\.9\.2`[^\n]{0,80}`next`[^\n]{0,40}`0\.9\.3-rc\.2`/i,
+    'README.en.md must record the 2026-12-26 readback latest = 0.9.2 / next = 0.9.3-rc.2',
+  );
+  assert.match(
+    zh,
+    /(?:若[^\n]{0,40}批准|拟)[^\n]{0,120}`next`[^\n]{0,100}`latest`[^\n]{0,40}`0\.9\.2`/u,
+    'README.md must name the proposed next-only channel while latest stays 0.9.2',
+  );
+  assert.match(
+    en,
+    /proposed[^\n]{0,140}`next`[^\n]{0,100}`latest`[^\n]{0,40}`0\.9\.2`/i,
+    'README.en.md must name the proposed next-only channel while latest stays 0.9.2',
+  );
 
   // Old candidate / stale release wording is gone.
   assert.doesNotMatch(
@@ -632,10 +744,20 @@ test('CHANGELOG records the 0.9.2 stable, published 0.9.2-rc.1 / 0.9.1 stable / 
     /`next`[^\n]{0,20}`0\.9\.2-rc\.1`/,
     'CHANGELOG.md must record next remains 0.9.2-rc.1',
   );
-  assert.doesNotMatch(
+  assert.match(
+    changelog,
+    /## 0\.9\.3 开发线 — C0 兼容补丁（未发布，2026-12-22）/,
+    'CHANGELOG.md must record the unreleased 0.9.3 C0 compatibility patch',
+  );
+  assert.match(
+    changelog,
+    /## 0\.9\.3-rc\.1 — 未发布预发布候选（2026-12-23/,
+    'CHANGELOG.md must record the unreleased 0.9.3-rc.1 prerelease candidate',
+  );
+  assert.match(
     changelog,
     /0\.3\.0-rc\.4/,
-    'CHANGELOG.md must not claim support for an undeclared Host',
+    'CHANGELOG.md must record the added ninth Host 0.3.0-rc.4',
   );
   assert.match(
     changelog,
@@ -754,6 +876,8 @@ test('CHANGELOG records the 0.9.2 stable, published 0.9.2-rc.1 / 0.9.1 stable / 
     'CHANGELOG.md still labels published 0.9.1 as unreleased development',
   );
 
+  const rc093Start = changelog.indexOf('## 0.9.3-rc.1');
+  const dev093Start = changelog.indexOf('## 0.9.3 开发线');
   const stable092Start = changelog.indexOf('## 0.9.2 — 稳定版');
   const candidateStart = changelog.indexOf('## 0.9.2-rc.1');
   const stableStart = changelog.indexOf('## 0.9.1 — 稳定版');
@@ -762,14 +886,36 @@ test('CHANGELOG records the 0.9.2 stable, published 0.9.2-rc.1 / 0.9.1 stable / 
   const rc1Start = changelog.indexOf('## 0.9.1-rc.1');
   const previousStableStart = changelog.indexOf('## 0.9.0 — 稳定版');
   assert.ok(
-    stable092Start >= 0 &&
+    rc093Start >= 0 &&
+      dev093Start > rc093Start &&
+      stable092Start > dev093Start &&
       candidateStart > stable092Start &&
       stableStart > candidateStart &&
       rc3Start > stableStart &&
       rc2Start > rc3Start &&
       rc1Start > rc2Start &&
       previousStableStart > rc1Start,
-    'the 0.9.2 stable, 0.9.2-rc.1, 0.9.1 stable, rc.3, rc.2, rc.1 and 0.9.0 sections must stay in that order',
+    'the 0.9.3-rc.1, 0.9.3 dev, 0.9.2 stable, 0.9.2-rc.1, 0.9.1 stable, rc.3, rc.2, rc.1 and 0.9.0 sections must stay in that order',
+  );
+  const rc093Section = changelog.slice(rc093Start, dev093Start);
+  assert.match(rc093Section, /2026-12-23/, 'the 0.9.3-rc.1 section must record its preparation date');
+  assert.match(rc093Section, /未发布/, 'the 0.9.3-rc.1 section must mark it unreleased');
+  assert.match(
+    rc093Section,
+    /`latest` = `next` = `0\.9\.2`/,
+    'the 0.9.3-rc.1 section must record the current 2026-12-23 readback latest = next = 0.9.2',
+  );
+  assert.match(
+    rc093Section,
+    /`next` = `0\.9\.2-rc\.1`/,
+    'the 0.9.3-rc.1 section must keep the historical 2026-12-21 next = 0.9.2-rc.1 readback',
+  );
+  assert.match(rc093Section, /`0\.9\.3-rc\.1` 尚未发布/, 'the 0.9.3-rc.1 section must mark the RC unpublished');
+  assert.match(rc093Section, /`latest` 保留 `0\.9\.2`/, 'the 0.9.3-rc.1 section must keep latest on 0.9.2');
+  assert.doesNotMatch(
+    rc093Section,
+    /0\.9\.3-rc\.1[^\n]{0,40}已发布/,
+    'the 0.9.3-rc.1 section must not claim the RC was published',
   );
   const stable092Section = changelog.slice(stable092Start, candidateStart);
   assert.match(stable092Section, /2026-12-21/, 'the 0.9.2 stable section must record its date');
@@ -821,6 +967,65 @@ test('CHANGELOG records the 0.9.2 stable, published 0.9.2-rc.1 / 0.9.1 stable / 
 
 test('release docs record published 0.9.2 stable / 0.9.2-rc.1 prerelease history and 0.9.1 stable', () => {
   const release = read('docs/release.md');
+  assert.match(
+    release,
+    /0\.9\.3-rc\.1`? 发布候选准备（2026-12-23/,
+    'docs/release.md must record the 0.9.3-rc.1 preparation entry',
+  );
+  assert.match(
+    release,
+    /2026-12-23[^\n]{0,120}`latest` = `next` = `0\.9\.2`/u,
+    'docs/release.md must record the 2026-12-23 current readback latest = next = 0.9.2',
+  );
+  assert.match(
+    release,
+    /2026-12-21[^\n]{0,160}`latest`[^\n]{0,40}`0\.9\.2`[^\n]{0,80}`next`[^\n]{0,40}`0\.9\.2-rc\.1`/u,
+    'docs/release.md must keep the dated 2026-12-21 latest = 0.9.2 / next = 0.9.2-rc.1 readback',
+  );
+  assert.match(
+    release,
+    /`0\.9\.3-rc\.1` 尚未发布/,
+    'docs/release.md must mark 0.9.3-rc.1 unpublished',
+  );
+  assert.match(
+    release,
+    /npm publish[^\n]{0,120}--tag next/,
+    'docs/release.md must name the proposed next publish channel',
+  );
+  assert.match(
+    release,
+    /`latest` 保留 `0\.9\.2`/,
+    'docs/release.md must keep latest on 0.9.2 for the prerelease',
+  );
+  assert.match(
+    release,
+    /npm dist-tag add dsh-ssh-tui@0\.9\.2 next/,
+    'docs/release.md must record the 0.9.2 next rollback anchor',
+  );
+  const rcPrep = release.slice(
+    release.indexOf('0.9.3-rc.1 发布候选准备'),
+    release.indexOf('0.9.3 开发线 F4–F5 候选冻结收口'),
+  );
+  assert.doesNotMatch(
+    rcPrep,
+    /npm publish[^\n]{0,80}--tag latest/,
+    'the 0.9.3-rc.1 entry in docs/release.md must not propose publishing the RC to latest',
+  );
+  assert.match(
+    release,
+    /1m28s/,
+    'docs/release.md must record the frozen dev 0.9.3 long-task acceptance duration',
+  );
+  assert.match(
+    release,
+    /160\/160/,
+    'docs/release.md must record the Linux isolated mock 160/160 evidence',
+  );
+  assert.match(
+    release,
+    /RC[^\n]{0,80}(?:尚未|未)[^\n]{0,30}真人测试|RC bytes[^\n]{0,80}NOT_MEASURED/i,
+    'docs/release.md must not claim the RC bytes were human-tested',
+  );
   assert.match(
     release,
     /0\.9\.2 稳定版发布（2026-12-21）/,
@@ -936,6 +1141,262 @@ test('release docs record published 0.9.2 stable / 0.9.2-rc.1 prerelease history
   );
 });
 
+test('0.9.3-rc.1 release notes and Windows docs separate dev acceptance from RC bytes and keep OPEN issues', () => {
+  const path = 'docs/release-notes-0.9.3-rc.1.md';
+  assert.ok(existsSync(new URL(`../${path}`, import.meta.url)), `${path} must exist`);
+  const notes = read(path);
+
+  assert.match(notes, /^# 0\.9\.3-rc\.1 /, `${path} must title the 0.9.3-rc.1 candidate`);
+  assert.match(
+    notes,
+    /RC CANDIDATE — NOT_RELEASE \/ NOT_PUBLISHED/,
+    `${path} must stay an unpublished preparation document`,
+  );
+  assert.match(notes, /2026-12-23 只读读回[^\n]{0,120}`latest`[^\n]{0,40}`0\.9\.2`/u,
+    `${path} must record the current readback latest = 0.9.2`);
+  assert.match(notes, /2026-12-23 只读读回[^\n]{0,160}`next`[^\n]{0,40}`0\.9\.2`/u,
+    `${path} must record the current readback next = 0.9.2`);
+  assert.match(
+    notes,
+    /2026-12-21[^\n]{0,160}`latest`[^\n]{0,40}`0\.9\.2`[^\n]{0,80}`next`[^\n]{0,40}`0\.9\.2-rc\.1`/u,
+    `${path} must keep the dated 2026-12-21 latest = 0.9.2 / next = 0.9.2-rc.1 readback`,
+  );
+  assert.match(notes, /`0\.9\.3-rc\.1` 尚未发布/, `${path} must mark the RC unpublished`);
+  assert.match(notes, /registry E404/, `${path} must record the unpublished E404 readback`);
+  assert.match(notes, /`package identity`[^\n]{0,80}`0\.9\.3-rc\.1`|package identity[^\n]{0,80}`0\.9\.3-rc\.1`/i,
+    `${path} must carry the tracked 0.9.3-rc.1 package identity`);
+  assert.match(notes, /`0\.9\.3`（未发布开发候选）|未发布开发候选 `0\.9\.3`/,
+    `${path} must record that the earlier 0.9.3 dev candidate identity was never published`);
+  assert.match(notes, /MITNC-1\.0/, `${path} must record the MITNC-1.0 license`);
+  assert.ok(notes.includes(HISTORICAL_9_UNION), `${path} must carry the historical nine-Host union`);
+  assert.match(notes, /Windows Server 不在 `0\.9\.3-rc\.1` 支持范围/, `${path} must carry the Windows Server exclusion`);
+  assert.match(notes, /2026-12-23 Owner/, `${path} must record the Owner acceptance date`);
+  assert.match(notes, /核心 1–6 PASS/, `${path} must scope the Owner acceptance`);
+  assert.match(notes, /1m28s/, `${path} must record the same long task duration`);
+  assert.match(notes, /断开 22s/, `${path} must record the 22s disconnect`);
+  assert.match(notes, /小范围/, `${path} must qualify the Owner acceptance scope`);
+  assert.match(notes, /160\/160/, `${path} must record the Linux isolated mock evidence`);
+  assert.match(
+    notes,
+    /RC bytes[^\n]{0,80}(?:尚未|未)[^\n]{0,30}真人测试|RC 包字节[^\n]{0,80}(?:尚未|未)[^\n]{0,30}真人测试/i,
+    `${path} must state that the RC bytes were not human-tested`,
+  );
+  assert.match(notes, /原生 ConPTY[^\n]{0,80}NOT_MEASURED/, `${path} must keep native ConPTY NOT_MEASURED`);
+  assert.match(notes, /IME[^\n]{0,80}NOT_MEASURED/, `${path} must keep IME NOT_MEASURED`);
+  assert.match(notes, /额外通知项[^\n]{0,120}NOT_MEASURED/, `${path} must keep extra human notify items NOT_MEASURED`);
+  assert.match(notes, /首存间歇[^\n]{0,120}OPEN/, `${path} must keep the historical first-save intermittent OPEN`);
+  assert.match(notes, /最终 CI 未复现/, `${path} must record the final CI non-reproduction`);
+  assert.match(notes, /不宣称根因已修/, `${path} must not claim the root cause is fixed`);
+  assert.match(notes, /EVIDENCE_LIMITED/, `${path} must keep the evidence limitation label`);
+  assert.match(notes, /NOT_ADMITTED/, `${path} must keep the unadmitted Host boundary`);
+  assert.match(notes, /npm publish[^\n]{0,160}--tag next/, `${path} must name the proposed next channel`);
+  assert.match(notes, /`latest` 保留 `0\.9\.2`/, `${path} must keep latest on 0.9.2`);
+  assert.match(notes, /v0\.9\.3-rc\.1/, `${path} must name the proposed Git tag`);
+  assert.match(notes, /Pre-release/, `${path} must name the proposed GitHub Pre-release`);
+  assert.match(notes, /npm dist-tag add dsh-ssh-tui@0\.9\.2 next/, `${path} must record the rollback anchor`);
+  assert.doesNotMatch(notes, /npm publish --tag latest/, `${path} must not propose publishing the RC to latest`);
+  assert.doesNotMatch(
+    notes,
+    /`0\.9\.3-rc\.1`[^\n]{0,80}已发布/,
+    `${path} must not claim 0.9.3-rc.1 was published`,
+  );
+
+  const windows = read('docs/windows.md');
+  assert.match(windows, /0\.9\.3-rc\.1/, 'docs/windows.md must name the current 0.9.3-rc.1 candidate');
+  assert.match(
+    windows,
+    /2026-12-23[^\n]{0,80}`latest` = `next` = `0\.9\.2`/u,
+    'docs/windows.md must record the 2026-12-23 readback latest = next = 0.9.2',
+  );
+  assert.match(
+    windows,
+    /2026-12-21[^\n]{0,160}`latest`[^\n]{0,40}`0\.9\.2`[^\n]{0,80}`next`[^\n]{0,40}`0\.9\.2-rc\.1`/u,
+    'docs/windows.md must keep the dated 2026-12-21 latest = 0.9.2 / next = 0.9.2-rc.1 readback',
+  );
+  assert.match(windows, /2026-12-23 Owner/, 'docs/windows.md must record the Owner acceptance date');
+  assert.match(windows, /1m28s/, 'docs/windows.md must record the long-task duration');
+  assert.match(windows, /断开 22s/, 'docs/windows.md must record the 22s disconnect');
+  assert.match(windows, /160\/160/, 'docs/windows.md must record the Linux isolated mock evidence');
+  assert.match(
+    windows,
+    /RC(?: bytes| 包字节)[^\n]{0,80}(?:尚未|未)[^\n]{0,30}真人测试|RC bytes[^\n]{0,80}NOT_MEASURED/i,
+    'docs/windows.md must not claim the RC bytes were human-tested',
+  );
+  assert.match(windows, /首存间歇[^\n]{0,120}OPEN/, 'docs/windows.md must keep first-save intermittent OPEN');
+  assert.match(windows, /不宣称根因已修/, 'docs/windows.md must not claim the root cause is fixed');
+  assert.match(windows, /`latest` 保留 `0\.9\.2`/, 'docs/windows.md must keep latest on 0.9.2');
+  assert.match(windows, /`next`[^\n]{0,60}0\.9\.3-rc\.1/, 'docs/windows.md must name the proposed next channel');
+  assert.doesNotMatch(windows, /`0\.9\.3`[^\n]{0,80}已发布/, 'docs/windows.md must not claim the unpublished 0.9.3 stable candidate was published');
+  assert.match(windows, /0\.9\.3-rc\.2[^\n]{0,200}(?:已发布|published)/i, 'docs/windows.md must record 0.9.3-rc.2 as published historical prerelease');
+  assert.match(windows, /`next`[^\n]{0,80}`0\.9\.3-rc\.2`/, 'docs/windows.md must record next = 0.9.3-rc.2');
+});
+
+test('REVIEW-NOTE-01 aligns 0.9.3-rc.1 scoped Owner PASS, RC-bytes boundaries, stop/evidence and tarball checklist', () => {
+  const notes = read('docs/release-notes-0.9.3-rc.1.md');
+  const windows = read('docs/windows.md');
+
+  // The late "Windows 验收边界" section must carry the 2026-12-23 scoped
+  // Owner PASS for the frozen dev 0.9.3 artifact while keeping RC bytes,
+  // native ConPTY, IME and human extra notify items explicitly NOT_MEASURED.
+  const boundaryStart = notes.indexOf('## Windows 验收边界与 OPEN 问题');
+  assert.ok(
+    boundaryStart >= 0,
+    'docs/release-notes-0.9.3-rc.1.md must keep the Windows boundary section',
+  );
+  const boundary = notes.slice(boundaryStart);
+  assert.match(
+    boundary,
+    /冻结 dev\s*`0\.9\.3`\s*artifact[\s\S]{0,140}(?:核心 1[–-]6)[\s\S]{0,100}(?:scoped\s+)?Owner\s+PASS/u,
+    'the Windows boundary must record the 2026-12-23 scoped Owner PASS on the frozen dev 0.9.3 artifact',
+  );
+  assert.match(
+    boundary,
+    /2026-12-23 10:31 CST/u,
+    'the Windows boundary must record the 10:31 CST scoped Owner PASS timestamp',
+  );
+  assert.match(
+    boundary,
+    /Windows Terminal[\s\S]{0,80}SSH/u,
+    'the Windows boundary must keep the Windows Terminal over SSH path',
+  );
+  assert.match(boundary, /22s/, 'the Windows boundary must record the 22s disconnect');
+  assert.match(boundary, /1m28s/, 'the Windows boundary must record the same long-task duration');
+  assert.match(boundary, /小范围/, 'the Windows boundary must qualify the acceptance scope');
+  assert.match(
+    boundary,
+    /RC(?:\s*自身字节|\s*bytes|\s*包字节)[\s\S]{0,120}(?:尚未|未)[\s\S]{0,30}真人测试/u,
+    'the Windows boundary must state that the RC bytes were not human-tested',
+  );
+  assert.match(
+    boundary,
+    /原生 ConPTY[\s\S]{0,120}NOT_MEASURED/u,
+    'the Windows boundary must keep native ConPTY NOT_MEASURED',
+  );
+  assert.match(
+    boundary,
+    /IME[\s\S]{0,120}NOT_MEASURED/u,
+    'the Windows boundary must keep IME NOT_MEASURED',
+  );
+  assert.match(
+    boundary,
+    /额外通知项[\s\S]{0,160}NOT_MEASURED/u,
+    'the Windows boundary must keep human extra notify items NOT_MEASURED',
+  );
+  assert.match(
+    boundary,
+    /历史[\s\S]{0,160}2026-12-22[\s\S]{0,160}NOT_MEASURED|2026-12-22[\s\S]{0,160}历史[\s\S]{0,160}NOT_MEASURED/u,
+    'the Windows boundary must retain the dated historical NOT_MEASURED wording',
+  );
+  assert.doesNotMatch(
+    boundary,
+    /该路径\s*\n?\s*的真机长任务验收仍为\s*\*{0,2}NOT_MEASURED\*{0,2}/u,
+    'the Windows boundary must not still call the whole Windows Terminal over SSH long task NOT_MEASURED',
+  );
+  assert.doesNotMatch(
+    notes,
+    /Windows Terminal 经 SSH 到远端 Linux Host[\s\S]{0,260}真机长任务验收仍为\s*\*{0,2}NOT_MEASURED/u,
+    'release notes must not describe the whole Windows Terminal over SSH long task as NOT_MEASURED',
+  );
+
+  // The final stop is the RC1 release owner review, and current evidence
+  // points at the RC1 preparation final report; any F4-F5 report reference
+  // that remains must be explicitly historical/dated.
+  assert.match(
+    notes,
+    /最终停在 \*\*`STOP_READY_FOR_RC1_RELEASE_OWNER_REVIEW`\*\*/u,
+    'release notes must end at STOP_READY_FOR_RC1_RELEASE_OWNER_REVIEW',
+  );
+  assert.doesNotMatch(
+    notes,
+    /最终停在[^\n]{0,80}READY_FOR_093_OWNER_FREEZE_REVIEW/u,
+    'release notes must not keep the old freeze-review stop as the current stop',
+  );
+  assert.doesNotMatch(
+    notes,
+    /记录在\s*\n?\s*`?\.dispatch\/RELAY-093-F4-F5-REPORT\.md`?\s*与 PR #138；本文件不预写/u,
+    'release notes must not present the historical F4-F5 report as current evidence',
+  );
+  assert.match(
+    notes,
+    /记录在[\s\S]{0,180}\.dispatch\/RELAY-093-RC1-PREP-01-REPORT\.md/u,
+    'release notes must point current evidence to the RC1 preparation final report',
+  );
+  const f4Lines = notes.split('\n').filter((line) => line.includes('RELAY-093-F4-F5-REPORT.md'));
+  assert.ok(f4Lines.length > 0, 'release notes must retain the historical F4-F5 report reference');
+  for (const line of f4Lines) {
+    assert.match(
+      line,
+      /历史|2026-12-22/u,
+      'every F4-F5 report reference in release notes must be marked historical or dated',
+    );
+  }
+
+  // docs/windows.md RC bytes checklist must install the actual local
+  // 0.9.3-rc.1 tarball, verify 0.9.3-rc.1, and never ask for the unpublished
+  // dev identity 0.9.3 or an unpublished npm tag/version.
+  const checklistStart = windows.indexOf('### 真人 Windows Terminal SSH 长任务验收清单');
+  assert.ok(
+    checklistStart >= 0,
+    'docs/windows.md must keep the Windows Terminal SSH long-task checklist',
+  );
+  const checklist = windows.slice(checklistStart);
+  assert.match(
+    checklist,
+    /dsh-ssh-tui-0\.9\.3-rc\.1\.tgz/u,
+    'the RC bytes checklist must name the actual local dsh-ssh-tui-0.9.3-rc.1.tgz tarball',
+  );
+  assert.match(
+    checklist,
+    /实际本地 tarball|本地 tarball/u,
+    'the RC bytes checklist must require the actual local tarball',
+  );
+  assert.match(
+    checklist,
+    /dsh plugin --profile tui add[^\n]{0,160}dsh-ssh-tui-0\.9\.3-rc\.1\.tgz/u,
+    'the RC bytes checklist must give the local tarball install command',
+  );
+  assert.match(
+    checklist,
+    /应输出\s*`?0\.9\.3-rc\.1`?/u,
+    'the RC bytes checklist must verify the installed version is 0.9.3-rc.1',
+  );
+  assert.doesNotMatch(
+    checklist,
+    /版本为\s*`?0\.9\.3`?(?!-rc\.1)/u,
+    'the RC bytes checklist must no longer ask for the unpublished dev identity 0.9.3',
+  );
+  assert.doesNotMatch(
+    checklist,
+    /dsh plugin[^\n]{0,80}add\s+dsh-ssh-tui@0\.9\.3(?:-rc\.1)?(?![\w.-])/u,
+    'the RC bytes checklist must not install through an unpublished npm tag or version',
+  );
+
+  // Owner record must say the Owner did not report calling /disconnect; the
+  // observed behavior was closing the SSH window with continue policy keeping
+  // the task running on the Host. Misleading "after /disconnect then continue"
+  // wording must be gone from both public documents.
+  for (const [name, text] of [
+    ['docs/release-notes-0.9.3-rc.1.md', notes],
+    ['docs/windows.md', windows],
+  ]) {
+    assert.match(
+      text,
+      /Owner\s*\*{0,2}未报告调用\s*`?\/disconnect`?/u,
+      `${name} must record that the Owner did not report calling /disconnect`,
+    );
+    assert.match(
+      text,
+      /关闭 SSH 窗口[\s\S]{0,120}continue policy[\s\S]{0,120}(?:Host|后台)/u,
+      `${name} must record that closing the SSH window with continue policy kept the task running on the Host`,
+    );
+    assert.doesNotMatch(
+      text,
+      /`\/disconnect`\s*后继续/u,
+      `${name} must not keep the misleading Owner "/disconnect then continue" wording`,
+    );
+  }
+});
+
 test('0.9.2-rc.1 prerelease notes stay pending and record scope, compatibility, gates and rollback', () => {
   const path = 'docs/release-notes-0.9.2-rc.1.md';
   assert.ok(existsSync(new URL(`../${path}`, import.meta.url)), `${path} must exist`);
@@ -947,7 +1408,7 @@ test('0.9.2-rc.1 prerelease notes stay pending and record scope, compatibility, 
   for (const token of ['0.9.0', '0.9.1-rc.1', '0.9.1-rc.2', '0.9.1-rc.3']) {
     assert.ok(notes.includes(token), `${path} must record historical release ${token}`);
   }
-  assert.ok(notes.includes(UNION), `${path} must carry the exact eight-Host union`);
+  assert.ok(notes.includes(HISTORICAL_8_UNION), `${path} must carry the exact eight-Host union`);
   assert.match(notes, /Windows Server 不在 `0\.9\.2-rc\.1` 支持范围/, `${path} must carry the Windows Server exclusion`);
   assert.match(notes, /npm publish --tag next/, `${path} must name the proposed next channel`);
   assert.match(notes, /`latest` 保持 `0\.9\.1`/, `${path} must keep latest on 0.9.1`);
@@ -1154,4 +1615,78 @@ test('rc.2 notes append a 2026-12-12 closeout without rewriting the frozen histo
   assert.match(closeout, /`next`[^\n]{0,40}`0\.9\.1-rc\.1`/, `${path} must keep next = 0.9.1-rc.1`);
   assert.doesNotMatch(closeout, /本候选[^\n]{0,20}已发布/,
     `${path} must not claim the candidate was published`);
+});
+
+test('0.9.3-rc.2 historical notes stay as preparation records; docs record rc.2 as published and 0.9.3 as the unpublished candidate', () => {
+  const notes = read('docs/release-notes-0.9.3-rc.2.md');
+  assert.match(notes, /^# 0\.9\.3-rc\.2 — 未发布 RC 定向复核修复候选/u, 'rc.2 notes title');
+  assert.match(notes, /NOT_RELEASE \/ NOT_PUBLISHED \/ NOT_MERGED \/ NOT_PRODUCTION/, 'rc.2 notes status boundary');
+  assert.match(notes, /246c211c678fdaf39ff67af538ac111070f12079/, 'rc.2 notes exact baseline');
+  assert.match(notes, /`0\.9\.3-rc\.2` 尚未发布|\*\*未发布\*\*/, 'rc.2 notes mark unpublished');
+  assert.match(notes, /`latest` = `0\.9\.2`/, 'rc.2 notes distinguish published latest');
+  assert.match(notes, /`next` = `0\.9\.3-rc\.1`/, 'rc.2 notes distinguish published next');
+  assert.match(notes, /0\.9\.3-rc\.1[^\n]{0,40}已发布历史预发布/, 'rc.2 notes mark rc.1 published historical');
+  assert.match(notes, /dev\.rc5\.1/, 'rc.2 notes distinguish historical dev.rc5.1 evidence');
+  assert.match(notes, /job\/registered/, 'rc.2 notes record durable job association fix');
+  assert.match(notes, /pathToFileURL|可信 CLI/, 'rc.2 notes record host version trust boundary');
+  assert.match(notes, /NOT_VERIFIED \/ NOT_MEASURED/, 'rc.2 notes keep untested boundary');
+  assert.match(notes, /回退锚点/, 'rc.2 notes record rollback anchor');
+  assert.doesNotMatch(notes, /npm publish[^\n]{0,80}--tag latest/, 'rc.2 notes never propose publishing to latest');
+
+  const zh = read('README.md');
+  const en = read('README.en.md');
+  const windows = read('docs/windows.md');
+  for (const [name, text] of [['README.md', zh], ['README.en.md', en], ['docs/windows.md', windows]]) {
+    assert.ok(text.includes('0.9.3-rc.2'), `${name} must name the published rc.2 historical prerelease`);
+    assert.match(text, /0\.9\.3-rc\.2[^\n]{0,200}(?:已发布|published)/i,
+      `${name} must mark rc.2 as published historical prerelease`);
+    assert.match(text, /0\.9\.3(?!-)[^\n]{0,200}(?:尚未发布|未发布|not published|unpublished)/i,
+      `${name} must mark the 0.9.3 stable candidate unpublished`);
+    assert.ok(text.includes('0.9.3-rc.1'), `${name} must keep rc.1 as published historical candidate`);
+    assert.ok(text.includes('0.9.3-dev.rc5.1'), `${name} must distinguish historical dev.rc5.1 evidence`);
+  }
+  assert.match(read('docs/release.md'), /0\.9\.3-rc\.2 定向复核修复候选冻结/, 'docs/release.md rc.2 entry');
+  assert.match(read('docs/release.md'), /0\.9\.3 正式候选冻结（2026-12-26/, 'docs/release.md 0.9.3 candidate entry');
+  assert.match(read('docs/session-recovery.md'), /0\.9\.3 正式候选（2026-12-26/, 'session-recovery 0.9.3 candidate note');
+  assert.match(read('docs/session-recovery.md'), /0\.9\.3-rc\.2[^\n]{0,200}(?:已发布|published)/i, 'session-recovery rc.2 published note');
+});
+
+test('0.9.3 stable candidate release notes record unpublished identity, exact rc.2 base, rc.2 publication and true boundaries', () => {
+  const path = 'docs/release-notes-0.9.3.md';
+  assert.ok(existsSync(new URL(`../${path}`, import.meta.url)), `${path} must exist`);
+  const notes = read(path);
+
+  assert.match(notes, /^# 0\.9\.3 — 未发布正式候选/u, `${path} must title the 0.9.3 stable candidate`);
+  assert.match(notes, /NOT_PUBLISHED \/ NOT_MERGED \/ NOT_PRODUCTION/, `${path} must carry the unpublished boundary`);
+  assert.match(notes, /4eccccfa73356b821ee59cd7f9e2a3e5342e6eb9/, `${path} must record the exact rc.2 base commit`);
+  assert.match(notes, /3fbfee7017a4152d06e885c49c40826c81ed3644/, `${path} must record the exact rc.2 base tree`);
+  assert.match(notes, /`0\.9\.3` 尚未发布/u, `${path} must mark 0.9.3 unpublished`);
+  assert.match(notes, /`latest` = `0\.9\.2`/u, `${path} must record latest = 0.9.2`);
+  assert.match(notes, /`next` = `0\.9\.3-rc\.2`/u, `${path} must record next = 0.9.3-rc.2`);
+  assert.match(notes, /496010593/u, `${path} must record the rc.2 GitHub release id`);
+  assert.match(notes, /934067801/u, `${path} must record the rc.2 GitHub asset id`);
+  assert.match(notes, /041a3d08b6be5199d16ae8953a289a83e53a2197/u, `${path} must record the rc.2 npm shasum`);
+  assert.match(notes, /319 files/u, `${path} must record the rc.2 file count`);
+  assert.match(notes, /1,875,884/u, `${path} must record the rc.2 byte count`);
+  assert.match(notes, /0\.9\.3-rc\.1[^\n]{0,80}已发布/u, `${path} must mark rc.1 as published historical prerelease`);
+  assert.match(notes, /MITNC-1\.0/u, `${path} must record the MITNC-1.0 license`);
+  assert.ok(notes.includes(LICENSE_SHA256), `${path} must record the LICENSE SHA-256`);
+  assert.ok(notes.includes(UNION), `${path} must carry the exact ten-Host union`);
+  assert.match(notes, /`4\.1\.0 \|\| 4\.2\.0 \|\| 4\.2\.1`/u, `${path} must carry the Cordis peer window`);
+  assert.match(notes, /0\.4\.0-alpha\.1/u, `${path} must record the alpha non-admission boundary`);
+  assert.match(notes, /job\/registered/u, `${path} must record durable job registration evidence`);
+  assert.match(notes, /replay/u, `${path} must record replay`);
+  assert.match(notes, /generic/u, `${path} must record the conservative generic result`);
+  assert.match(notes, /Windows[^\n]{0,80}ConPTY[^\n]{0,80}(?:自动|automated|CI)/i, `${path} must scope Windows ConPTY to automated coverage`);
+  assert.match(notes, /自动 ConPTY|automated ConPTY/i, `${path} must name automated ConPTY coverage`);
+  assert.match(notes, /首存[^\n]{0,120}OPEN/u, `${path} must keep the historical first-save OPEN`);
+  assert.match(notes, /Escape[^\n]{0,120}OPEN/u, `${path} must keep the historical Escape OPEN`);
+  assert.match(notes, /根因[^\n]{0,80}未(?:关闭|修)/u, `${path} must not claim root cause closed`);
+  assert.match(notes, /dev RC\.1[^\n]{0,160}(?:不是|not)[^\n]{0,80}(?:exact )?RC\.2/iu, `${path} must scope human testing to the dev RC.1 entry, not exact RC.2`);
+  assert.match(notes, /真实用户通知[^\n]{0,120}NOT_MEASURED|notification[^\n]{0,120}NOT_MEASURED/iu, `${path} must keep real user notification NOT_MEASURED`);
+  assert.match(notes, /OAuth[^\n]{0,220}(?:本地 mock|local mock)[^\n]{0,160}(?:不是|not)[^\n]{0,80}(?:实际订阅|real subscription)/iu, `${path} must bound the OAuth rc.2 local mock result`);
+  assert.match(notes, /NOT_VERIFIED \/ NOT_MEASURED/u, `${path} must carry the untested boundary`);
+  assert.doesNotMatch(notes, /npm publish[^\n]{0,80}--tag latest/, `${path} must not propose publishing to latest`);
+  assert.doesNotMatch(notes, /releases\/tag\/v0\.9\.3(?![\w.-])/u, `${path} must not claim an unauthorized v0.9.3 release`);
+  assert.doesNotMatch(notes, /dsh-ssh-tui@0\.9\.3(?![\w.-])/u, `${path} must not claim an unauthorized 0.9.3 package release`);
 });
