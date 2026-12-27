@@ -165,10 +165,10 @@ test('npm download caches are keyed per OS, Node, Host and manifest, never node_
   const text = readWorkflow()
   assert.equal(
     (text.match(/NPM_CONFIG_CACHE: \$\{\{ github\.workspace \}\}\/\.npm-cache-tmp/gu) ?? []).length,
-    3,
-    'the Linux, characterization and Windows jobs must all point npm at the workspace cache dir',
+    4,
+    'the Linux, characterization, Windows and RC1 target jobs must all point npm at the workspace cache dir',
   )
-  for (const job of ['test', 'test-windows', 'rc5-characterization']) {
+  for (const job of ['test', 'test-windows', 'rc5-characterization', 'rc1-target']) {
     const blocks = jobStepBlocks(text, job)
     const cache = blocks.find(block => block.includes('uses: actions/cache@v4'))
     assert.ok(cache !== undefined, `${job} must restore an npm download cache`)
@@ -177,7 +177,10 @@ test('npm download caches are keyed per OS, Node, Host and manifest, never node_
     assert.match(cache, /runner\.os/u, `${job}: cache key must include the OS`)
     assert.match(cache, /steps\.node\.outputs\.node-version/u, `${job}: cache key must include the Node version`)
     assert.match(cache, /hashFiles\('package\.json', 'package-lock\.json'\)/u, `${job}: key must include the Host manifest/lockfile hash`)
-    if (job !== 'rc5-characterization') {
+    if (job === 'rc1-target') {
+      assert.match(cache, /dsh-0\.4\.0-rc\.1/u, `${job}: cache key must name the exact RC1 line`)
+      assert.match(cache, /EXPECTED_CANDIDATE_SHA256/u, `${job}: cache key must include the candidate hash`)
+    } else if (job !== 'rc5-characterization') {
       assert.match(cache, /matrix\.dsh/u, `${job}: cache key must include the Host line`)
     } else {
       assert.match(cache, /0\.2\.2-rc\.5\+0\.2\.2-rc\.4/u, 'characterization cache names both exact probe trees')
@@ -299,6 +302,31 @@ test('only the non-default legs rewrite the manifest, and the default one is dec
   const { DEFAULT_LINE } = await import('../scripts/ci-pin-line.mjs')
   assert.equal(guard, DEFAULT_LINE, 'the leg the guard exempts is the line package.json commits')
   assert.ok(lines.includes(DEFAULT_LINE), 'and it has a leg of its own')
+})
+
+test('the rc1-target job covers Linux and Windows with the exact SHA-bound candidate and strict RC1 Host', () => {
+  const text = readWorkflow()
+  assert.ok(jobNames(text).includes('rc1-target'), 'the workflow must keep the targeted RC1 job')
+  const start = text.indexOf('\n  rc1-target:\n')
+  assert.ok(start !== -1, 'the rc1-target job body must exist')
+  const remainder = text.slice(start + 1)
+  const end = remainder.search(/\n  [a-z][a-z0-9-]*:/u)
+  const header = end === -1 ? remainder : remainder.slice(0, end)
+  const blocks = jobStepBlocks(text, 'rc1-target')
+  const job = blocks.join('\n')
+  assert.match(header, /os: \[ubuntu-latest, windows-latest\]/u, 'the RC1 target must use the existing runners')
+  assert.match(header, /EXPECTED_CANDIDATE_SHA256: dd633041600f8d527a39d3628fd088d3f1ffa89b72c109c2ec2590c47b65d724/u,
+    'the exact candidate tarball hash must be pinned')
+  assert.match(header, /matrix\.os/u, 'the target job must actually run both OS legs')
+  assert.doesNotMatch(job, /--force|--legacy-peer-deps/u, 'the target must never bypass strict peers')
+  const pack = job.indexOf('npm pack --json --pack-destination .rc1-candidate')
+  const pin = job.indexOf('ci-pin-line.mjs 0.4.0-rc.1')
+  assert.ok(pack >= 0 && pin > pack,
+    'the exact candidate must be packed before the matrix overlay rewrites the manifest')
+  assert.match(job, /rm -rf node_modules/u, 'the pinned tree must install from scratch')
+  assert.match(job, /packed-unmodified-host\.mjs --tgz "\$CANDIDATE_TGZ" --expected-sha256 "\$EXPECTED_CANDIDATE_SHA256"/u)
+  assert.match(job, /probe-home\.mjs --probe --tarball "\$CANDIDATE_TGZ"/u)
+  assert.match(job, /probe-home\.mjs --probe --script tui-drop-probe\.mjs --tarball "\$CANDIDATE_TGZ"/u)
 })
 
 test('a CRLF checkout parses the same as an LF one', () => {

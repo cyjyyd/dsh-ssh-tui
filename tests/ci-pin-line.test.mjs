@@ -160,6 +160,13 @@ test('the family root pins follow the line, including the launcher-only one', ()
       '@deepseek-ai/cordis-plugin-timer': '1.3.1',
       '@deepseek-ai/cordis-plugin-group': '1.2.1',
     },
+    '0.4.0-rc.1': {
+      '@deepseek-ai/cordis': '4.3.0',
+      '@deepseek-ai/cordis-plugin-include': '1.3.0',
+      '@deepseek-ai/cordis-plugin-loader': '1.3.0',
+      '@deepseek-ai/cordis-plugin-timer': '1.4.0',
+      '@deepseek-ai/cordis-plugin-group': '1.3.0',
+    },
   }
   const pinnedRoots = manifest => Object.fromEntries(Object.entries(manifest.devDependencies)
     .filter(([name]) => name.startsWith('@deepseek-ai/cordis'))

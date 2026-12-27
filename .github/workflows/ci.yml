@@ -396,3 +396,69 @@ jobs:
           if-no-files-found: ignore
           include-hidden-files: true
           retention-days: 7
+  # Targeted exact-candidate RC1 job. The ten-Host matrix above stays unchanged
+  # for the older families; this job verifies the exact 0.4.0-rc.1 artifacts on
+  # Linux and Windows. The candidate tarball is packed from the committed
+  # manifest *before* ci-pin-line rewrites the tree (the overlay's schemastery
+  # dependency is never allowed to become the candidate), bound by SHA-256, and
+  # that same physical tarball is strictly installed and exercised below.
+  rc1-target:
+    name: rc1-target (0.4.0-rc.1, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      NPM_CONFIG_CACHE: ${{ github.workspace }}/.npm-cache-tmp
+      EXPECTED_CANDIDATE_SHA256: dd633041600f8d527a39d3628fd088d3f1ffa89b72c109c2ec2590c47b65d724
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record checkout LICENSE raw bytes
+        shell: bash
+        run: |
+          git ls-files --eol LICENSE
+          node -e "const {createHash}=require('node:crypto'); const {readFileSync}=require('node:fs'); const raw=readFileSync('LICENSE'); if (raw.includes(0x0d)) { console.error('LICENSE checkout contains CR bytes'); process.exit(1) } console.log('LICENSE checkout sha256', createHash('sha256').update(raw).digest('hex'))"
+      - uses: actions/setup-node@v4
+        id: node
+        with:
+          node-version: 24
+      - name: Cache npm downloads (RC1 exact candidate, manifest key)
+        uses: actions/cache@v4
+        with:
+          path: .npm-cache-tmp/_cacache
+          key: npm-${{ runner.os }}-node-${{ steps.node.outputs.node-version }}-dsh-0.4.0-rc.1-${{ env.EXPECTED_CANDIDATE_SHA256 }}-${{ hashFiles('package.json', 'package-lock.json') }}
+      - name: Install committed build pin, pack exact candidate and verify sha256
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          mkdir -p .rc1-candidate
+          npm pack --json --pack-destination .rc1-candidate > .rc1-candidate/pack.json
+          tgz="$(node -e "const p=require('./.rc1-candidate/pack.json'); process.stdout.write(p[0].filename)")"
+          candidate="$PWD/.rc1-candidate/$tgz"
+          test -f "$candidate"
+          echo "CANDIDATE_TGZ=$candidate" >> "$GITHUB_ENV"
+          node -e "const {createHash}=require('node:crypto');const {readFileSync}=require('node:fs');const got=createHash('sha256').update(readFileSync(process.argv[1])).digest('hex');console.log('candidate tgz sha256',got);if(got!==process.env.EXPECTED_CANDIDATE_SHA256){console.error('expected',process.env.EXPECTED_CANDIDATE_SHA256);process.exit(1)}" "$candidate"
+      - name: Pin devDependencies to exact dsh 0.4.0-rc.1 line (strict peers)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf node_modules
+          node scripts/ci-pin-line.mjs 0.4.0-rc.1
+          rm -f package-lock.json
+          npm install --no-audit --no-fund
+          node -e "const fs=require('node:fs');const path=require('node:path');const read=p=>JSON.parse(fs.readFileSync(p,'utf8'));const base='node_modules/@deepseek-ai';const host=read(path.join(base,'dsh/package.json'));const cordis=read(path.join(base,'cordis/package.json'));const schemastery=read(path.join(base,'schemastery/package.json'));const cosmokit=read(path.join(base,'cosmokit/package.json'));if(host.version!=='0.4.0-rc.1'||cordis.version!=='4.3.0'||schemastery.version!=='3.21.0'||cosmokit.version!=='1.11.0'){console.error({host:host.version,cordis:cordis.version,schemastery:schemastery.version,cosmokit:cosmokit.version});process.exit(1)}console.log('strict RC1 Host identity',{host:host.version,cordis:cordis.version,schemastery:schemastery.version,cosmokit:cosmokit.version})"
+      - run: npx tsc -p tsconfig.json --noEmit
+      - run: node --test --test-concurrency=1 "tests/*.test.mjs"
+      - name: Install pnpm@11.21.0 for dsh plugin add
+        run: npm install -g pnpm@11.21.0 --no-audit --no-fund
+      - name: Strict install exact candidate pack against RC1 Host
+        shell: bash
+        run: node scripts/packed-unmodified-host.mjs --tgz "$CANDIDATE_TGZ" --expected-sha256 "$EXPECTED_CANDIDATE_SHA256" --json
+      - name: Real packed TUI boot and teardown probe (exact candidate)
+        shell: bash
+        run: node scripts/probe-home.mjs --probe --tarball "$CANDIDATE_TGZ"
+      - name: Real packed drop, reconnect, resume and teardown probe (exact candidate)
+        shell: bash
+        run: node scripts/probe-home.mjs --probe --script tui-drop-probe.mjs --tarball "$CANDIDATE_TGZ"

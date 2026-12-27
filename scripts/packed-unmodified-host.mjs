@@ -13,10 +13,11 @@
  *   node scripts/packed-unmodified-host.mjs --json
  */
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { inspectTarball } from './artifact-smoke.mjs'
 
@@ -102,14 +103,28 @@ export function findCordisCopies(root) {
   return [...unique.values()]
 }
 
+function argValue(argv, name) {
+  const index = argv.indexOf(name)
+  return index === -1 ? undefined : argv[index + 1]
+}
+
 async function main(argv) {
   const json = argv.includes('--json')
   const problems = []
   const check = (condition, message) => { if (!condition) problems.push(message) }
-  const packed = packUnmodified()
+  const tgzArg = argValue(argv, '--tgz')
+  const expectedSha = argValue(argv, '--expected-sha256')
+  const packed = tgzArg === undefined
+    ? { ...packUnmodified(), source: 'pack' }
+    : { tgz: resolve(tgzArg), packDir: null, report: inspectTarball(resolve(tgzArg)), source: 'supplied' }
   const committed = JSON.parse(committedManifest())
   const hostVersion = JSON.parse(readFileSync(require.resolve('@deepseek-ai/dsh/package.json'), 'utf8')).version
   const hostCordis = JSON.parse(readFileSync(require.resolve('@deepseek-ai/cordis/package.json'), 'utf8')).version
+  const tgzSha256 = createHash('sha256').update(readFileSync(packed.tgz)).digest('hex')
+  check(
+    expectedSha === undefined || tgzSha256 === expectedSha,
+    `candidate tarball sha256 ${tgzSha256} != expected ${expectedSha ?? '(not supplied)'}`,
+  )
 
   check(packed.report.problems.length === 0, `tarball manifest: ${packed.report.problems.join('; ')}`)
   check(
@@ -150,10 +165,22 @@ async function main(argv) {
         'the committed peer must admit Cordis 4.2.1',
       )
     }
+    if (hostVersion === '0.4.0-rc.1') {
+      check(hostCordis === '4.3.0', `${hostVersion} must resolve Cordis 4.3.0, got ${hostCordis}`)
+      check(
+        String(committed.peerDependencies['@deepseek-ai/cordis']).split('||').map(part => part.trim()).includes('4.3.0'),
+        'the committed peer must admit Cordis 4.3.0',
+      )
+    }
 
     const summary = {
       hostVersion,
       hostCordis,
+      tgz: packed.tgz,
+      tgzSource: packed.source,
+      tgzSha256,
+      expectedTgzSha256: expectedSha ?? null,
+      packedFiles: packed.report.files?.length ?? null,
       packedPeer: packed.report.packed.peerDependencies?.['@deepseek-ai/cordis'] ?? null,
       packedLicenseSha256: packed.report.licenseSha256 ?? null,
       cordisCopies: copies,
@@ -168,7 +195,7 @@ async function main(argv) {
     }
   } finally {
     rmSync(home, { recursive: true, force: true, maxRetries: 3 })
-    rmSync(packed.packDir, { recursive: true, force: true, maxRetries: 3 })
+    if (packed.packDir !== null) rmSync(packed.packDir, { recursive: true, force: true, maxRetries: 3 })
   }
 
   if (problems.length > 0) {
