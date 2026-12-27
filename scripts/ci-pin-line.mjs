@@ -103,6 +103,18 @@ const RC030_RC5_LINE_ROOTS = {
   '@deepseek-ai/cordis-plugin-timer': '1.3.1',
   '@deepseek-ai/cordis-plugin-group': '1.2.1',
 }
+/**
+ * RC1's published roots: `@deepseek-ai/dsh@0.4.0-rc.1` asks for Cordis `~4.3.0`,
+ * plugin include/loader/group `~1.3.0`, timer `~1.4.0`, and schemastery
+ * `~3.21.0`. These values are read from the published Host tree, not guessed.
+ */
+const RC040_LINE_ROOTS = {
+  '@deepseek-ai/cordis': '4.3.0',
+  '@deepseek-ai/cordis-plugin-include': '1.3.0',
+  '@deepseek-ai/cordis-plugin-loader': '1.3.0',
+  '@deepseek-ai/cordis-plugin-timer': '1.4.0',
+  '@deepseek-ai/cordis-plugin-group': '1.3.0',
+}
 /** The presets split: the plural has no release on this line at all. */
 const NEW_LINE_PRESETS = ['@deepseek-ai/dsh-agent-preset', '@deepseek-ai/dsh-agent-preset-registry']
 
@@ -204,6 +216,17 @@ export const LINES = {
     presets: NEW_LINE_PRESETS,
     overrides: true,
     schemastery: '3.20.1',
+    dropDev: ['@deepseek-ai/dsh-invariants'],
+  },
+  // 0.4.0-rc.1 is the exact metadata candidate target. It moves the family to
+  // Cordis 4.3.0 / plugin include+loader+group 1.3.0 / timer 1.4.0 and
+  // schemastery 3.21.0. The test-only pins still resolve from the published
+  // family; a matrix overlay must never be packed as the exact candidate.
+  '0.4.0-rc.1': {
+    roots: RC040_LINE_ROOTS,
+    presets: NEW_LINE_PRESETS,
+    overrides: true,
+    schemastery: '3.21.0',
     dropDev: ['@deepseek-ai/dsh-invariants'],
   },
 }
