@@ -11,9 +11,10 @@
  *
  * A line needs more than a version substitution, which is why this is a table:
  *  - the family's own root pins move between lines and are not derivable from the
- *    family version: 0.2.2 shares one set (cordis 4.1, plugins 1.1, timer 1.2)
- *    and 0.3.0 moved to cordis 4.2, plugins 1.2 and timer 1.3 — read from each
- *    line's published `dsh-app-boot` / `dsh-hmr` peers, never guessed;
+ *    family version: 0.3.0 rc.1/rc.2 use cordis 4.2.0 / plugins 1.2.0 / timer
+ *    1.3.0, rc.3/rc.4/rc.5 use cordis 4.2.1 / plugins 1.2.1 / timer 1.3.1, and
+ *    0.4.0-rc.1 moves to cordis 4.3.0 / plugins 1.3.0 / timer 1.4.0 — read from
+ *    each line's published `dsh-app-boot` / `dsh-hmr` peers, never guessed;
  *  - every line needs the whole family on one version: a root spec that floats
  *    resolves above the family's exact peer and the install dies with ERESOLVE;
  *  - 0.1.7 additionally needs `overrides`, because the published ranges still
@@ -35,18 +36,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 
-/**
- * The 0.2.2 rc.1 line's Cordis 4.1 / loader 1.1 / timer 1.2 roots. rc.2 through
- * rc.5 share them: each was checked against its published `dsh-app-boot` peers
- * and the exact single-family tree, not inferred from the generation.
- */
-const RC022_LINE_ROOTS = {
-  '@deepseek-ai/cordis': '4.1.0',
-  '@deepseek-ai/cordis-plugin-include': '1.1.0',
-  '@deepseek-ai/cordis-plugin-loader': '1.1.0',
-  '@deepseek-ai/cordis-plugin-timer': '1.2.0',
-  '@deepseek-ai/cordis-plugin-group': '1.1.0',
-}
 /**
  * The 0.3.0 rc.1 / rc.2 line's Cordis 4.2 / plugin 1.2 roots, read from the
  * published peers (`dsh-app-boot@0.3.0-rc.1` and rc.2 ask `~4.2.0` / `~1.2.0` for
@@ -119,60 +108,16 @@ const RC040_LINE_ROOTS = {
 const NEW_LINE_PRESETS = ['@deepseek-ai/dsh-agent-preset', '@deepseek-ai/dsh-agent-preset-registry']
 
 export const LINES = {
-  // The 0.2.2 rc.5 line is what this checkout commits and develops against: it is
-  // upstream's `latest`, and it is the line whose full probe set (including the
-  // Windows ConPTY legs) the rc.2 candidate proved. The 0.3.0 rc.1 line is
-  // declared and has legs of its own, but it is not the default: upstream moved a
-  // minor and removed its declarative agent list, so committing the lock to it
-  // would hand every `npm install` of this tree a host whose removal paths this
-  // plugin only reaches through its own `ctx.agents` calls.
+  // The 0.2.2 rc.1..rc.5 line is retired from this 0.9.4-rc.1 candidate: it is
+  // no longer a positive target, has no matrix legs, and its `dshReleases`
+  // entries stay explicitly `incompatible`. The table keeps only the six
+  // retained Host lines (0.3.0 rc.1..rc.5 and 0.4.0-rc.1).
   //
-  // The 0.2.0 and 0.2.1 lines are gone from this table (0.9.1-rc.3 dropped them).
-  // Their `dshReleases` entries say `incompatible` rather than disappearing, so a
-  // user still on them sees a refusal instead of silence — the same shape the
-  // 0.1.7 line already had.
-  '0.2.2-rc.5': {
-    roots: RC022_LINE_ROOTS,
-    presets: NEW_LINE_PRESETS,
-    overrides: true,
-    schemastery: '3.19.0',
-    dropDev: ['@deepseek-ai/dsh-invariants'],
-  },
-  '0.2.2-rc.4': {
-    roots: RC022_LINE_ROOTS,
-    presets: NEW_LINE_PRESETS,
-    overrides: true,
-    schemastery: '3.19.0',
-    dropDev: ['@deepseek-ai/dsh-invariants'],
-  },
-  // rc.4 (#76) and rc.5 (#74) share the rc.1/rc.2/rc.3 strict-install roots —
-  // each was checked against its published `dsh-app-boot` peers and the exact
-  // single-family tree, not inferred from the generation. The separate
-  // `rc5-characterization` job covers the rc.5 synthetic search/refusal
-  // behaviour; these entries only make the real Host legs installable.
-  '0.2.2-rc.3': {
-    roots: RC022_LINE_ROOTS,
-    presets: NEW_LINE_PRESETS,
-    overrides: true,
-    schemastery: '3.19.0',
-    dropDev: ['@deepseek-ai/dsh-invariants'],
-  },
-  '0.2.2-rc.2': {
-    roots: RC022_LINE_ROOTS,
-    presets: NEW_LINE_PRESETS,
-    overrides: true,
-    schemastery: '3.19.0',
-    dropDev: ['@deepseek-ai/dsh-invariants'],
-  },
-  '0.2.2-rc.1': {
-    roots: RC022_LINE_ROOTS,
-    presets: NEW_LINE_PRESETS,
-    overrides: true,
-    schemastery: '3.19.0',
-    dropDev: ['@deepseek-ai/dsh-invariants'],
-  },
-  // The newest upstream line, and the one this candidate adds. It has no
-  // `dsh-invariants` release either, and it moved `schemastery` to 3.20.
+  // The 0.2.0 and 0.2.1 lines are gone from this table too (0.9.1-rc.3 dropped
+  // them). Their `dshReleases` entries say `incompatible` rather than
+  // disappearing, so a user still on them sees a refusal instead of silence.
+  // The 0.2.2 rc.1..rc.5 entries are now in the same retired shape below.
+  // 0.3.0-rc.1 / rc.2 moved `schemastery` to 3.20.x.
   '0.3.0-rc.1': {
     roots: RC030_LINE_ROOTS,
     presets: NEW_LINE_PRESETS,
@@ -208,9 +153,9 @@ export const LINES = {
     schemastery: '3.20.1',
     dropDev: ['@deepseek-ai/dsh-invariants'],
   },
-  // rc.5 is the targeted compatibility candidate. It made PowerShell's
-  // `description` optional and keeps the same published Cordis / plugin /
-  // timer / schemastery floors as rc.4.
+  // rc.5 is the default development line of this candidate and the targeted
+  // compatibility target. It made PowerShell's `description` optional and keeps
+  // the same published Cordis / plugin / timer / schemastery floors as rc.4.
   '0.3.0-rc.5': {
     roots: RC030_RC5_LINE_ROOTS,
     presets: NEW_LINE_PRESETS,
@@ -244,7 +189,7 @@ const ALL_PRESETS = [...new Set(Object.values(LINES).flatMap(line => line.preset
  * manifest on one line installed by a leg that rewrites to another is how a
  * green run stops meaning anything.
  */
-export const DEFAULT_LINE = '0.2.2-rc.5'
+export const DEFAULT_LINE = '0.3.0-rc.5'
 
 /** `@deepseek-ai/dsh` itself, or a package of the family. */
 export function isFamilyPackage(name) {

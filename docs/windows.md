@@ -10,12 +10,22 @@
 推荐走 npm，Windows 和 Linux 是同一条命令，不需要仓库、也不需要 bash：
 
 ```powershell
-node --version                    # 需要 >= 24.9.0；Host 0.2.2-rc.5 的 engines 也是 >=24.9.0
-npm i -g @deepseek-ai/dsh@0.2.2-rc.5
-dsh --version                     # 应输出 0.2.2-rc.5
-dsh plugin --profile tui add dsh-ssh-tui@0.9.2
+node --version                    # 需要 >= 24.9.0；Host 0.3.0-rc.5 的 engines 是 ^24.22.3 || >=26.13.1
+npm i -g @deepseek-ai/dsh@0.3.0-rc.5
+dsh --version                     # 应输出 0.3.0-rc.5
+dsh plugin --profile tui add dsh-ssh-tui@0.9.3
 dsh --profile tui
 ```
+
+> **0.9.4-rc.1 精简候选状态（2026-12-27，`RELAY-094RC1-LEGACY-SUNSET-CANDIDATE-01`，未发布 prerelease）**：
+> 本独立候选（基于 PR #143 exact head `998a147`，新 Draft PR / 独立 branch，不改 PR #143 与原物理候选）
+> 的 package identity 为 `0.9.4-rc.1`（**prerelease 非 Stable**；不 tag / 不 Release / 不 npm publish /
+> 不改 dist-tag / 不合并 main / 不切生产）。已发布 Stable 仍是 `0.9.3`（2026-12-26；`latest` = `0.9.3`、
+> `next` = `0.9.3-rc.2`）。本候选保留支持 `0.3.0-rc.1`..`0.3.0-rc.5` 与 `0.4.0-rc.1`（Linux 与 Windows
+> ConPTY 各 5 条 0.3.0 matrix leg + `rc1-target` 双端），**退役 `0.2.2-rc.1`..`0.2.2-rc.5`**：
+> `dshReleases` 明确 `incompatible`，移出兼容范围/15 个 peer/CI 矩阵；`0.2.2` 用户继续显式固定已发布
+> `dsh-ssh-tui@0.9.3`（不承诺维护/安全更新）；不动 registry、不 deprecate。`0.2.2` 退役不是 bug 修复，
+> 旧 first-save 风险仍 OPEN。下方 0.9.3 候选与历史 rc 准备记录原样保留为历史。
 
 > **0.9.3 正式候选（2026-12-26，`RELAY-093-STABLE-FREEZE-01`，未发布正式候选）**：
 > 本隔离分支 `release/relay-0.9.3` 的 tracked package identity 为 `0.9.3`（基于 exact RC.2
@@ -39,11 +49,11 @@ dsh --profile tui
 
 `0.9.2` 是 2026-12-21 发布的当前 Stable（八条精确 Host）；`0.2.2-rc.5` + `0.9.2` 是一个已知的精确组合。不要省略 Host 版本：更新的 0.2.3 alpha 或九条 pin 之外的 Host 是 **NOT_ADMITTED**（已发布 `0.9.2` 仍为八条），不要用 `--force` / `--legacy-peer-deps` 绕过 peer 解析。历史 `0.9.3-rc.1` 准备记录（PR #138 分支，未发布预发布候选，声明窗口曾新增第 9 条 `0.3.0-rc.4` 并增加 Linux/Windows ConPTY leg）：**tracked package identity 为 `0.9.3-rc.1`（已发布历史预发布候选；此前未发布开发候选身份 `0.9.3` 从未发布；不创建 tag/GitHub Release/npm 版本，不改 dist-tag；2026-12-23 实测 `latest` = `next` = `0.9.2`，2026-12-24 实测 `latest` = `0.9.2`、`next` = `0.9.3-rc.1`，`0.9.3-rc.1` 已作为历史预发布保留；2026-12-21 历史读回为 `latest` = `0.9.2`、`next` = `0.9.2-rc.1`；2026-12-23 实测 `0.9.3-rc.1` 尚未发布（registry E404）；若经 Owner 另行批准发布，拟将 `0.9.3-rc.1` 只发布到 `next`，`latest` 保留 `0.9.2`）**。`0.9.1` 是上一 Stable（2026-12-15，六条精确 Host，历史版本），`0.9.0` 是更早 Stable（九条 Host，历史版本）；`0.9.1-rc.1` / `rc.2` / `rc.3` 与 `0.9.2-rc.1` 是已发布预发布历史（`0.9.2-rc.1` 于 2026-12-20 发布为 GitHub Pre-release + npm `next`，2026-12-21 历史读回 `latest` = `0.9.2`、`next` = `0.9.2-rc.1`；2026-12-23 实测两者均为 `0.9.2`）；此前未发布的开发候选 `0.9.2` 身份从未发布，旧 Windows 手工测试候选 tarball 保持历史。当前 Stable 声明八条精确 Host、rc.1 候选曾声明九条精确 Host、本 rc.2 定向候选声明十条精确 Host，旧 Windows 手工安装卡见 [windows-0.9.2-test-card.md](windows-0.9.2-test-card.md)（历史 RC 的手工步骤；真机 Windows 结果待验证，本轮不重测）。精确候选冻结/验证证据与真人 Windows Terminal SSH 长任务验收清单见 `.dispatch/RELAY-093-F4-F5-REPORT.md`、`.dispatch/RELAY-093-RC1-PREP-01-REPORT.md` 与 PR #138。
 
-精确回退示例（仍留在 0.9.2 的八条已准入 Host 内）：
+历史回退示例（0.9.2 八条已准入 Host；0.9.4-rc.1 起 0.2.2 已退役，六条 retained Host 见 README）：
 
 ```powershell
-npm i -g @deepseek-ai/dsh@0.2.2-rc.3
-dsh plugin --profile tui add dsh-ssh-tui@0.9.2
+npm i -g @deepseek-ai/dsh@0.3.0-rc.3
+dsh plugin --profile tui add dsh-ssh-tui@0.9.3
 dsh --profile tui
 ```
 
@@ -71,7 +81,7 @@ node scripts/verify.mjs           # 检查组合是否生效
 | 你看到的 | 含义 | 怎么办 |
 |---|---|---|
 | `both stdin and stdout must be TTYs` | 没有分配到终端 | 在 Windows Terminal / PowerShell 窗口里启动，不要用管道或后台任务 |
-| `'dsh' not found on PATH` | CLI 没装上 | `npm i -g @deepseek-ai/dsh@0.2.2-rc.5`，新开一个窗口再试 |
+| `'dsh' not found on PATH` | CLI 没装上 | `npm i -g @deepseek-ai/dsh@0.3.0-rc.5`，新开一个窗口再试 |
 | `host display socket did not appear` | 显示通道没建起来 | 先升级：`dsh plugin --profile tui add dsh-ssh-tui@0.9.2`。仍失败就贴 `/diag` 提 issue |
 | 应用内更新报 `spawn dsh ENOENT` | 旧版本直接 `spawn dsh`，而 Windows 上装的是 `dsh.cmd` 垫片 | 在命令行跑一次同样的升级，之后应用内更新就正常 |
 | 完全没有颜色，只有黑白 | 旧版本把「没设 TERM」当成没有终端 | `set DSH_TUI_COLOR_DEPTH=8`（或 `256` / `truecolor`），`/diag` 的「配色」一行能看到判定 |
@@ -226,7 +236,7 @@ NOT_MEASURED**，本轮不重测 Windows。
 
    ```bash
    node --version                             # 需要 >= 24.9.0
-   dsh --version                              # 必须是九条精确 Host 之一（默认 0.2.2-rc.5）
+   dsh --version                              # 必须是六条 retained 精确 Host 之一（默认 0.3.0-rc.5）
    sha256sum ./dsh-ssh-tui-0.9.3-rc.1.tgz     # 应与本次 RC 交付报告记录的 SHA-256 一致
    export DSH_HOME="$HOME/.dsh-093rc1-win-test"
    dsh plugin --profile tui add ./dsh-ssh-tui-0.9.3-rc.1.tgz

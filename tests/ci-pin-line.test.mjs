@@ -81,50 +81,13 @@ test('the family root pins follow the line, including the launcher-only one', ()
   // These are not imported by the plugin: they are pinned so npm cannot pick a
   // version whose peer range fights the pinned cordis. Each generation moves all
   // five together, and the values come from that line's published `dsh-app-boot`
-  // / `dsh-hmr` peers rather than from a guess. 0.9.1-rc.3 dropped the 0.2.0 and
-  // 0.2.1 lines and added 0.3.0-rc.1 / rc.2, which moved cordis to 4.2, the
-  // plugins to 1.2 and the timer to 1.3. rc.3 moved the patch floors again
+  // / `dsh-hmr` peers rather than from a guess. This 0.9.4-rc.1 candidate retires
+  // the 0.2.2 rc.1..rc.5 line (it used cordis 4.1.0 / plugins 1.1.0 / timer 1.2.0)
+  // and keeps the 0.3.0 rcs plus the exact 0.4.0-rc.1 target. 0.3.0-rc.1 / rc.2 use
+  // cordis 4.2.0, plugins 1.2.0 and timer 1.3.0; rc.3 moved the patch floors
   // (cordis 4.2.1, plugins 1.2.1, timer 1.3.1), read from its own peers; rc.4
-  // keeps those floors, confirmed from rc.4's own published metadata.
+  // and rc.5 keep those floors, confirmed from their own published metadata.
   const roots = {
-    '0.2.2-rc.1': {
-      '@deepseek-ai/cordis': '4.1.0',
-      '@deepseek-ai/cordis-plugin-include': '1.1.0',
-      '@deepseek-ai/cordis-plugin-loader': '1.1.0',
-      '@deepseek-ai/cordis-plugin-timer': '1.2.0',
-      '@deepseek-ai/cordis-plugin-group': '1.1.0',
-    },
-    '0.2.2-rc.2': {
-      '@deepseek-ai/cordis': '4.1.0',
-      '@deepseek-ai/cordis-plugin-include': '1.1.0',
-      '@deepseek-ai/cordis-plugin-loader': '1.1.0',
-      '@deepseek-ai/cordis-plugin-timer': '1.2.0',
-      '@deepseek-ai/cordis-plugin-group': '1.1.0',
-    },
-    '0.2.2-rc.3': {
-      '@deepseek-ai/cordis': '4.1.0',
-      '@deepseek-ai/cordis-plugin-include': '1.1.0',
-      '@deepseek-ai/cordis-plugin-loader': '1.1.0',
-      '@deepseek-ai/cordis-plugin-timer': '1.2.0',
-      '@deepseek-ai/cordis-plugin-group': '1.1.0',
-    },
-    // rc.4 (#76) and rc.5 (#74) share the same exact strict-install roots as
-    // rc.1/rc.2/rc.3: each was checked against its published `dsh-app-boot`
-    // peers and the resulting single-family tree, not copied by generation.
-    '0.2.2-rc.4': {
-      '@deepseek-ai/cordis': '4.1.0',
-      '@deepseek-ai/cordis-plugin-include': '1.1.0',
-      '@deepseek-ai/cordis-plugin-loader': '1.1.0',
-      '@deepseek-ai/cordis-plugin-timer': '1.2.0',
-      '@deepseek-ai/cordis-plugin-group': '1.1.0',
-    },
-    '0.2.2-rc.5': {
-      '@deepseek-ai/cordis': '4.1.0',
-      '@deepseek-ai/cordis-plugin-include': '1.1.0',
-      '@deepseek-ai/cordis-plugin-loader': '1.1.0',
-      '@deepseek-ai/cordis-plugin-timer': '1.2.0',
-      '@deepseek-ai/cordis-plugin-group': '1.1.0',
-    },
     '0.3.0-rc.1': {
       '@deepseek-ai/cordis': '4.2.0',
       '@deepseek-ai/cordis-plugin-include': '1.2.0',

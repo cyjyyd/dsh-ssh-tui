@@ -12,6 +12,38 @@
 
 ---
 
+## 0.9.4-rc.1 — 未发布预发布候选（2026-12-27，`RELAY-094RC1-LEGACY-SUNSET-CANDIDATE-01`）
+
+> 本分支是 **未发布** 的 **prerelease 候选** `0.9.4-rc.1`（**prerelease 非 Stable**；package identity
+> `0.9.4-rc.1`；基于 PR #143 exact head `998a147d…` 新建独立 branch 与 Draft PR，base `main` `5809504a…`；
+> 不覆盖/不重写 PR #143，不合并/不 tag/不 Release/不 npm publish/不改 dist-tag/不转 ready/不切生产；
+> 正式候选冻结或 prerelease 发布由 Owner 另行裁决）。前一 Stable `0.9.3`（2026-12-26；`latest` = `0.9.3`、
+> `next` = `0.9.3-rc.2`）与原完整 0.9.4 候选（PR #143）、旧包、历史失败证据原样保留；registry 不改、不 deprecate。
+> 若未来获 Owner 另行批准发布本 prerelease，只发布到 `next`，`latest` 保持 `0.9.3`；本单无发布授权。
+
+### Removed
+
+- **退役 `0.2.2-rc.1..5` 正向支持**：从 `dsh.compatibility.dsh`、全部 15 个 `@deepseek-ai/dsh-*` peer 窗口与
+  Linux/Windows CI 正向矩阵摘除；`dshReleases` 中 `0.2.2-rc.1`..`0.2.2-rc.5` 保留显式 `incompatible`（不沉默接受）。
+  5 个退役 RC 仅做兼容性负向准入（不使用 force/legacy，不跑退役 Host 完整生命周期/首存诊断）。`0.2.2` 用户继续
+  显式固定已发布 `dsh-ssh-tui@0.9.3`（不承诺维护/安全更新）。**不是 bug 修复；旧 first-save 风险仍 OPEN**。
+
+### Changed
+
+- **保留支持**：`0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3`、`0.3.0-rc.4`、`0.3.0-rc.5` 与精确 `0.4.0-rc.1`
+  全部保留（六条精确并集与 `dshReleases` `compatible`）；根 peer `@deepseek-ai/cordis` 为
+  `4.2.0 || 4.2.1 || 4.3.0`（按 0.3.0-rc.1/rc.2 的 `4.2.0`、rc.3/rc.4/rc.5 的 `4.2.1` 与 `0.4.0-rc.1` 的
+  `4.3.0` 保留；仅 0.2.2 专用的 `4.1.0` 移出）。
+- **版本与默认开发线**：`package.json` / `package-lock.json` 根版本统一为 `0.9.4-rc.1`；默认开发线由
+  `0.2.2-rc.5` 调整为 `0.3.0-rc.5`（默认 Linux leg 继续跑全量探针；Windows ConPTY 覆盖 0.3.0-rc.1..rc.5 五条，
+  精确 `0.4.0-rc.1` 由 Linux+Windows `rc1-target` 覆盖；CI 23→13 leg，保留 characterization 与 target 门禁）。
+- **严格安装验证器**：保持在 PR #143 head `998a147` 的 fail-closed 行为（同一 normalized tgz、expected SHA
+  fail-closed、真实安装 identity 与全文件 hash、单 Cordis、Host identity、profile 隔离/dump-config），仅把
+  exact candidate SHA pin 更新为新候选物理包 SHA-256 并扩展到六个 retained Host 双端。
+- **文档**：README 中英同步 prerelease 非 Stable、0.2.2 退役与 `dsh-ssh-tui@0.9.3` 固定指引、六条 retained
+  并集与五条 0.3.0 CI 矩阵；历史 0.9.2/0.9.3 读回、旧 release notes 与旧失败记录保留为历史。产品 `src/` / `lib/`
+  运行时代码不改（除必要 metadata/docs 外与 Stable 0.9.3 及原完整 0.9.4 逐字节一致）。
+
 ## 0.9.4 — 未发布兼容候选（2026-12-27，`DSH-040RC1-DUAL-METADATA-CANDIDATE-01`）
 
 > 本分支为 **未发布** 的元数据兼容候选 `0.9.4`（Draft PR，base `main` `5809504a…`；不合并/不 tag/

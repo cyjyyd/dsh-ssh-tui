@@ -115,7 +115,7 @@ test('validateCandidatePath rejects a symlink even when it points at a regular f
 })
 
 test('expectedShaProblem fails closed on missing, empty, malformed and mismatched SHA-256', () => {
-  const good = 'dd633041600f8d527a39d3628fd088d3f1ffa89b72c109c2ec2590c47b65d724'
+  const good = 'fbeffef04e9c6de3500abc6a6141f7de92c6e6d4c29f3ae6d2c1da1607cdfda5'
   assert.equal(expectedShaProblem(good, good), null)
   assert.match(expectedShaProblem(good, undefined), /non-empty/u)
   assert.match(expectedShaProblem(good, ''), /non-empty/u)
