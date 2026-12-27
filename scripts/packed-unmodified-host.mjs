@@ -115,7 +115,10 @@ async function main(argv) {
   const tgzArg = argValue(argv, '--tgz')
   const expectedSha = argValue(argv, '--expected-sha256')
   const packed = tgzArg === undefined
-    ? { ...packUnmodified(), source: 'pack' }
+    ? (() => {
+        const built = packUnmodified()
+        return { tgz: built.tarball, packDir: built.packDir, report: built.report, source: 'pack' }
+      })()
     : { tgz: resolve(tgzArg), packDir: null, report: inspectTarball(resolve(tgzArg)), source: 'supplied' }
   const committed = JSON.parse(committedManifest())
   const hostVersion = JSON.parse(readFileSync(require.resolve('@deepseek-ai/dsh/package.json'), 'utf8')).version
