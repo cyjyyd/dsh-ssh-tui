@@ -49,26 +49,24 @@ const RELEASE = Object.freeze({
   rc1Date: '2026-12-07',
   latestAtRc1Readback: '0.9.0',
   nextAtRc1Readback: '0.9.1-rc.1',
-  exactHostExample: '0.2.2-rc.5',
-  fallbackHostExample: '0.2.2-rc.3',
+  exactHostExample: '0.3.0-rc.5',
+  fallbackHostExample: '0.3.0-rc.3',
+  quickstartPlugin: '0.9.3',
   nodeFloor: '24.9.0',
 });
 
 // The 0.9.2 stable published eight Hosts (0.9.1-rc.3 dropped 0.2.0 / 0.2.1
-// and added 0.3.0-rc.1; 0.9.2 added rc.2 / rc.3). This 0.9.3 development branch
-// adds 0.3.0-rc.4 and 0.3.0-rc.5 as the ninth/tenth declared Hosts; the published 0.9.2 scope stays
-// historical at eight.
+// and added 0.3.0-rc.1; 0.9.2 added rc.2 / rc.3). The 0.9.4-rc.1 candidate
+// retires the 0.2.2 rc.1..rc.5 line and retains exactly the six Hosts below:
+// 0.3.0-rc.1..rc.5 and the exact 0.4.0-rc.1 target. The published 0.9.2 scope
+// stays historical at eight.
 const HOSTS = Object.freeze([
-  '0.2.2-rc.1',
-  '0.2.2-rc.2',
-  '0.2.2-rc.3',
-  '0.2.2-rc.4',
-  '0.2.2-rc.5',
   '0.3.0-rc.1',
   '0.3.0-rc.2',
   '0.3.0-rc.3',
   '0.3.0-rc.4',
   '0.3.0-rc.5',
+  '0.4.0-rc.1',
 ]);
 const UNION = HOSTS.join(' || ');
 
@@ -90,9 +88,9 @@ const UNAUTHORIZED_RELEASE_CLAIMS = Object.freeze([
   /releases\/tag\/v0\.9\.2-rc\.2(?![\w.-])/u,
   /dsh-ssh-tui@0\.9\.2-rc\.2(?![\w.-])/u,
   /(?<![\w.-])v0\.9\.2-rc\.2(?![\w.-])/u,
-  /releases\/tag\/v0\.9\.3(?![\w.-])/u,
-  /dsh-ssh-tui@0\.9\.3(?![\w.-])/u,
-  /(?<![\w.-])v0\.9\.3(?![\w.-])/u,
+  /releases\/tag\/v0\.9\.4(?![\w.-])/u,
+  /dsh-ssh-tui@0\.9\.4(?![\w.-])/u,
+  /(?<![\w.-])v0\.9\.4(?![\w.-])/u,
 ]);
 
 function assertNoUnauthorizedReleaseClaims(name, text) {
@@ -509,8 +507,8 @@ function assertPinnedQuickstart(name, text) {
     `${name} quickstart must check the installed Host version before adding the Relay`,
   );
   assert.ok(
-    fence.includes(`dsh plugin --profile tui add dsh-ssh-tui@${RELEASE.version}`),
-    `${name} quickstart must install the exact published Relay ${RELEASE.version}`,
+    fence.includes(`dsh plugin --profile tui add dsh-ssh-tui@${RELEASE.quickstartPlugin}`),
+    `${name} quickstart must install the exact published Relay ${RELEASE.quickstartPlugin}`,
   );
   assert.match(
     fence,
@@ -628,6 +626,7 @@ test('release-claim oracle accepts the published RCs and rejects unpublished ver
     'Install dsh-ssh-tui@0.9.2-rc.1 from next; latest = 0.9.2.',
     'Published stable: [v0.9.2](https://example.invalid/releases/tag/v0.9.2); latest = 0.9.2, next = 0.9.2-rc.1.',
     'Published 0.9.3 prereleases: [v0.9.3-rc.1](https://example.invalid/releases/tag/v0.9.3-rc.1) / [v0.9.3-rc.2](https://example.invalid/releases/tag/v0.9.3-rc.2); install dsh-ssh-tui@0.9.3-rc.2 from next.',
+    'Published stable: [v0.9.3](https://example.invalid/releases/tag/v0.9.3); latest = 0.9.3, next = 0.9.3-rc.2.',
   ].join('\n');
   assert.doesNotThrow(
     () => assertNoUnauthorizedReleaseClaims('published-rcs-fixture', published),
@@ -640,9 +639,9 @@ test('release-claim oracle accepts the published RCs and rejects unpublished ver
     ['rc2-tag', 'see releases/tag/v0.9.2-rc.2'],
     ['rc2-short-tag', 'see v0.9.2-rc.2'],
     ['rc2-install', 'install dsh-ssh-tui@0.9.2-rc.2'],
-    ['next-line-tag', 'see releases/tag/v0.9.3'],
-    ['next-line-short-tag', 'see v0.9.3'],
-    ['next-line-install', 'install dsh-ssh-tui@0.9.3'],
+    ['next-line-tag', 'see releases/tag/v0.9.4'],
+    ['next-line-short-tag', 'see v0.9.4'],
+    ['next-line-install', 'install dsh-ssh-tui@0.9.4'],
   ]) {
     assert.throws(
       () => assertNoUnauthorizedReleaseClaims(`${label}-fixture`, fixture),
@@ -723,18 +722,18 @@ test('release-claim oracle accepts the published RCs and rejects unpublished ver
   );
 });
 
-test('READMEs keep the exact ten-Host union, matrix counts and qualified limits', () => {
+test('READMEs keep the exact six-Host union, matrix counts and qualified limits', () => {
   for (const name of ['README.md', 'README.en.md']) {
     const text = read(name);
-    assert.ok(text.includes(UNION), `${name} must keep the exact ten-Host union`);
+    assert.ok(text.includes(UNION), `${name} must keep the exact six-Host retained union`);
     for (const host of HOSTS) {
       assert.ok(text.includes(host), `${name} must list the exact Host pin ${host}`);
     }
-    assert.match(text, /十条 Host|ten (?:exact )?Hosts?/i, `${name} must state the ten-Linux matrix`);
+    assert.match(text, /五条 Host|five (?:exact )?Hosts?/i, `${name} must state the five-Linux matrix`);
     assert.match(
       text,
-      /十条 ConPTY|ten-line ConPTY|ten ConPTY/i,
-      `${name} must state the ten-line ConPTY subset`,
+      /五条 ConPTY|five-line ConPTY|five ConPTY/i,
+      `${name} must state the five-line ConPTY subset`,
     );
     assert.match(
       text,
@@ -819,9 +818,9 @@ test('the quickstart oracle rejects an unpinned Host and forced peer bypass', ()
   const forced = [
     '```bash',
     'node --version                    # >= 24.9.0',
-    'npm i -g @deepseek-ai/dsh@0.2.2-rc.5',
+    'npm i -g @deepseek-ai/dsh@0.3.0-rc.5',
     'dsh --version',
-    'dsh plugin --profile tui add dsh-ssh-tui@0.9.2 --force',
+    'dsh plugin --profile tui add dsh-ssh-tui@0.9.3 --force',
     'dsh --profile tui',
     '```',
     'Any newer Host is NOT_ADMITTED.',
@@ -829,7 +828,7 @@ test('the quickstart oracle rejects an unpinned Host and forced peer bypass', ()
 
   assert.throws(
     () => assertPinnedQuickstart('unpinned-fixture', unpinned),
-    /exact admitted Host 0\.2\.2-rc\.5/,
+    /exact admitted Host 0\.3\.0-rc\.5/,
   );
   assert.throws(
     () => assertPinnedQuickstart('forced-fixture', forced),

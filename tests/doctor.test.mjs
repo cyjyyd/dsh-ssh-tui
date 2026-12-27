@@ -469,7 +469,7 @@ test('collectDoctor reads the real patch, manifest, and bundle rows', async () =
     const snapshot = await collectDoctor({
       profile: 'tui',
       dshHome: home,
-      hostVersion: '0.2.2-rc.5',
+      hostVersion: '0.3.0-rc.5',
       // The generation is what the caller detected on the running host (a
       // feature probe, not a version): a supported host composes the agent
       // process-wide, so the fixture has to say so for the agent-plane check to
@@ -490,7 +490,7 @@ test('collectDoctor reads the real patch, manifest, and bundle rows', async () =
     assert.equal(snapshot.compatibility.releases['0.1.5-rc.1'], 'incompatible')
     assert.equal(snapshot.compatibility.releases['0.2.0-rc.2'], 'incompatible')
     assert.equal(snapshot.compatibility.releases['0.2.1-rc.2'], 'incompatible')
-    assert.equal(snapshot.compatibility.releases['0.2.2-rc.5'], 'compatible')
+    assert.equal(snapshot.compatibility.releases['0.2.2-rc.5'], 'incompatible')
     assert.equal(snapshot.compatibility.releases['0.3.0-rc.1'], 'compatible')
     assert.equal(snapshot.compatibility.releases['0.3.0-rc.2'], 'compatible')
     assert.equal(snapshot.compatibility.releases['0.3.0-rc.3'], 'compatible')

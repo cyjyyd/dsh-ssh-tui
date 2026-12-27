@@ -1,5 +1,13 @@
 # 发版流程（硬性规则）
 
+> **0.9.4-rc.1 精简候选（2026-12-27，`RELAY-094RC1-LEGACY-SUNSET-CANDIDATE-01`，未发布 prerelease / NOT_PUBLISHED）**：
+> 本独立候选基于 PR #143 exact head `998a147d…` 新建 branch 与 Draft PR，**不改 PR #143 与原物理候选 `0.9.4`**；
+> package identity 为 `0.9.4-rc.1`（**prerelease 非 Stable**）。**不发布**：不 tag / 不 GitHub Release / 不 npm publish /
+> 不改 dist-tag / 不合并 main / 不转 ready / 不切生产；若未来获 Owner 另行批准，只发布到 `next`，`latest` 保持
+> `0.9.3`（已发布 Stable，2026-12-26）。本候选保留 `0.3.0-rc.1..5` 与 `0.4.0-rc.1` 全部支持，**退役
+> `0.2.2-rc.1..5`**（`dshReleases` 显式 `incompatible`；移出兼容范围/15 个 peer/CI 正向矩阵；0.2.2 用户显式固定
+> 已发布 `dsh-ssh-tui@0.9.3`，不承诺维护/安全更新）。registry 不改、不 deprecate；旧 first-save 风险仍 OPEN。
+
 > 本文件是**规则**，不是建议。任何自动化助手、脚本或维护者在发版前都必须先读它。
 
 > **0.9.3 正式候选冻结（2026-12-26，`RELAY-093-STABLE-FREEZE-01`，本地未发布 / NOT_PUBLISHED）**：

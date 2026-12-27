@@ -12,6 +12,60 @@
 
 ---
 
+## 0.9.4-rc.1 — 未发布预发布候选（2026-12-27，`RELAY-094RC1-LEGACY-SUNSET-CANDIDATE-01`）
+
+> 本分支是 **未发布** 的 **prerelease 候选** `0.9.4-rc.1`（**prerelease 非 Stable**；package identity
+> `0.9.4-rc.1`；基于 PR #143 exact head `998a147d…` 新建独立 branch 与 Draft PR，base `main` `5809504a…`；
+> 不覆盖/不重写 PR #143，不合并/不 tag/不 Release/不 npm publish/不改 dist-tag/不转 ready/不切生产；
+> 正式候选冻结或 prerelease 发布由 Owner 另行裁决）。前一 Stable `0.9.3`（2026-12-26；`latest` = `0.9.3`、
+> `next` = `0.9.3-rc.2`）与原完整 0.9.4 候选（PR #143）、旧包、历史失败证据原样保留；registry 不改、不 deprecate。
+> 若未来获 Owner 另行批准发布本 prerelease，只发布到 `next`，`latest` 保持 `0.9.3`；本单无发布授权。
+
+### Removed
+
+- **退役 `0.2.2-rc.1..5` 正向支持**：从 `dsh.compatibility.dsh`、全部 15 个 `@deepseek-ai/dsh-*` peer 窗口与
+  Linux/Windows CI 正向矩阵摘除；`dshReleases` 中 `0.2.2-rc.1`..`0.2.2-rc.5` 保留显式 `incompatible`（不沉默接受）。
+  5 个退役 RC 仅做兼容性负向准入（不使用 force/legacy，不跑退役 Host 完整生命周期/首存诊断）。`0.2.2` 用户继续
+  显式固定已发布 `dsh-ssh-tui@0.9.3`（不承诺维护/安全更新）。**不是 bug 修复；旧 first-save 风险仍 OPEN**。
+
+### Changed
+
+- **保留支持**：`0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3`、`0.3.0-rc.4`、`0.3.0-rc.5` 与精确 `0.4.0-rc.1`
+  全部保留（六条精确并集与 `dshReleases` `compatible`）；根 peer `@deepseek-ai/cordis` 为
+  `4.2.0 || 4.2.1 || 4.3.0`（按 0.3.0-rc.1/rc.2 的 `4.2.0`、rc.3/rc.4/rc.5 的 `4.2.1` 与 `0.4.0-rc.1` 的
+  `4.3.0` 保留；仅 0.2.2 专用的 `4.1.0` 移出）。
+- **版本与默认开发线**：`package.json` / `package-lock.json` 根版本统一为 `0.9.4-rc.1`；默认开发线由
+  `0.2.2-rc.5` 调整为 `0.3.0-rc.5`（默认 Linux leg 继续跑全量探针；Windows ConPTY 覆盖 0.3.0-rc.1..rc.5 五条，
+  精确 `0.4.0-rc.1` 由 Linux+Windows `rc1-target` 覆盖；CI 23→13 leg，保留 characterization 与 target 门禁）。
+- **严格安装验证器**：保持在 PR #143 head `998a147` 的 fail-closed 行为（同一 normalized tgz、expected SHA
+  fail-closed、真实安装 identity 与全文件 hash、单 Cordis、Host identity、profile 隔离/dump-config），仅把
+  exact candidate SHA pin 更新为新候选物理包 SHA-256 并扩展到六个 retained Host 双端。
+- **文档**：README 中英同步 prerelease 非 Stable、0.2.2 退役与 `dsh-ssh-tui@0.9.3` 固定指引、六条 retained
+  并集与五条 0.3.0 CI 矩阵；历史 0.9.2/0.9.3 读回、旧 release notes 与旧失败记录保留为历史。产品 `src/` / `lib/`
+  运行时代码不改（除必要 metadata/docs 外与 Stable 0.9.3 及原完整 0.9.4 逐字节一致）。
+
+## 0.9.4 — 未发布兼容候选（2026-12-27，`DSH-040RC1-DUAL-METADATA-CANDIDATE-01`）
+
+> 本分支为 **未发布** 的元数据兼容候选 `0.9.4`（Draft PR，base `main` `5809504a…`；不合并/不 tag/
+> 不 Release/不 npm publish/不改 dist-tag/不切生产；正式候选冻结与发布由 Owner 另行裁决）。
+> 前一版本 `0.9.3` 已于 2026-12-26 发布为 Stable（npm `latest` = `0.9.3`、`next` = `0.9.3-rc.2`）。
+> 本候选仅新增**精确** `@deepseek-ai/dsh@0.4.0-rc.1` 目标，不扩大到任何其它 `0.4.x`；不改
+> `src/` / `lib/` 运行行为、默认值、持久化、协议或旧兼容窗口。
+
+### Changed
+
+- **版本身份**：`package.json` 与 `package-lock.json` 根版本（含 `packages[""].version`）由
+  `0.9.3` 同步为 `0.9.4`。
+- **精确兼容声明**：`dsh.compatibility.dsh`、`dshReleases` 与全部 15 个 `@deepseek-ai/dsh-*`
+  peer 追加 `0.4.0-rc.1`（保留既有 10 条精确 Host 范围）；根 peer `@deepseek-ai/cordis` 追加
+  `4.3.0`（保留 `4.1.0 || 4.2.0 || 4.2.1`）。`package-lock.json` 根 peer 记账同步，依赖树与
+  普通 dev/build pin 保持不变。
+- **文档**：README 中英同步 2026-12-27 状态、`0.4.0-rc.1` 兼容表行、十一条精确并集与 Cordis
+  `4.3.0`；旧日期读回保留为历史快照。`docs/release-notes-0.9.3.md` 保留为已发布历史记录。
+- **验证**：新增 `0.4.0-rc.1` 精确目标 CI/元数据验证；严格 packed 真实 Host、单 Cordis /
+  manifest parity 与既有旧窗口 gate 保持；Linux 与既有 Actions Windows 定向结果与未测边界见
+  交付报告与证据索引。
+
 ## 0.9.3 — 未发布正式候选（2026-12-26，`RELAY-093-STABLE-FREEZE-01`）
 
 > 本隔离分支 `release/relay-0.9.3` 基于 exact RC.2 `4eccccfa73356b821ee59cd7f9e2a3e5342e6eb9` /

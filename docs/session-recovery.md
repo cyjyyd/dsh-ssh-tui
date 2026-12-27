@@ -85,6 +85,16 @@ Windows Terminal SSH 长任务结果仍待验证，本轮不重测 Windows。
 
 ## 4. Host 版本覆盖与验证边界
 
+> **0.9.4-rc.1 精简候选说明（2026-12-27，`RELAY-094RC1-LEGACY-SUNSET-CANDIDATE-01`，未发布 prerelease，非 Stable）**：
+> 本候选从 PR #143 exact head `998a147` 新独立 branch/Draft PR 产生，保留支持 `0.3.0-rc.1`..`0.3.0-rc.5`
+> 与 `0.4.0-rc.1` 六条 Host，并**退役 `0.2.2-rc.1`..`0.2.2-rc.5`**（`dshReleases` 显式 `incompatible`，
+> 移出兼容范围、15 个 `@deepseek-ai/dsh-*` peer 与 CI 正向矩阵；5 个退役 RC 只做兼容性负向准入）。
+> `0.2.2` 用户继续显式固定已发布 `dsh-ssh-tui@0.9.3`（不承诺维护/安全更新）；registry 不改、不 deprecate。
+> 默认开发线由 `0.2.2-rc.5` 改为 `0.3.0-rc.5`（保留的 Cordis peer 为 `4.2.0 || 4.2.1 || 4.3.0`：0.3.0-rc.1/rc.2
+> 需要 4.2.0，rc.3/rc.4/rc.5 需要 4.2.1，0.4.0-rc.1 需要 4.3.0；0.2.2 专用的 4.1.0 移出）。旧 0.9.2/0.9.3
+> 与历史 characterization 数据/证据保留如下，旧 Windows first-save 风险仍 OPEN；`0.2.2` 退役不是 bug 修复。
+
+
 声明兼容窗口在 2026-12-17 兼容补丁扩为**八条精确 Host**（新增 `0.3.0-rc.3`，上游 tag
 `dsh-v0.3.0-rc.3`；Host 自身要求 Node `^24.22.3 || >=26.13.1`）；2026-12-22 的 `0.9.3`
 开发线 C0 补丁在不改 package version、不发布的前提下新增第 9 条 `0.3.0-rc.4`（上游 tag
@@ -97,7 +107,7 @@ Windows Terminal SSH 长任务结果仍待验证，本轮不重测 Windows。
 事实，不因本开发分支写成九条。
 
 ```text
-0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4
+0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5 || 0.4.0-rc.1
 ```
 
 | Host 精确版本 | Linux（本地实测 / 待验证） | Windows ConPTY（实测 / 待验证） |
@@ -126,8 +136,8 @@ Windows Terminal SSH 长任务结果仍待验证，本轮不重测 Windows。
 | `0.3.0-rc.3` | `^24.22.3 || >=26.13.1` | `4.2.1` / `1.2.1` / `1.3.1` | `3.20.1` | 兼容（已发布 `0.9.2` 范围） |
 | `0.3.0-rc.4` | `^24.22.3 || >=26.13.1` | `4.2.1` / `1.2.1` / `1.3.1` | `3.20.1` | 兼容（本开发分支新增，未发布） |
 
-插件根依赖：`@deepseek-ai/schemastery 3.19.0`（默认线）与 `commander ^14.0.0 || ^15.0.0`；
-根 peer `@deepseek-ai/cordis` 为 `4.1.0 || 4.2.0 || 4.2.1`。15 个 `@deepseek-ai/dsh-*` peer
+插件根依赖：`@deepseek-ai/schemastery 3.20.1`（默认线 `0.3.0-rc.5`）与 `commander ^14.0.0 || ^15.0.0`；
+根 peer `@deepseek-ai/cordis` 为 `4.2.0 || 4.2.1 || 4.3.0`。15 个 `@deepseek-ai/dsh-*` peer
 （`dsh-agent`、`dsh-agent-default-model`、`dsh-agent-loop`、`dsh-agent-preset`、
 `dsh-agent-preset-registry`、`dsh-cmdline`、`dsh-commands`、`dsh-credentials`、`dsh-llm`、
 `dsh-session`、`dsh-session-persistence`、`dsh-settings`、`dsh-subagent`、

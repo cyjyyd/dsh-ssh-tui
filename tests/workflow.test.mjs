@@ -136,28 +136,28 @@ test('the drop probe witnesses durable history and busy reattach asserts the sam
   assert.match(busy, /reattachedPid === lockPid/u, 'busy reattach must assert the same surviving Host pid')
 })
 
-test('the host matrices cover all nine declared Hosts on both Linux and Windows', () => {
+test('the host matrices cover all six declared Hosts on both Linux and Windows', () => {
   // The metadata in package.json is only meaningful if every declared line gets
-  // a real install. Nine declared Hosts means nine Linux legs and nine
-  // ConPTY legs: 0.9.1-rc.3 dropped the 0.2.0/0.2.1 lines and added 0.3.0-rc.1,
-  // 0.9.2 added 0.3.0-rc.2 / rc.3, and the 0.9.3 development line adds
-  // 0.3.0-rc.4. The Windows matrix covers the whole declared window rather
-  // than a narrower subset — the delegate carries teardown and frame facts
-  // there. With the rc5 characterization job that is 10 + 10 + 1 = 21 legs.
+  // a real install. This 0.9.4-rc.1 candidate retains 0.3.0-rc.1..rc.5 and
+  // 0.4.0-rc.1 and retires 0.2.2-rc.1..rc.5: five 0.3.0 Linux legs and five
+  // Windows ConPTY legs, plus the retained characterization job and the
+  // two-OS exact 0.4.0-rc.1 target = 5 + 5 + 1 + 2 = 13 legs. The Windows
+  // matrix covers the whole declared 0.3.0 window rather than a narrower
+  // subset — the delegate carries teardown and frame facts there.
   const text = readWorkflow()
   const matrices = [...text.matchAll(/^ {8}dsh: \[([^\]]*)\]$/gmu)].map(match =>
     match[1].split(',').map(entry => entry.trim().replaceAll('"', '')).filter(Boolean))
   assert.equal(matrices.length, 2, 'the workflow must keep exactly the Linux and Windows matrices')
   assert.deepEqual(matrices[0], [
-    '0.2.2-rc.5', '0.2.2-rc.4', '0.2.2-rc.3', '0.2.2-rc.2', '0.2.2-rc.1', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5',
-  ], 'ten Linux legs, one per declared Host, newest last')
+    '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5',
+  ], 'five Linux legs, one per retained 0.3.0 Host, newest last')
   assert.deepEqual(matrices[1], [
-    '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5',
-  ], 'ten Windows ConPTY legs, one per declared Host')
+    '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5',
+  ], 'five Windows ConPTY legs, one per retained 0.3.0 Host')
   assert.equal(
-    matrices[0].length + matrices[1].length + 1,
-    21,
-    '10 Linux + 10 Windows + rc5-characterization = 21 equivalent gates',
+    matrices[0].length + matrices[1].length + 1 + 2,
+    13,
+    '5 Linux + 5 Windows + rc5-characterization + rc1-target Linux/Windows = 13 equivalent gates',
   )
 })
 
@@ -165,10 +165,10 @@ test('npm download caches are keyed per OS, Node, Host and manifest, never node_
   const text = readWorkflow()
   assert.equal(
     (text.match(/NPM_CONFIG_CACHE: \$\{\{ github\.workspace \}\}\/\.npm-cache-tmp/gu) ?? []).length,
-    3,
-    'the Linux, characterization and Windows jobs must all point npm at the workspace cache dir',
+    4,
+    'the Linux, characterization, Windows and RC1 target jobs must all point npm at the workspace cache dir',
   )
-  for (const job of ['test', 'test-windows', 'rc5-characterization']) {
+  for (const job of ['test', 'test-windows', 'rc5-characterization', 'rc1-target']) {
     const blocks = jobStepBlocks(text, job)
     const cache = blocks.find(block => block.includes('uses: actions/cache@v4'))
     assert.ok(cache !== undefined, `${job} must restore an npm download cache`)
@@ -177,10 +177,13 @@ test('npm download caches are keyed per OS, Node, Host and manifest, never node_
     assert.match(cache, /runner\.os/u, `${job}: cache key must include the OS`)
     assert.match(cache, /steps\.node\.outputs\.node-version/u, `${job}: cache key must include the Node version`)
     assert.match(cache, /hashFiles\('package\.json', 'package-lock\.json'\)/u, `${job}: key must include the Host manifest/lockfile hash`)
-    if (job !== 'rc5-characterization') {
+    if (job === 'rc1-target') {
+      assert.match(cache, /dsh-0\.4\.0-rc\.1/u, `${job}: cache key must name the exact RC1 line`)
+      assert.match(cache, /EXPECTED_CANDIDATE_SHA256/u, `${job}: cache key must include the candidate hash`)
+    } else if (job !== 'rc5-characterization') {
       assert.match(cache, /matrix\.dsh/u, `${job}: cache key must include the Host line`)
     } else {
-      assert.match(cache, /0\.2\.2-rc\.5\+0\.2\.2-rc\.4/u, 'characterization cache names both exact probe trees')
+      assert.match(cache, /0\.3\.0-rc\.5\+0\.3\.0-rc\.4/u, 'characterization cache names both retained exact probe trees')
     }
     assert.doesNotMatch(cache, /restore-keys/u, `${job}: no cross-family restore fallback`)
     const setup = blocks.find(block => block.includes('actions/setup-node@v4'))
@@ -196,6 +199,13 @@ test('packed gates reuse the current SHA build, and independent probes run in is
       const block = blocks.find(candidate => candidate.includes(script))
       assert.ok(block !== undefined, `${job} must keep ${script}`)
       assert.match(block, /DSH_REUSE_JOB_BUILD: "1"/u, `${job}: ${script} must reuse the exact-SHA build after install`)
+      if (script === 'packed-unmodified-host.mjs') {
+        assert.match(
+          block,
+          /--expected-sha256 fbeffef04e9c6de3500abc6a6141f7de92c6e6d4c29f3ae6d2c1da1607cdfda5/u,
+          `${job}: the unmodified-pack gate must pin the exact candidate SHA fail closed`,
+        )
+      }
     }
     const lanes = blocks.find(block => block.includes('Isolated PTY probes'))
     assert.ok(lanes !== undefined, `${job} must run the independent probes in the isolated lane step`)
@@ -209,10 +219,12 @@ test('packed gates reuse the current SHA build, and independent probes run in is
   }
   // Windows timing-sensitive serial groups stay serial and untouched.
   const windows = jobStepBlocks(text, 'test-windows')
-  const identity = windows.find(block => block.includes('Identity-probe group (Windows rc.4, serial)'))
-  const slowWrite = windows.find(block => block.includes('Slow-write group (Windows rc.5, serial)'))
+  const identity = windows.find(block => block.includes('Identity-probe group (Windows 0.3.0-rc.4, serial)'))
+  const slowWrite = windows.find(block => block.includes('Slow-write group (Windows 0.3.0-rc.5, serial)'))
   assert.ok(identity !== undefined && identity.includes('--test-concurrency=1'))
   assert.ok(slowWrite !== undefined && slowWrite.includes('--test-concurrency=1'))
+  assert.ok(identity.includes("matrix.dsh == '0.3.0-rc.4'"))
+  assert.ok(slowWrite.includes("matrix.dsh == '0.3.0-rc.5'"))
   assert.match(identity, /session-recovery\.test\.mjs tests\/session-lock\.test\.mjs/u)
   assert.match(slowWrite, /diagnostics-spool-bounds\.test\.mjs/u)
   // tui-mock-probe owns a fixed pid file, so every invocation stays sequential.
@@ -255,19 +267,22 @@ test('the rc.5 characterization has its own isolated, synthetic-only job', () =>
     assert.ok(jobs.includes(job), `the workflow must keep the ${job} job`)
   }
   const rc5 = jobStepBlocks(text, 'rc5-characterization').join('\n')
-  assert.match(rc5, /0\.2\.2-rc\.5/u, 'the exact rc.5 family is installed')
-  assert.match(rc5, /0\.2\.2-rc\.4/u, 'rc.4 is installed as the differential baseline')
-  assert.match(rc5, /DSH_RC5_ROOT/u)
-  assert.match(rc5, /DSH_RC4_ROOT/u)
-  assert.match(rc5, /rc5-compat-characterization\.test\.mjs/u)
-  assert.match(rc5, /rc5-rc4-differential\.test\.mjs/u)
+  assert.match(rc5, /0\.3\.0-rc\.5/u, 'the exact retained 0.3.0 rc.5 family is installed')
+  assert.match(rc5, /0\.3\.0-rc\.4/u, '0.3.0-rc.4 is installed as the differential baseline')
+  assert.match(rc5, /DSH_030_RC5_ROOT/u)
+  assert.match(rc5, /DSH_030_RC4_ROOT/u)
+  assert.match(rc5, /rc5-030-compat-characterization\.test\.mjs/u)
+  assert.match(rc5, /rc5-030-rc4-differential\.test\.mjs/u)
+  assert.doesNotMatch(rc5, /0\.2\.2-rc/u, 'retired 0.2.2 Hosts must not be positively installed by CI')
+  assert.doesNotMatch(rc5, /rc5-compat-characterization\.test\.mjs/u, 'retired 0.2.2 characterization must not run as a positive gate')
+  assert.doesNotMatch(rc5, /rc5-rc4-differential\.test\.mjs/u, 'retired 0.2.2 differential must not run as a positive gate')
   assert.doesNotMatch(rc5, /allow-version|legacy-peer-deps/u, 'strict peers stay on')
   // The packed-artifact smoke is the one step that runs the default
   // `dsh plugin add`; the default line (now rc.5) and the newest lines (0.3.0-rc.4,
   // with rc.1 / rc.2 / rc.3 retained) must be exercised there without a version exemption.
   const smoke = jobStepBlocks(text, 'test').find(block => block.includes('artifact-smoke.mjs'))
   assert.ok(smoke !== undefined, 'the Linux job must keep the packed-artifact smoke')
-  assert.match(smoke, /matrix\.dsh == '0\.2\.2-rc\.5'/u)
+  assert.match(smoke, /matrix\.dsh == '0\.3\.0-rc\.5'/u)
   assert.match(smoke, /matrix\.dsh == '0\.3\.0-rc\.1'/u)
   assert.match(smoke, /matrix\.dsh == '0\.3\.0-rc\.2'/u)
   assert.match(smoke, /matrix\.dsh == '0\.3\.0-rc\.3'/u)
@@ -279,6 +294,8 @@ test('the rc.5 characterization has its own isolated, synthetic-only job', () =>
   assert.ok(unmodified !== undefined, 'the Linux job must keep the unmodified-pack gate')
   assert.match(unmodified, /matrix\.dsh == '0\.3\.0-rc\.4'/u)
   assert.match(unmodified, /matrix\.dsh == '0\.3\.0-rc\.5'/u)
+  assert.match(unmodified, /matrix\.dsh == '0\.3\.0-rc\.1'/u)
+  assert.match(unmodified, /matrix\.dsh == '0\.3\.0-rc\.2'/u)
 })
 
 test('only the non-default legs rewrite the manifest, and the default one is declared', async () => {
@@ -299,6 +316,31 @@ test('only the non-default legs rewrite the manifest, and the default one is dec
   const { DEFAULT_LINE } = await import('../scripts/ci-pin-line.mjs')
   assert.equal(guard, DEFAULT_LINE, 'the leg the guard exempts is the line package.json commits')
   assert.ok(lines.includes(DEFAULT_LINE), 'and it has a leg of its own')
+})
+
+test('the rc1-target job covers Linux and Windows with the exact SHA-bound candidate and strict RC1 Host', () => {
+  const text = readWorkflow()
+  assert.ok(jobNames(text).includes('rc1-target'), 'the workflow must keep the targeted RC1 job')
+  const start = text.indexOf('\n  rc1-target:\n')
+  assert.ok(start !== -1, 'the rc1-target job body must exist')
+  const remainder = text.slice(start + 1)
+  const end = remainder.search(/\n  [a-z][a-z0-9-]*:/u)
+  const header = end === -1 ? remainder : remainder.slice(0, end)
+  const blocks = jobStepBlocks(text, 'rc1-target')
+  const job = blocks.join('\n')
+  assert.match(header, /os: \[ubuntu-latest, windows-latest\]/u, 'the RC1 target must use the existing runners')
+  assert.match(header, /EXPECTED_CANDIDATE_SHA256: fbeffef04e9c6de3500abc6a6141f7de92c6e6d4c29f3ae6d2c1da1607cdfda5/u,
+    'the exact candidate tarball hash must be pinned')
+  assert.match(header, /matrix\.os/u, 'the target job must actually run both OS legs')
+  assert.doesNotMatch(job, /--force|--legacy-peer-deps/u, 'the target must never bypass strict peers')
+  const pack = job.indexOf('npm pack --json --pack-destination .rc1-candidate')
+  const pin = job.indexOf('ci-pin-line.mjs 0.4.0-rc.1')
+  assert.ok(pack >= 0 && pin > pack,
+    'the exact candidate must be packed before the matrix overlay rewrites the manifest')
+  assert.match(job, /rm -rf node_modules/u, 'the pinned tree must install from scratch')
+  assert.match(job, /packed-unmodified-host\.mjs --tgz "\$CANDIDATE_TGZ" --expected-sha256 "\$EXPECTED_CANDIDATE_SHA256"/u)
+  assert.match(job, /probe-home\.mjs --probe --tarball "\$CANDIDATE_TGZ"/u)
+  assert.match(job, /probe-home\.mjs --probe --script tui-drop-probe\.mjs --tarball "\$CANDIDATE_TGZ"/u)
 })
 
 test('a CRLF checkout parses the same as an LF one', () => {
