@@ -199,6 +199,13 @@ test('packed gates reuse the current SHA build, and independent probes run in is
       const block = blocks.find(candidate => candidate.includes(script))
       assert.ok(block !== undefined, `${job} must keep ${script}`)
       assert.match(block, /DSH_REUSE_JOB_BUILD: "1"/u, `${job}: ${script} must reuse the exact-SHA build after install`)
+      if (script === 'packed-unmodified-host.mjs') {
+        assert.match(
+          block,
+          /--expected-sha256 dd633041600f8d527a39d3628fd088d3f1ffa89b72c109c2ec2590c47b65d724/u,
+          `${job}: the unmodified-pack gate must pin the exact candidate SHA fail closed`,
+        )
+      }
     }
     const lanes = blocks.find(block => block.includes('Isolated PTY probes'))
     assert.ok(lanes !== undefined, `${job} must run the independent probes in the isolated lane step`)
