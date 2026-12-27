@@ -12,6 +12,28 @@
 
 ---
 
+## 0.9.4 — 未发布兼容候选（2026-12-27，`DSH-040RC1-DUAL-METADATA-CANDIDATE-01`）
+
+> 本分支为 **未发布** 的元数据兼容候选 `0.9.4`（Draft PR，base `main` `5809504a…`；不合并/不 tag/
+> 不 Release/不 npm publish/不改 dist-tag/不切生产；正式候选冻结与发布由 Owner 另行裁决）。
+> 前一版本 `0.9.3` 已于 2026-12-26 发布为 Stable（npm `latest` = `0.9.3`、`next` = `0.9.3-rc.2`）。
+> 本候选仅新增**精确** `@deepseek-ai/dsh@0.4.0-rc.1` 目标，不扩大到任何其它 `0.4.x`；不改
+> `src/` / `lib/` 运行行为、默认值、持久化、协议或旧兼容窗口。
+
+### Changed
+
+- **版本身份**：`package.json` 与 `package-lock.json` 根版本（含 `packages[""].version`）由
+  `0.9.3` 同步为 `0.9.4`。
+- **精确兼容声明**：`dsh.compatibility.dsh`、`dshReleases` 与全部 15 个 `@deepseek-ai/dsh-*`
+  peer 追加 `0.4.0-rc.1`（保留既有 10 条精确 Host 范围）；根 peer `@deepseek-ai/cordis` 追加
+  `4.3.0`（保留 `4.1.0 || 4.2.0 || 4.2.1`）。`package-lock.json` 根 peer 记账同步，依赖树与
+  普通 dev/build pin 保持不变。
+- **文档**：README 中英同步 2026-12-27 状态、`0.4.0-rc.1` 兼容表行、十一条精确并集与 Cordis
+  `4.3.0`；旧日期读回保留为历史快照。`docs/release-notes-0.9.3.md` 保留为已发布历史记录。
+- **验证**：新增 `0.4.0-rc.1` 精确目标 CI/元数据验证；严格 packed 真实 Host、单 Cordis /
+  manifest parity 与既有旧窗口 gate 保持；Linux 与既有 Actions Windows 定向结果与未测边界见
+  交付报告与证据索引。
+
 ## 0.9.3 — 未发布正式候选（2026-12-26，`RELAY-093-STABLE-FREEZE-01`）
 
 > 本隔离分支 `release/relay-0.9.3` 基于 exact RC.2 `4eccccfa73356b821ee59cd7f9e2a3e5342e6eb9` /

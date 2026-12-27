@@ -69,6 +69,7 @@ const HOSTS = Object.freeze([
   '0.3.0-rc.3',
   '0.3.0-rc.4',
   '0.3.0-rc.5',
+  '0.4.0-rc.1',
 ]);
 const UNION = HOSTS.join(' || ');
 
@@ -90,9 +91,9 @@ const UNAUTHORIZED_RELEASE_CLAIMS = Object.freeze([
   /releases\/tag\/v0\.9\.2-rc\.2(?![\w.-])/u,
   /dsh-ssh-tui@0\.9\.2-rc\.2(?![\w.-])/u,
   /(?<![\w.-])v0\.9\.2-rc\.2(?![\w.-])/u,
-  /releases\/tag\/v0\.9\.3(?![\w.-])/u,
-  /dsh-ssh-tui@0\.9\.3(?![\w.-])/u,
-  /(?<![\w.-])v0\.9\.3(?![\w.-])/u,
+  /releases\/tag\/v0\.9\.4(?![\w.-])/u,
+  /dsh-ssh-tui@0\.9\.4(?![\w.-])/u,
+  /(?<![\w.-])v0\.9\.4(?![\w.-])/u,
 ]);
 
 function assertNoUnauthorizedReleaseClaims(name, text) {
@@ -628,6 +629,7 @@ test('release-claim oracle accepts the published RCs and rejects unpublished ver
     'Install dsh-ssh-tui@0.9.2-rc.1 from next; latest = 0.9.2.',
     'Published stable: [v0.9.2](https://example.invalid/releases/tag/v0.9.2); latest = 0.9.2, next = 0.9.2-rc.1.',
     'Published 0.9.3 prereleases: [v0.9.3-rc.1](https://example.invalid/releases/tag/v0.9.3-rc.1) / [v0.9.3-rc.2](https://example.invalid/releases/tag/v0.9.3-rc.2); install dsh-ssh-tui@0.9.3-rc.2 from next.',
+    'Published stable: [v0.9.3](https://example.invalid/releases/tag/v0.9.3); latest = 0.9.3, next = 0.9.3-rc.2.',
   ].join('\n');
   assert.doesNotThrow(
     () => assertNoUnauthorizedReleaseClaims('published-rcs-fixture', published),
@@ -640,9 +642,9 @@ test('release-claim oracle accepts the published RCs and rejects unpublished ver
     ['rc2-tag', 'see releases/tag/v0.9.2-rc.2'],
     ['rc2-short-tag', 'see v0.9.2-rc.2'],
     ['rc2-install', 'install dsh-ssh-tui@0.9.2-rc.2'],
-    ['next-line-tag', 'see releases/tag/v0.9.3'],
-    ['next-line-short-tag', 'see v0.9.3'],
-    ['next-line-install', 'install dsh-ssh-tui@0.9.3'],
+    ['next-line-tag', 'see releases/tag/v0.9.4'],
+    ['next-line-short-tag', 'see v0.9.4'],
+    ['next-line-install', 'install dsh-ssh-tui@0.9.4'],
   ]) {
     assert.throws(
       () => assertNoUnauthorizedReleaseClaims(`${label}-fixture`, fixture),
@@ -723,10 +725,10 @@ test('release-claim oracle accepts the published RCs and rejects unpublished ver
   );
 });
 
-test('READMEs keep the exact ten-Host union, matrix counts and qualified limits', () => {
+test('READMEs keep the exact eleven-Host union, matrix counts and qualified limits', () => {
   for (const name of ['README.md', 'README.en.md']) {
     const text = read(name);
-    assert.ok(text.includes(UNION), `${name} must keep the exact ten-Host union`);
+    assert.ok(text.includes(UNION), `${name} must keep the exact eleven-Host union`);
     for (const host of HOSTS) {
       assert.ok(text.includes(host), `${name} must list the exact Host pin ${host}`);
     }

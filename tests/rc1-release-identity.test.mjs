@@ -53,20 +53,22 @@ const HOSTS = [
   '0.3.0-rc.3',
   '0.3.0-rc.4',
   '0.3.0-rc.5',
+  '0.4.0-rc.1',
 ];
 const DROPPED_HOSTS = ['0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.5'];
 const UNION = HOSTS.join(' || ');
 // The published 0.9.2 stable and its release notes carry the historical
 // eight-host union; this development branch adds the ninth Host on top.
-const HISTORICAL_8_UNION = HOSTS.filter(host => host !== '0.3.0-rc.4' && host !== '0.3.0-rc.5').join(' || ');
+const HISTORICAL_10_UNION = HOSTS.filter(host => host !== '0.4.0-rc.1').join(' || ');
+const HISTORICAL_8_UNION = HOSTS.filter(host => host !== '0.3.0-rc.4' && host !== '0.3.0-rc.5' && host !== '0.4.0-rc.1').join(' || ');
 // The nine-Host union carried by the rc.1 preparation documents (now historical).
-const HISTORICAL_9_UNION = HOSTS.filter(host => host !== '0.3.0-rc.5').join(' || ');
+const HISTORICAL_9_UNION = HOSTS.filter(host => host !== '0.3.0-rc.5' && host !== '0.4.0-rc.1').join(' || ');
 // The nine Hosts the earlier candidates declared. Their release notes are history:
 // they listed all nine at the time, so the historical-note checks read this set,
 // not the nine-version window this candidate declares.
 const HISTORICAL_HOSTS = [...DROPPED_HOSTS, ...HOSTS.filter(host => host.startsWith('0.2.2'))];
 const RELEASE = '0.9.2';
-const RC_IDENTITY = '0.9.3';
+const RC_IDENTITY = '0.9.4';
 const PUBLISHED_RC2 = '0.9.3-rc.2';
 const PREVIOUS_RC_IDENTITY = '0.9.3-rc.1';
 const STABLE_DATE = '2026-12-21';
@@ -172,7 +174,7 @@ const EN_092_DISCLOSURE =
 const LICENSE_SHA256 =
   '3604cc73ccb1f5f316f94df35fef7adb4b4f8b73faa94071f18368139a474101';
 
-test('package identity is the unreleased 0.9.3 stable candidate with ten Hosts and MITNC-1.0 license', () => {
+test('package identity is the unreleased 0.9.4 stable candidate with eleven Hosts and MITNC-1.0 license', () => {
   const pkg = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
   const license = read('LICENSE');
@@ -216,7 +218,7 @@ test('package identity is the unreleased 0.9.3 stable candidate with ten Hosts a
   assert.equal(
     compat.dsh,
     UNION,
-    'dsh.compatibility.dsh must stay the exact ten-Host union, with no declared Host dropped',
+    'dsh.compatibility.dsh must stay the exact eleven-Host union, with no declared Host dropped',
   );
   assert.equal(
     pkg.peerDependencies['@deepseek-ai/dsh-agent'],
@@ -232,7 +234,7 @@ test('package identity is the unreleased 0.9.3 stable candidate with ten Hosts a
     );
     assert.ok(
       UNION.split(' || ').includes(host),
-      `${host} must be in the declared ten-Host union`,
+      `${host} must be in the declared eleven-Host union`,
     );
   }
   // The dropped lines keep an explicit refusal rather than disappearing: a store
@@ -247,13 +249,13 @@ test('package identity is the unreleased 0.9.3 stable candidate with ten Hosts a
     assert.equal(
       UNION.split(' || ').includes(dropped),
       false,
-      `${dropped} must not be in the declared ten-Host union`,
+      `${dropped} must not be in the declared eleven-Host union`,
     );
   }
   assert.equal(
     Object.values(compat.dshReleases).filter((state) => state === 'compatible').length,
-    10,
-    `exactly ten Host releases are compatible for the ${RC_IDENTITY} candidate`,
+    11,
+    `exactly eleven Host releases are compatible for the ${RC_IDENTITY} candidate`,
   );
 });
 
@@ -293,7 +295,7 @@ test('READMEs distinguish 0.9.2 stable / published 0.9.2-rc.1 from historical 0.
     );
     assert.match(
       text,
-      /`0\.9\.3`[^\n]{0,120}(?:未发布|尚未发布|unreleased|not yet published|not published)/i,
+      /`0\.9\.4`[^\n]{0,160}(?:未发布|尚未发布|unreleased|not yet published|not published)/i,
       `${name} must mark ${RC_IDENTITY} as unreleased`,
     );
     assert.match(
@@ -311,8 +313,8 @@ test('READMEs distinguish 0.9.2 stable / published 0.9.2-rc.1 from historical 0.
     );
     assert.doesNotMatch(
       text,
-      /dsh-ssh-tui@0\.9\.3(?![\w.-])|releases\/tag\/v0\.9\.3(?![\w.-])/u,
-      `${name} must not claim an unauthorized 0.9.3 stable release`,
+      /dsh-ssh-tui@0\.9\.4(?![\w.-])|releases\/tag\/v0\.9\.4(?![\w.-])/u,
+      `${name} must not claim an unauthorized 0.9.4 candidate release`,
     );
   }
 
@@ -1671,7 +1673,7 @@ test('0.9.3 stable candidate release notes record unpublished identity, exact rc
   assert.match(notes, /0\.9\.3-rc\.1[^\n]{0,80}已发布/u, `${path} must mark rc.1 as published historical prerelease`);
   assert.match(notes, /MITNC-1\.0/u, `${path} must record the MITNC-1.0 license`);
   assert.ok(notes.includes(LICENSE_SHA256), `${path} must record the LICENSE SHA-256`);
-  assert.ok(notes.includes(UNION), `${path} must carry the exact ten-Host union`);
+  assert.ok(notes.includes(HISTORICAL_10_UNION), `${path} must carry the historical ten-Host union`);
   assert.match(notes, /`4\.1\.0 \|\| 4\.2\.0 \|\| 4\.2\.1`/u, `${path} must carry the Cordis peer window`);
   assert.match(notes, /0\.4\.0-alpha\.1/u, `${path} must record the alpha non-admission boundary`);
   assert.match(notes, /job\/registered/u, `${path} must record durable job registration evidence`);
