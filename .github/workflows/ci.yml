@@ -83,7 +83,7 @@ jobs:
       - run: npx tsc -p tsconfig.json --noEmit
       # The TAP stream is kept on disk so a red run can annotate *which* test
       # failed: the checks UI otherwise shows only "exit code 1".
-      - run: node --test --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout "tests/*.test.mjs"
+      - run: node --import ./tests/helpers/test-isolation.mjs --test --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout "tests/*.test.mjs"
       - name: Annotate the failing tests
         if: failure()
         run: node scripts/ci-annotate-failures.mjs test-output.txt
@@ -115,7 +115,7 @@ jobs:
         if: matrix.dsh == '0.3.0-rc.1' || matrix.dsh == '0.3.0-rc.2' || matrix.dsh == '0.3.0-rc.3' || matrix.dsh == '0.3.0-rc.4' || matrix.dsh == '0.3.0-rc.5'
         env:
           DSH_REUSE_JOB_BUILD: "1"
-        run: node scripts/packed-unmodified-host.mjs --expected-sha256 871b0ba05af3262b790e3351d9e9d519419de22241bcca69b1ae555cf48199d4
+        run: node scripts/packed-unmodified-host.mjs --expected-sha256 47b9c9d8e254407f5e449c1622c8ffa2b3b4d914569ffcc799cfbfad68cd5433
       # Each lane runs probes that build their own throwaway DSH_HOME, socket,
       # lock and loopback port. The two tui-mock-probe calls stay sequential in
       # lane B because that script owns a fixed pid file. Both lanes finish before
@@ -230,7 +230,7 @@ jobs:
         env:
           DSH_030_RC5_ROOT: ${{ github.workspace }}/.probe-tree/dsh-0.3.0-rc.5
           DSH_030_RC4_ROOT: ${{ github.workspace }}/.probe-tree/dsh-0.3.0-rc.4
-        run: node --test --test-reporter=spec tests/rc5-030-compat-characterization.test.mjs tests/rc5-030-rc4-differential.test.mjs
+        run: node --import ./tests/helpers/test-isolation.mjs --test --test-reporter=spec tests/rc5-030-compat-characterization.test.mjs tests/rc5-030-rc4-differential.test.mjs
   # The display channel is an AF_UNIX socket on POSIX but a \\.\pipe\ named
   # pipe on Windows (fs.access() cannot see pipes), so the Windows startup
   # path only gets real coverage on a Windows runner.
@@ -280,15 +280,15 @@ jobs:
       # serial step for their leg and are excluded from that leg's parallel batch.
       - name: Identity-probe group (Windows 0.3.0-rc.4, serial)
         if: matrix.dsh == '0.3.0-rc.4'
-        run: node --test --test-concurrency=1 --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout tests/session-recovery.test.mjs tests/session-lock.test.mjs
+        run: node --import ./tests/helpers/test-isolation.mjs --test --test-concurrency=1 --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout tests/session-recovery.test.mjs tests/session-lock.test.mjs
       - name: Slow-write group (Windows 0.3.0-rc.5, serial)
         if: matrix.dsh == '0.3.0-rc.5'
-        run: node --test --test-concurrency=1 --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout tests/diagnostics-spool-bounds.test.mjs
+        run: node --import ./tests/helpers/test-isolation.mjs --test --test-concurrency=1 --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout tests/diagnostics-spool-bounds.test.mjs
       # Node expands the quoted glob itself: PowerShell does not glob for
       # native commands, and this keeps the step identical on both shells.
       - name: Unit suite (Windows other lines, parallel batch)
         if: matrix.dsh != '0.3.0-rc.4' && matrix.dsh != '0.3.0-rc.5'
-        run: node --test --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout "tests/*.test.mjs"
+        run: node --import ./tests/helpers/test-isolation.mjs --test --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout "tests/*.test.mjs"
       - name: Unit suite (Windows 0.3.0-rc.4, parallel batch without identity-probe group)
         if: matrix.dsh == '0.3.0-rc.4'
         run: |
@@ -296,7 +296,7 @@ jobs:
           $files = Get-ChildItem -Path tests -File |
             Where-Object { $_.Name -like '*.test.mjs' -and $excluded -notcontains $_.Name } |
             ForEach-Object { "tests/$($_.Name)" }
-          node --test --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout @files
+          node --import ./tests/helpers/test-isolation.mjs --test --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout @files
       - name: Unit suite (Windows 0.3.0-rc.5, parallel batch without slow-write file)
         if: matrix.dsh == '0.3.0-rc.5'
         run: |
@@ -304,7 +304,7 @@ jobs:
           $files = Get-ChildItem -Path tests -File |
             Where-Object { $_.Name -like '*.test.mjs' -and $excluded -notcontains $_.Name } |
             ForEach-Object { "tests/$($_.Name)" }
-          node --test --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout @files
+          node --import ./tests/helpers/test-isolation.mjs --test --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout @files
       - name: Annotate the failing tests
         if: failure()
         run: node scripts/ci-annotate-failures.mjs test-output.txt
@@ -330,7 +330,7 @@ jobs:
         if: matrix.dsh == '0.3.0-rc.1' || matrix.dsh == '0.3.0-rc.2' || matrix.dsh == '0.3.0-rc.3' || matrix.dsh == '0.3.0-rc.4' || matrix.dsh == '0.3.0-rc.5'
         env:
           DSH_REUSE_JOB_BUILD: "1"
-        run: node scripts/packed-unmodified-host.mjs --expected-sha256 871b0ba05af3262b790e3351d9e9d519419de22241bcca69b1ae555cf48199d4
+        run: node scripts/packed-unmodified-host.mjs --expected-sha256 47b9c9d8e254407f5e449c1622c8ffa2b3b4d914569ffcc799cfbfad68cd5433
       # Windows is where "it worked on Linux" stopped being evidence: the real TUI
       # must run in a ConPTY on a real Windows host. The two lanes each probe a
       # throwaway DSH_HOME, socket, lock and loopback port; they do not share
@@ -413,7 +413,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     env:
       NPM_CONFIG_CACHE: ${{ github.workspace }}/.npm-cache-tmp
-      EXPECTED_CANDIDATE_SHA256: 871b0ba05af3262b790e3351d9e9d519419de22241bcca69b1ae555cf48199d4
+      EXPECTED_CANDIDATE_SHA256: 47b9c9d8e254407f5e449c1622c8ffa2b3b4d914569ffcc799cfbfad68cd5433
     steps:
       - uses: actions/checkout@v4
       - name: Record checkout LICENSE raw bytes
@@ -452,7 +452,7 @@ jobs:
           npm install --no-audit --no-fund
           node -e "const fs=require('node:fs');const path=require('node:path');const read=p=>JSON.parse(fs.readFileSync(p,'utf8'));const base='node_modules/@deepseek-ai';const host=read(path.join(base,'dsh/package.json'));const cordis=read(path.join(base,'cordis/package.json'));const schemastery=read(path.join(base,'schemastery/package.json'));const cosmokit=read(path.join(base,'cosmokit/package.json'));if(host.version!=='0.4.0-rc.1'||cordis.version!=='4.3.0'||schemastery.version!=='3.21.0'||cosmokit.version!=='1.11.0'){console.error({host:host.version,cordis:cordis.version,schemastery:schemastery.version,cosmokit:cosmokit.version});process.exit(1)}console.log('strict RC1 Host identity',{host:host.version,cordis:cordis.version,schemastery:schemastery.version,cosmokit:cosmokit.version})"
       - run: npx tsc -p tsconfig.json --noEmit
-      - run: node --test --test-concurrency=1 "tests/*.test.mjs"
+      - run: node --import ./tests/helpers/test-isolation.mjs --test --test-concurrency=1 "tests/*.test.mjs"
       - name: Install pnpm@11.21.0 for dsh plugin add
         run: npm install -g pnpm@11.21.0 --no-audit --no-fund
       - name: Strict install exact candidate pack against RC1 Host

@@ -8,9 +8,10 @@
  */
 
 import { spawn } from 'node:child_process'
+import { mkdtempSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { envFileName, IS_WINDOWS, restrictPathToUser } from './platform.js'
 import { resolveDshHome } from './display-sock.js'
 
@@ -203,4 +204,42 @@ export function createTestLaunchEnvPersistence(options: {
       }
     },
   }
+}
+
+declare global {
+  // Installed only while the Node test runner is active.
+  // eslint-disable-next-line no-var
+  var __dshTestLaunchEnv: (LaunchEnvPersistence & { calls: LaunchEnvWriteCounts }) | undefined
+}
+
+/**
+ * Ordinary `node --test` runs, including CI, must not reach setx, the registry,
+ * rc files, or the real `~/.dsh`. Production processes never set
+ * `NODE_TEST_CONTEXT`, so this stays off outside the test runner.
+ */
+export function installOrdinaryTestLaunchEnv(): void {
+  if (globalThis.__dshTestLaunchEnv !== undefined) return
+  const realDshHome = resolve(join(homedir(), '.dsh'))
+  const configured = process.env.DSH_HOME?.trim()
+  if (configured === undefined || configured === '' || resolve(configured) === realDshHome) {
+    process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'dsh-test-home-'))
+  }
+  if (resolve(process.env.DSH_HOME ?? '') === realDshHome) {
+    throw new Error('test isolation refused to run against the real DSH home')
+  }
+  const fake = createTestLaunchEnvPersistence({ writeFiles: true })
+  const innerWrite = fake.writeLaunchEnv.bind(fake)
+  fake.writeLaunchEnv = async (entries) => {
+    const home = resolve(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh'))
+    if (home === realDshHome) {
+      throw new Error('test persistence refused to write the real DSH home')
+    }
+    await innerWrite(entries)
+  }
+  setLaunchEnvPersistence(fake)
+  globalThis.__dshTestLaunchEnv = fake
+}
+
+if (typeof process.env.NODE_TEST_CONTEXT === 'string' && process.env.NODE_TEST_CONTEXT !== '') {
+  installOrdinaryTestLaunchEnv()
 }

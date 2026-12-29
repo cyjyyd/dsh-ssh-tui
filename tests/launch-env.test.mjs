@@ -29,7 +29,7 @@ function makeTui(services = {}) {
 
 test('ordinary tests install a fake launch-env writer', () => {
   const fake = globalThis.__dshTestLaunchEnv
-  assert.ok(fake, 'test isolation preload must install the fake writer')
+  assert.ok(fake, 'ordinary node --test runs must install the fake writer')
   assert.equal(launchEnvPersistence(), fake)
 })
 
