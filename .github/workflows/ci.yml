@@ -115,7 +115,7 @@ jobs:
         if: matrix.dsh == '0.3.0-rc.1' || matrix.dsh == '0.3.0-rc.2' || matrix.dsh == '0.3.0-rc.3' || matrix.dsh == '0.3.0-rc.4' || matrix.dsh == '0.3.0-rc.5'
         env:
           DSH_REUSE_JOB_BUILD: "1"
-        run: node scripts/packed-unmodified-host.mjs --expected-sha256 fbeffef04e9c6de3500abc6a6141f7de92c6e6d4c29f3ae6d2c1da1607cdfda5
+        run: node scripts/packed-unmodified-host.mjs --expected-sha256 f0d1bee21f3d5466a8bd7c104ac1ed8cafd95b374ccc68e3d685e88d5a523af7
       # Each lane runs probes that build their own throwaway DSH_HOME, socket,
       # lock and loopback port. The two tui-mock-probe calls stay sequential in
       # lane B because that script owns a fixed pid file. Both lanes finish before
@@ -330,7 +330,7 @@ jobs:
         if: matrix.dsh == '0.3.0-rc.1' || matrix.dsh == '0.3.0-rc.2' || matrix.dsh == '0.3.0-rc.3' || matrix.dsh == '0.3.0-rc.4' || matrix.dsh == '0.3.0-rc.5'
         env:
           DSH_REUSE_JOB_BUILD: "1"
-        run: node scripts/packed-unmodified-host.mjs --expected-sha256 fbeffef04e9c6de3500abc6a6141f7de92c6e6d4c29f3ae6d2c1da1607cdfda5
+        run: node scripts/packed-unmodified-host.mjs --expected-sha256 f0d1bee21f3d5466a8bd7c104ac1ed8cafd95b374ccc68e3d685e88d5a523af7
       # Windows is where "it worked on Linux" stopped being evidence: the real TUI
       # must run in a ConPTY on a real Windows host. The two lanes each probe a
       # throwaway DSH_HOME, socket, lock and loopback port; they do not share
@@ -413,7 +413,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     env:
       NPM_CONFIG_CACHE: ${{ github.workspace }}/.npm-cache-tmp
-      EXPECTED_CANDIDATE_SHA256: fbeffef04e9c6de3500abc6a6141f7de92c6e6d4c29f3ae6d2c1da1607cdfda5
+      EXPECTED_CANDIDATE_SHA256: f0d1bee21f3d5466a8bd7c104ac1ed8cafd95b374ccc68e3d685e88d5a523af7
     steps:
       - uses: actions/checkout@v4
       - name: Record checkout LICENSE raw bytes
