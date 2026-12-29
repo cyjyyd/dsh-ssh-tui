@@ -202,7 +202,7 @@ test('packed gates reuse the current SHA build, and independent probes run in is
       if (script === 'packed-unmodified-host.mjs') {
         assert.match(
           block,
-          /--expected-sha256 f0d1bee21f3d5466a8bd7c104ac1ed8cafd95b374ccc68e3d685e88d5a523af7/u,
+          /--expected-sha256 871b0ba05af3262b790e3351d9e9d519419de22241bcca69b1ae555cf48199d4/u,
           `${job}: the unmodified-pack gate must pin the exact candidate SHA fail closed`,
         )
       }
@@ -329,7 +329,7 @@ test('the rc1-target job covers Linux and Windows with the exact SHA-bound candi
   const blocks = jobStepBlocks(text, 'rc1-target')
   const job = blocks.join('\n')
   assert.match(header, /os: \[ubuntu-latest, windows-latest\]/u, 'the RC1 target must use the existing runners')
-  assert.match(header, /EXPECTED_CANDIDATE_SHA256: f0d1bee21f3d5466a8bd7c104ac1ed8cafd95b374ccc68e3d685e88d5a523af7/u,
+  assert.match(header, /EXPECTED_CANDIDATE_SHA256: 871b0ba05af3262b790e3351d9e9d519419de22241bcca69b1ae555cf48199d4/u,
     'the exact candidate tarball hash must be pinned')
   assert.match(header, /matrix\.os/u, 'the target job must actually run both OS legs')
   assert.doesNotMatch(job, /--force|--legacy-peer-deps/u, 'the target must never bypass strict peers')
