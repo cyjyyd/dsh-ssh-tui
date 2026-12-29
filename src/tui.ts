@@ -106,8 +106,7 @@ import type {} from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import { launchEnvPersistence } from './launch-env.js'
-import { formatFooterCwd } from './session-list.js'
-import { pruneBlankSessions, sessionDeletionSupported } from './session-list.js'
+import { formatFooterCwd, pruneBlankSessions, sessionDeletionSupported, sessionRecovery, type ResumableSession } from './session-list.js'
 import { collectDiag, formatDiag } from './diag.js'
 import { runInHmrTransaction, type HmrTransactions } from './hmr-transaction.js'
 import { createDiagnosticIncident, publishDiagnosticFailure } from './diagnostics/index.js'
@@ -214,9 +213,10 @@ import {
 } from './search-screen.js'
 import {
   markSnippetHighlights,
+  reauthorizeSearchHit,
   searchCurrentWorkspace,
-  type SessionSearchHit,
 } from './host-session-search.js'
+import { listRecoverableHosts } from './session-lock.js'
 import {
   acceptCompletion,
   completionFor,
@@ -3534,6 +3534,8 @@ export class SshTui {
     this.heldInput = undefined
     this.pasteOwner = undefined
     this.clearSearchRefresh()
+    this.sessionSearchAbort?.abort()
+    this.sessionSearchGeneration += 1
     if (!this.hangingUp) releaseHangupSignals(this.handleHangupSignal)
     if (this.headlessDisplay) {
       // The relay owns the terminal modes and restores them on disconnect.
@@ -5470,7 +5472,7 @@ export class SshTui {
     if (this.screen === undefined) return
     this.clearSearchRefresh()
     this.sessionSearchAbort?.abort()
-    this.sessionSearchHits = []
+    this.sessionSearchGeneration += 1
     const pendingConfirm = this.screenSurfaceResolve
     this.screen = undefined
     this.layerScreen = undefined
@@ -6369,19 +6371,56 @@ export class SshTui {
   }
 
   private sessionSearchAbort: AbortController | undefined
-  private sessionSearchHits: SessionSearchHit[] = []
+  private sessionSearchGeneration = 0
+
+  private sessionSearchLines(state: NonNullable<ScreenState['sessionSearch']>): { kind: 'system'; text: string }[] {
+    const lines = state.hits.map((hit, index) => ({
+      kind: 'system' as const,
+      text: `${index === state.selected ? '>' : ' '} ${t('search.line', {
+        index: index + 1,
+        title: hit.title === undefined || hit.title === '' ? t('search.untitled') : hit.title,
+        field: hit.field,
+        snippet: markSnippetHighlights(hit.snippet, hit.highlights),
+      })}`,
+    }))
+    if (lines.length === 0) lines.push({ kind: 'system', text: t('search.none') })
+    if (state.complete !== true) lines.push({ kind: 'system', text: t('search.partial') })
+    if (state.hasMore) lines.push({ kind: 'system', text: t('search.more') })
+    if (state.mode === 'preview') {
+      const hit = state.hits[state.selected]
+      if (hit !== undefined) {
+        lines.push({ kind: 'system', text: t('search.preview', {
+          id: hit.sessionId,
+          field: hit.field,
+          seq: hit.seq === null ? '-' : String(hit.seq),
+          snippet: markSnippetHighlights(hit.snippet, hit.highlights),
+        }) })
+      }
+    }
+    return lines
+  }
+
+  private paintSessionSearch(screen: ScreenState): void {
+    const state = screen.sessionSearch
+    if (state === undefined) return
+    const lines = this.sessionSearchLines(state)
+    screen.lines = lines
+    screen.copyText = lines.map(line => line.text).join('\n')
+    this.markDirty()
+  }
 
   private async runSessionSearchCommand(arg: string): Promise<void> {
     this.sessionSearchAbort?.abort()
     const abort = new AbortController()
     this.sessionSearchAbort = abort
+    const generation = ++this.sessionSearchGeneration
     const outcome = await searchCurrentWorkspace({
       ctx: this.ctx,
       query: arg,
       sessionId: String(this.agent.session.id),
       signal: abort.signal,
     })
-    if (abort.signal.aborted || this.sessionSearchAbort !== abort) return
+    if (abort.signal.aborted || this.sessionSearchAbort !== abort || generation !== this.sessionSearchGeneration) return
     if (outcome.status !== 'ok') {
       const key = outcome.status === 'unavailable' ? 'search.unavailable'
         : outcome.status === 'disabled' ? 'search.disabled'
@@ -6396,47 +6435,126 @@ export class SshTui {
       this.markDirty()
       return
     }
-    this.sessionSearchHits = [...outcome.hits]
-    const lines = outcome.hits.map((hit, index) => ({
-      kind: 'system' as const,
-      text: t('search.line', {
-        index: index + 1,
-        title: hit.title === undefined || hit.title === '' ? t('search.untitled') : hit.title,
-        field: hit.field,
-        snippet: markSnippetHighlights(hit.snippet, hit.highlights),
-      }),
-    }))
-    if (lines.length === 0) {
-      lines.push({ kind: 'system', text: t('search.none') })
+    const state = {
+      query: arg.trim(),
+      hits: [...outcome.hits],
+      selected: 0,
+      mode: 'list' as const,
+      generation,
+      complete: outcome.complete,
+      hasMore: outcome.hasMore,
     }
-    if (outcome.progress?.state === 'indexing' || outcome.complete !== true) {
-      lines.push({ kind: 'system', text: t(outcome.progress?.state === 'indexing' ? 'search.indexing' : 'search.partial') })
-    }
-    if (outcome.hasMore) lines.push({ kind: 'system', text: t('search.more') })
+    const lines = this.sessionSearchLines(state)
     if (this.lineMode) {
       for (const line of lines) this.pushRow(represent('command-feedback', { kind: 'system', text: line.text }))
+      this.pushRow(represent('command-feedback', { kind: 'system', text: t('search.lineMode') }))
       this.markDirty()
       return
     }
     this.openScreen({
-      kind: 'report',
-      report: 'help',
+      kind: 'session-search',
       title: t('search.title'),
       lines,
       offset: 0,
-      notice: t('search.confirmHint'),
+      sessionSearch: state,
+      notice: t('search.screenHint'),
       copyText: lines.map(line => line.text).join('\n'),
     })
   }
 
+  private handleSessionSearchKey(screen: ScreenState, combined: string): void {
+    const state = screen.sessionSearch
+    if (state === undefined) {
+      this.closeScreen()
+      return
+    }
+    if (combined === ESCAPE_BYTE || combined === '\x03') {
+      if (state.mode === 'preview') {
+        state.mode = 'list'
+        this.paintSessionSearch(screen)
+        return
+      }
+      this.closeScreen()
+      return
+    }
+    const arrow = /^\x1b\[([AB])$/u.exec(combined)
+    if (arrow !== null || combined === 'k' || combined === 'j') {
+      const delta = arrow?.[1] === 'A' || combined === 'k' ? -1 : 1
+      state.selected = Math.max(0, Math.min(Math.max(0, state.hits.length - 1), state.selected + delta))
+      this.paintSessionSearch(screen)
+      return
+    }
+    if (combined === '\r' || combined === '\n') {
+      if (state.hits.length === 0) return
+      if (state.mode === 'list') {
+        state.mode = 'preview'
+        this.paintSessionSearch(screen)
+        return
+      }
+      void this.confirmSessionSearchHit(screen)
+    }
+  }
+
   private async confirmSessionSearchHit(screen: ScreenState): Promise<void> {
-    if (this.sessionSearchHits.length === 0) return
-    const index = Math.max(0, Math.min(this.sessionSearchHits.length - 1, screen.offset))
-    const hit = this.sessionSearchHits[index]
-    if (hit === undefined) return
+    const state = screen.sessionSearch
+    const hit = state?.hits[state.selected]
+    if (state === undefined || hit === undefined) return
+    if (state.generation !== this.sessionSearchGeneration) {
+      screen.notice = t('search.stale')
+      this.markDirty()
+      return
+    }
+    if (!reauthorizeSearchHit(this.ctx, String(this.agent.session.id), hit)) {
+      screen.notice = t('search.denied')
+      this.markDirty()
+      return
+    }
     const answer = await this.askScreenConfirm(t('search.confirm', { id: hit.sessionId }), t('search.confirmHint'))
     if (answer !== 'y') return
-    screen.notice = t('search.confirmed', { id: hit.sessionId })
+    if (!reauthorizeSearchHit(this.ctx, String(this.agent.session.id), hit)) {
+      screen.notice = t('search.denied')
+      this.markDirty()
+      return
+    }
+    if (hit.sessionId === String(this.agent.session.id)) {
+      const row = hit.seq === null ? undefined : this.rows.find(candidate => (candidate as { seq?: unknown }).seq === hit.seq)
+      this.closeScreen()
+      if (row !== undefined) this.revealRow(row)
+      else {
+        this.pushRow(represent('command-feedback', { kind: 'system', text: t('search.degraded') }))
+        this.markDirty()
+      }
+      return
+    }
+    const hosts = await listRecoverableHosts().catch(() => [])
+    const host = hosts.find(item => item.sessionId === hit.sessionId)
+    const row: ResumableSession = {
+      id: hit.sessionId,
+      label: hit.title ?? hit.sessionId,
+      updatedAt: hit.time,
+      cwd: hit.cwd ?? '',
+      ...(host === undefined ? {} : {
+        attach: {
+          pid: host.lock.pid,
+          sock: host.sock,
+          ...(host.lock.state === undefined ? {} : { state: host.lock.state }),
+          ...(host.identity === undefined ? {} : { identity: host.identity }),
+          ...(host.health === undefined ? {} : { health: host.health }),
+        },
+      }),
+    }
+    const recovery = sessionRecovery(row)
+    if (recovery.kind === 'pending') {
+      screen.notice = t('search.pending')
+      this.markDirty()
+      return
+    }
+    if (recovery.kind === 'reattach' && row.attach?.state === 'attached') {
+      screen.notice = t('search.busy')
+      this.markDirty()
+      return
+    }
+    screen.notice = t('search.picker', { id: hit.sessionId })
     this.markDirty()
   }
 
@@ -14021,8 +14139,8 @@ export class SshTui {
       this.handleSearchScreenKey(combined, moved)
       return
     }
-    if (screen.title === t('search.title') && (combined === '\r' || combined === '\n')) {
-      void this.confirmSessionSearchHit(screen)
+    if (screen.kind === 'session-search') {
+      this.handleSessionSearchKey(screen, combined)
       return
     }
     // A burst of line breaks in one read is a paste from a console that cannot say so
