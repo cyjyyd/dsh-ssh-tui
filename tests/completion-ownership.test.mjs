@@ -67,7 +67,9 @@ test('P2: a prefix ranks starts-with before contains-only', () => {
   tui.handleData(Buffer.from('/se'))
   const names = tui.completion.items.map(item => item.name)
   assert.equal(names[0], 'setup', 'starts-with comes first')
-  assert.equal(names[1], 'preset', 'contains-only follows')
+  assert.equal(names[1], 'search', 'the other starts-with match follows')
+  assert.equal(names.includes('preset'), true, 'contains-only still appears')
+  assert.ok(names.indexOf('preset') > names.indexOf('search'), 'contains-only follows starts-with')
 })
 
 test('P12b: a failing Host list degrades to local commands and never reuses the old Host list', () => {

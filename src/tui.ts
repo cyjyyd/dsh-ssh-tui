@@ -214,6 +214,11 @@ import {
   type SearchScreenState,
 } from './search-screen.js'
 import {
+  markSnippetHighlights,
+  searchCurrentWorkspace,
+  type SessionSearchHit,
+} from './host-session-search.js'
+import {
   acceptCompletion,
   completionFor,
   dismissCompletion,
@@ -5465,6 +5470,8 @@ export class SshTui {
   closeScreen(): void {
     if (this.screen === undefined) return
     this.clearSearchRefresh()
+    this.sessionSearchAbort?.abort()
+    this.sessionSearchHits = []
     const pendingConfirm = this.screenSurfaceResolve
     this.screen = undefined
     this.layerScreen = undefined
@@ -6360,6 +6367,79 @@ export class SshTui {
       return
     }
     this.openSearchScreen(arg)
+  }
+
+  private sessionSearchAbort: AbortController | undefined
+  private sessionSearchHits: SessionSearchHit[] = []
+
+  private async runSessionSearchCommand(arg: string): Promise<void> {
+    this.sessionSearchAbort?.abort()
+    const abort = new AbortController()
+    this.sessionSearchAbort = abort
+    const headerCwd = this.agent.session.header?.cwd
+    const outcome = await searchCurrentWorkspace({
+      ctx: this.ctx,
+      query: arg,
+      cwd: typeof headerCwd === 'string' && headerCwd.trim() !== '' ? headerCwd : undefined,
+      signal: abort.signal,
+    })
+    if (abort.signal.aborted || this.sessionSearchAbort !== abort) return
+    if (outcome.status !== 'ok') {
+      const key = outcome.status === 'unavailable' ? 'search.unavailable'
+        : outcome.status === 'disabled' ? 'search.disabled'
+        : outcome.status === 'cancelled' ? 'search.cancelled'
+        : outcome.message === 'empty' ? 'search.empty'
+        : outcome.message === 'cwd' ? 'search.cwd'
+        : 'search.failed'
+      this.pushRow(represent('command-feedback', {
+        kind: outcome.status === 'invalid' || outcome.status === 'unavailable' || outcome.status === 'disabled' ? 'system' : 'error',
+        text: key === 'search.failed' ? t(key, { reason: outcome.message ?? outcome.status }) : t(key),
+      }))
+      this.markDirty()
+      return
+    }
+    this.sessionSearchHits = [...outcome.hits]
+    const lines = outcome.hits.map((hit, index) => ({
+      kind: 'system' as const,
+      text: t('search.line', {
+        index: index + 1,
+        title: hit.title === undefined || hit.title === '' ? t('search.untitled') : hit.title,
+        field: hit.field,
+        snippet: markSnippetHighlights(hit.snippet, hit.highlights),
+      }),
+    }))
+    if (lines.length === 0) {
+      lines.push({ kind: 'system', text: t('search.none') })
+    }
+    if (outcome.progress?.state === 'indexing' || outcome.complete !== true) {
+      lines.push({ kind: 'system', text: t(outcome.progress?.state === 'indexing' ? 'search.indexing' : 'search.partial') })
+    }
+    if (outcome.hasMore) lines.push({ kind: 'system', text: t('search.more') })
+    if (this.lineMode) {
+      for (const line of lines) this.pushRow(represent('command-feedback', { kind: 'system', text: line.text }))
+      this.markDirty()
+      return
+    }
+    this.openScreen({
+      kind: 'report',
+      report: 'help',
+      title: t('search.title'),
+      lines,
+      offset: 0,
+      notice: t('search.confirmHint'),
+      copyText: lines.map(line => line.text).join('\n'),
+    })
+  }
+
+  private async confirmSessionSearchHit(screen: ScreenState): Promise<void> {
+    if (this.sessionSearchHits.length === 0) return
+    const index = Math.max(0, Math.min(this.sessionSearchHits.length - 1, screen.offset))
+    const hit = this.sessionSearchHits[index]
+    if (hit === undefined) return
+    const answer = await this.askScreenConfirm(t('search.confirm', { id: hit.sessionId }), t('search.confirmHint'))
+    if (answer !== 'y') return
+    screen.notice = t('search.confirmed', { id: hit.sessionId })
+    this.markDirty()
   }
 
   /**
@@ -13931,6 +14011,10 @@ export class SshTui {
       this.handleSearchScreenKey(combined, moved)
       return
     }
+    if (screen.title === t('search.title') && (combined === '\r' || combined === '\n')) {
+      void this.confirmSessionSearchHit(screen)
+      return
+    }
     // A burst of line breaks in one read is a paste from a console that cannot say so
     // (`looksLikePasteBurst`): it belongs in the field as one edit, which is how a
     // pasted key or model list survives a terminal without bracketed paste. The Reader
@@ -16890,6 +16974,9 @@ export class SshTui {
         break
       case 'find':
         this.runFindCommand(arg)
+        break
+      case 'search':
+        void this.runSessionSearchCommand(arg)
         break
       case 'clear':
         // A presentation-only cutoff (AD-4). Nothing is deleted: not the rows, not
