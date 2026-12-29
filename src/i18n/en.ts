@@ -1035,6 +1035,7 @@ export const en: Record<string, string> = {
   'cleanup.working': 'Scanning and deleting blank sessions…',
   'cleanup.dryRun': 'Scan done: {pruned} session(s) never saw user input and can be deleted ({kept} kept, {unreadable} unreadable and kept).',
   'cleanup.done': 'Done: deleted {pruned} session(s) that never saw user input ({kept} kept, {unreadable} unreadable and kept).',
+  'cleanup.unsupported': 'Session deletion is not available. Listing, search, and exit do not delete. Use /cleanup --dry-run to count only.',
   'retryauth.status': 'Auto-retry on provider-side auth failure: {state}.',
   'retryauth.on': 'on',
   'retryauth.off': 'off',

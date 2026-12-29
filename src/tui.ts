@@ -107,7 +107,7 @@ import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import { launchEnvPersistence } from './launch-env.js'
 import { formatFooterCwd } from './session-list.js'
-import { pruneBlankSessions } from './session-list.js'
+import { pruneBlankSessions, sessionDeletionSupported } from './session-list.js'
 import { collectDiag, formatDiag } from './diag.js'
 import { runInHmrTransaction, type HmrTransactions } from './hmr-transaction.js'
 import { createDiagnosticIncident, publishDiagnosticFailure } from './diagnostics/index.js'
@@ -13262,12 +13262,24 @@ export class SshTui {
       this.markDirty()
       return
     }
-    this.pushRow(represent('command-feedback', { kind: 'system', text: t(dryRun ? 'cleanup.scanning' : 'cleanup.working') }))
+    if (!dryRun && !sessionDeletionSupported(persistence)) {
+      this.pushRow(represent('command-feedback', { kind: 'system', text: t('cleanup.unsupported') }))
+      this.markDirty()
+      return
+    }
+    if (!dryRun) {
+      // Safe Host deletion is not implemented in this round. Even when the
+      // service advertises delete, refuse rather than falling back to rm.
+      this.pushRow(represent('command-feedback', { kind: 'system', text: t('cleanup.unsupported') }))
+      this.markDirty()
+      return
+    }
+    this.pushRow(represent('command-feedback', { kind: 'system', text: t('cleanup.scanning') }))
     this.markDirty()
-    const result = await pruneBlankSessions(persistence, String(this.agent.session.id), { dryRun })
+    const result = await pruneBlankSessions(persistence, String(this.agent.session.id), { dryRun: true })
     this.pushRow(represent('command-feedback', {
       kind: 'system',
-      text: t(dryRun ? 'cleanup.dryRun' : 'cleanup.done', {
+      text: t('cleanup.dryRun', {
         pruned: String(result.pruned),
         kept: String(result.kept),
         unreadable: String(result.unreadable),

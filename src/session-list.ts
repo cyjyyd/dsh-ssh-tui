@@ -5,12 +5,10 @@
  */
 
 import { existsSync, statSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
-import { dirname, isAbsolute } from 'node:path'
+import { isAbsolute } from 'node:path'
 import {
   inspectPersistenceSession,
   listPersistenceHeaders,
-  persistenceLocate,
   type SessionHeaderLike,
 } from './dsh-compat.js'
 import { t } from './i18n/index.js'
@@ -67,40 +65,27 @@ function isBlankSession(hasUserInput: boolean, hasReply: boolean, unfinishedTurn
   return !hasUserInput && !hasReply && !unfinishedTurn
 }
 
-/** Delete one session's on-disk artifacts (log directory), best effort. */
 /**
- * Delete one session's artifacts by id.
+ * Direct recursive deletion is not a supported cleanup path.
  *
- * `false` means the persistence layer could not locate it (already gone, or a
- * service that does not expose `locate`) — never an error worth surfacing, since
- * the only caller is tidying up on the way out.
- * @param persistence - the session persistence service.
- * @param id - the session id.
- * @returns true when a directory was found and removed.
+ * Listing, search, and exit only hide confirmed-blank sessions. Unknown logs
+ * stay. A later explicit cleanup may use Host `reserveDeletion`; until that
+ * capability is mounted and approved, this function refuses and deletes nothing.
  */
-export async function pruneSessionById(persistence: object | undefined, id: string): Promise<boolean> {
-  if (persistence === undefined) return false
-  try {
-    const location = persistenceLocate(persistence, { id })
-    if (location?.path === undefined || location.path === '') return false
-    await rm(dirname(location.path), { recursive: true, force: true })
-    return true
-  } catch {
-    return false
-  }
+export async function pruneSessionById(_persistence: object | undefined, _id: string): Promise<boolean> {
+  return false
 }
 
-async function pruneSessionArtifacts(
-  persistence: object,
-  meta: object,
-): Promise<void> {
+/** True when the mounted persistence service can reserve and delete a session. */
+export function sessionDeletionSupported(persistence: object | undefined): boolean {
+  if (persistence === undefined || persistence === null || typeof persistence !== 'object') return false
+  const capabilities = (persistence as { capabilities?: unknown }).capabilities
+  if (typeof capabilities !== 'function') return false
   try {
-    const location = persistenceLocate(persistence, meta)
-    if (location?.path !== undefined && location.path !== '') {
-      await rm(dirname(location.path), { recursive: true, force: true })
-    }
+    const caps = capabilities.call(persistence) as { delete?: unknown }
+    return caps?.delete === true && typeof (persistence as { reserveDeletion?: unknown }).reserveDeletion === 'function'
   } catch {
-    // Best effort: a stuck artifact only means the row lingers once more.
+    return false
   }
 }
 
@@ -535,7 +520,7 @@ class ResumableSessionSource {
     this.inspected.push(item)
   }
 
-  /** Resolve one header into a row. Blank sessions are pruned and skipped. */
+  /** Resolve one header into a row. Confirmed-blank sessions are hidden, never deleted. */
   async resolve(meta: SessionHeaderLike): Promise<InspectedSession | undefined> {
     const stat = sessionArtifactStat(this.persistence, meta)
     const cached = this.index.get(String(meta.id))
@@ -549,7 +534,6 @@ class ResumableSessionSource {
       this.index.delete(String(meta.id))
       this.indexDirty = true
       this.prunedCount += 1
-      if (!this.dryRun) void pruneSessionArtifacts(this.persistence, meta)
       return undefined
     }
     if (stat.size > 0) {
@@ -635,11 +619,9 @@ class ResumableSessionSource {
       const unverifiedHost = host.kind === 'zombie'
         || (host.identity ?? 'verified') !== 'verified'
         || hostHealth !== 'reachable'
-      // A live Host whose session never saw input nor a reply is a crashed
-      // boot: stop it, remove its artifacts, and keep it out of the picker.
-      // Only a positively read, materialized blank log counts. A failed or
-      // detached read is unknown — acting on it (SIGTERM + prune) removed a
-      // live session's directory before.
+      // A live Host whose session never saw input nor a reply is hidden from
+      // the picker. Listing does not stop the Host and does not delete the
+      // log: unknown or blank is kept on disk.
       let blankLive = false
       let unreadableLive = false
       let liveHasUserInput = false
@@ -668,9 +650,6 @@ class ResumableSessionSource {
       }
       if (blankLive && !unverifiedHost) {
         this.blankLiveIds.add(host.sessionId)
-        try { process.kill(host.lock.pid, 'SIGTERM') } catch { /* already gone */ }
-        const header = this.candidates.find(candidate => candidate.id === host.sessionId)
-        if (header !== undefined) void pruneSessionArtifacts(this.persistence, header)
         continue
       }
       const injected: InspectedSession = {
@@ -750,35 +729,28 @@ export async function openResumableSessionPager(
 }
 
 /**
- * Delete every session that never saw user input, and report what happened.
+ * Count sessions that never saw user input. Listing never deletes them.
  *
- * The picker prunes these as it resolves them, but only for the surface that
- * looks at them: a launch that died before doing anything kept showing up in
- * *other* profiles' menus (the web session list reads the same artifacts without
- * this filter). So the same rule is offered as an explicit sweep, which is also
- * what `/cleanup` runs.
- * @param persistence - the session persistence service.
- * @param currentId - the live session, never a candidate for deletion.
- * @param options - `listHosts` for test injection.
- * @returns how many were deleted, how many were kept, and how many could not be
- *   read (an unreadable log is kept: it might be a live writer).
+ * `/cleanup --dry-run` uses this count. An actual delete is refused unless a
+ * later, approved Host `reserveDeletion` path is mounted; this function does
+ * not fall back to recursive `rm`.
  */
 export async function pruneBlankSessions(
   persistence: object,
   currentId: string,
   options: { listHosts?: HostLister; dryRun?: boolean } = {},
-): Promise<{ pruned: number; kept: number; unreadable: number }> {
-  const source = await ResumableSessionSource.open(persistence, currentId, options)
+): Promise<{ pruned: number; kept: number; unreadable: number; deleted: boolean }> {
+  const source = await ResumableSessionSource.open(persistence, currentId, { ...options, dryRun: true })
   const total = source.remaining
   await source.take(Number.POSITIVE_INFINITY)
   const sessions = await source.listing()
   await source.flushIndex()
   const unreadable = sessions.filter(session => session.unreadable === true).length
   return {
-    // Under `dryRun` this is the count that *would* be deleted.
     pruned: source.prunedCount,
     kept: Math.max(0, total - source.prunedCount - unreadable),
     unreadable,
+    deleted: false,
   }
 }
 

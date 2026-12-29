@@ -1037,6 +1037,7 @@ export const zh: Record<string, string> = {
   'cleanup.working': '正在扫描并清理空会话…',
   'cleanup.dryRun': '扫描完成：有 {pruned} 个从未有过用户输入的会话可清理（已保留 {kept} 个，{unreadable} 个无法读取而保留）。',
   'cleanup.done': '清理完成：删除 {pruned} 个从未有过用户输入的会话（保留 {kept} 个，{unreadable} 个无法读取而保留）。',
+  'cleanup.unsupported': '当前不能删除会话。列表、搜索和退出都不会删除；安全删除能力未获准启用。可用 /cleanup --dry-run 只统计。',
   'retryauth.status': '提供商侧鉴权失败自动重试：{state}。',
   'retryauth.on': '开',
   'retryauth.off': '关',

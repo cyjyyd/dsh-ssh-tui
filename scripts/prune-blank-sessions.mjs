@@ -24,7 +24,7 @@
  *
  * @module dsh-ssh-tui/scripts/prune-blank-sessions
  */
-import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import process from 'node:process'
 import { execFileSync } from 'node:child_process'
@@ -123,16 +123,8 @@ function main(argv) {
         continue
       }
       if (remove) {
-        try {
-          rmSync(sessionDir, { recursive: true, force: true })
-          process.stdout.write(`deleted  ${sessionDir}\n`)
-        } catch (error) {
-          // A directory we may not remove (permissions, a read-only mount) must
-          // not abort the sweep: report it and keep going, so one locked session
-          // cannot stop the machine from being tidied.
-          failed += 1
-          process.stdout.write(`FAILED   ${sessionDir}: ${error.message}\n`)
-        }
+        failed += 1
+        process.stdout.write(`REFUSED  ${sessionDir}: direct recursive deletion is not supported\n`)
       } else {
         process.stdout.write(`would delete ${sessionDir} (${Math.round(size / 1024)}kB)\n`)
       }
@@ -145,8 +137,9 @@ function main(argv) {
   if (olderFormats > 0) {
     process.stdout.write(`${olderFormats} blank session(s) predate the current log format and were only reported\n`)
   }
-  if (!remove && blank > 0) process.stdout.write('run again with --delete to remove them\n')
-  return 0
+  if (remove) process.stdout.write('direct recursive deletion is not supported; nothing was removed\n')
+  else if (blank > 0) process.stdout.write('listing reports blank sessions and does not delete them\n')
+  return remove ? 1 : 0
 }
 
 if (process.argv[1] !== undefined && import.meta.url === new URL(`file://${process.argv[1]}`).href) {

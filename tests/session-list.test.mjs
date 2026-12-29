@@ -132,7 +132,7 @@ test('sessions that fail to read stay visible and are marked unreadable', async 
   assert.equal(listed[2].label, 'broken-recent')
 })
 
-test('blank sessions are deleted and never listed as resumable', async () => {
+test('blank sessions are hidden and never deleted by listing', async () => {
   const { mkdtempSync, mkdirSync, writeFileSync, existsSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
@@ -159,9 +159,9 @@ test('blank sessions are deleted and never listed as resumable', async () => {
 
   const listed = await listResumableSessions(persistence, '', async () => [])
   await new Promise(resolve => setTimeout(resolve, 60)) // 删除是 best-effort 异步
-  // 空白会话：删除且不列出；仅剩错误回复会话（错误算回复，保留）
+  // 空白会话：隐藏且不列出；产物留在磁盘。错误回复会话保留。
   assert.deepEqual(listed.map(item => item.id), ['error-kept'])
-  assert.equal(existsSync(join(dir, 'blank-boot')), false, 'blank artifacts deleted')
+  assert.equal(existsSync(join(dir, 'blank-boot')), true, 'blank artifacts stay on disk')
   assert.equal(existsSync(join(dir, 'error-kept')), true, 'error-reply session kept')
 })
 
@@ -263,7 +263,7 @@ test('a live Host mid-turn is not stopped, and its log is not pruned', async () 
   }
 })
 
-test('blank attachable hosts are stopped and kept out of the picker', async () => {
+test('blank attachable hosts are hidden and not stopped by listing', async () => {
   const blank = readableSession('blank-live', 500)
   blank.events = blank.events.slice(0, 3)
   const sessions = new Map([['blank-live', blank]])
@@ -277,7 +277,7 @@ test('blank attachable hosts are stopped and kept out of the picker', async () =
   try {
     const listed = await listResumableSessions(persistence, '', listHosts)
     assert.equal(listed.length, 0)
-    assert.deepEqual(killed, [999999])
+    assert.deepEqual(killed, [], 'listing must not signal a blank Host')
   } finally {
     process.kill = originalKill
   }
