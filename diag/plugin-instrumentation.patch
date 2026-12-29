@@ -1,0 +1,410 @@
+--- a/lib/tui.js
++++ b/lib/tui.js
+@@ -2572,28 +2572,38 @@
+      * tear the channel down while those bytes are still in `pendingBytes`.
+      */
+     async flushSavedDisplay(timeoutMs = 2_000) {
++        __diag(`TUI.flushSavedDisplay enter timeout=${timeoutMs} pending=${this.pendingBytes()} attached=${this.displayHost?.attached} inSave=${this.saveInTransaction}`);
+         // A headless Host with no relay has nowhere to drain: the frame is already
+         // owned by the display socket once `sendStdout` returns, or there is no
+         // display at all. Waiting on local stdout here would stall dispose.
+-        if (this.headlessDisplay && this.displayHost?.attached !== true)
++        if (this.headlessDisplay && this.displayHost?.attached !== true) {
++            __diag('TUI.flushSavedDisplay skip-no-display');
+             return;
++        }
+         const deadline = Date.now() + timeoutMs;
+         while (Date.now() < deadline) {
+             const pending = this.pendingBytes();
+-            if (pending === undefined || pending <= 0)
++            if (pending === undefined || pending <= 0) {
++                __diag(`TUI.flushSavedDisplay drained pending=${pending} waited=${Date.now() - (deadline - timeoutMs)}ms`);
+                 return;
++            }
+             await new Promise(resolve => setTimeout(resolve, 10));
+         }
++        __diag(`TUI.flushSavedDisplay timeout pending=${this.pendingBytes()}`);
+     }
+     /** Restore the terminal and drop event wiring. Waits for a saved frame to leave, then closes. */
+     async dispose() {
+-        if (this.disposed)
++        if (this.disposed) {
++            __diag('TUI.dispose already-disposed');
+             return;
++        }
+         this.probeNote(`host dispose inSave=${this.saveInTransaction}`);
++        __diag(`TUI.dispose enter inSave=${this.saveInTransaction} saveFlush=${this.saveFlush !== undefined} pending=${this.displayHost?.pendingBytes?.()} attached=${this.displayHost?.attached} headless=${this.headlessDisplay} stack=${__diagStack()}`);
+         if (this.saveFlush !== undefined)
+             await this.saveFlush.catch(() => { });
+         else if (this.saveInTransaction)
+             await this.flushSavedDisplay();
++        __diag('TUI.dispose after-flush');
+         this.disposed = true;
+         this.exiting = true;
+         this.clearDetachedIdleTimer();
+@@ -2640,8 +2650,10 @@
+         this.detachDisplay();
+         const host = this.displayHost;
+         this.displayHost = undefined;
++        __diag(`TUI.dispose closing-display-host=${host !== undefined}`);
+         if (host !== undefined)
+             await host.close();
++        __diag('TUI.dispose close-done');
+     }
+     /**
+      * `/diag`: collect the local facts about this session's channel, lock, and
+@@ -2908,8 +2920,10 @@
+             return;
+         if (this.disposed)
+             return;
++        __diag(`TUI.requestExit enter code=${code}`);
+         this.exiting = true;
+         this.clearDetachedIdleTimer();
++        __diag('TUI.requestExit sendGoodbye');
+         this.displayHost?.sendGoodbye();
+         await this.dispose();
+         if (!this.headlessDisplay)
+@@ -2949,6 +2963,7 @@
+      * or closing a socket after we already detached, is not an SSH hangup.
+      */
+     handleDisplayDetach(info) {
++        __diag(`TUI.handleDisplayDetach info=${JSON.stringify(info ?? null)} disposed=${this.disposed} hangingUp=${this.hangingUp} detached=${this.displayDetached}`);
+         if (this.disposed || this.hangingUp)
+             return;
+         if (info?.replaced === true)
+@@ -2966,6 +2981,7 @@
+     async handleHangup() {
+         if (this.hangingUp || this.disposed)
+             return;
++        __diag(`TUI.handleHangup enter inSave=${this.saveInTransaction} stack=${__diagStack()}`);
+         this.hangingUp = true;
+         // The one place a real detach starts from, so the reconnect notice can say
+         // how long the user was away. A boot attach never sets it.
+@@ -11214,6 +11230,7 @@
+         this.onRouteSettled?.(route);
+     }
+     async rememberRoute(selection) {
++        __diag(`TUI.rememberRoute enter provider=${selection.provider}`);
+         // The session's record is kept even when the settings service is missing:
+         // coming back to this conversation on the same supplier is the point of it.
+         this.noteSessionRoute();
+@@ -11321,6 +11338,7 @@
+      * when neither path sticks.
+      */
+     async persistDefaultSelection(next) {
++        __diag('TUI.persistDefaultSelection enter');
+         const settings = this.ctx.get('settings');
+         const defaultModel = this.ctx.get('agentDefaultModel');
+         if (defaultModel !== undefined) {
+@@ -11372,6 +11390,7 @@
+      * old provider.
+      */
+     async syncSubagentToProvider(provider, listed = [], force = false) {
++        __diag(`TUI.syncSubagentToProvider enter provider=${provider} force=${force}`);
+         // Children follow the family the user sees, not the protocol row the parent
+         // request happens to use.
+         provider = this.displayProviderId(provider);
+@@ -12403,6 +12422,7 @@
+      * the next boot composes, not what this process has already composed.
+      */
+     async ensureProfileAgentPlane(profile = profileFromArgv()) {
++        __diag('TUI.ensureProfileAgentPlane enter');
+         const generation = this.settingsGeneration;
+         const tools = this.agentPlaneTools();
+         const missing = generation === 'forms'
+@@ -12412,9 +12432,13 @@
+                 : row.id === 'code-runtime'
+                     ? !this.hasHostService('codeRuntime')
+                     : true);
+-        if (missing.length === 0)
++        if (missing.length === 0) {
++            __diag('TUI.ensureProfileAgentPlane present');
+             return 'present';
+-        return ensureRosterRows(resolveDshHome(), profile, missing, generation);
++        }
++        const __r = await ensureRosterRows(resolveDshHome(), profile, missing, generation);
++        __diag(`TUI.ensureProfileAgentPlane wrote=${__r} missing=${missing.map(r => r.id).join(',')}`);
++        return __r;
+     }
+     /** Re-read the roster fact this process was composed with (cheap, no IO). */
+     refreshRosterHealth() {
+@@ -14694,23 +14718,30 @@
+         // See `runInHmrTransaction` for why the earlier per-service transactions
+         // could invert that order on Windows.
+         const hmr = this.ctx.get('hmr');
++        __diag(`TUI.saveOnboarding enter hmr=${hmr !== undefined} runExclusive=${typeof hmr?.runExclusive}`);
+         this.saveInTransaction = true;
+         try {
+             await runInHmrTransaction(hmr, async () => {
++                __diag('TUI.saveOnboarding within-tx enter');
+                 await this.saveOnboardingWithinTransaction();
++                __diag(`TUI.saveOnboarding within-tx returned onboardingUndefined=${this.onboarding === undefined}`);
+                 // A failed save keeps the wizard on screen. A successful one has already
+                 // painted the confirmation; this second paint is the workspace frame the
+                 // save's finally block queued after onboardDone. Both must leave the
+                 // relay before HMR is released.
+                 if (this.onboarding === undefined) {
++                    __diag('TUI.saveOnboarding second-paint');
+                     this.paint();
+                     this.saveFlush = this.flushSavedDisplay();
+                     await this.saveFlush;
++                    __diag('TUI.saveOnboarding second-flush-done');
+                     this.probeNote('save flush');
+                 }
+             });
++            __diag('TUI.saveOnboarding after-tx');
+         }
+         finally {
++            __diag(`TUI.saveOnboarding finally inSave=${this.saveInTransaction}`);
+             this.saveInTransaction = false;
+             this.saveFlush = undefined;
+         }
+@@ -14719,6 +14750,7 @@
+         const state = this.onboarding;
+         if (state === undefined)
+             return;
++        __diag(`TUI.saveOnboardingWithinTransaction enter providerType=${state.providerType}`);
+         // `/setup` can switch the parent route (that is the point of adding a key),
+         // so remember where it pointed before the wizard's answer is applied: the
+         // subagent pin question below needs the old value.
+@@ -14991,14 +15023,18 @@
+      * that asked for the setup in the first place.
+      */
+     async onboardDone(text) {
++        __diag('TUI.onboardDone enter');
+         const profile = profileFromArgv();
+         let repairNote;
+         const finish = async () => {
++            __diag('TUI.onboardDone finish enter');
+             try {
+                 // The wizard wrote settings and the model selection through the profile
+                 // patch. Only after those writes are complete does the agent-plane repair
+                 // run, so it cannot be undone by the wizard's own patch update.
++                __diag('TUI.onboardDone ensureProfileAgentPlane call');
+                 const repaired = await this.ensureProfileAgentPlane(profile);
++                __diag(`TUI.onboardDone ensureProfileAgentPlane returned=${repaired}`);
+                 if (repaired === 'written') {
+                     repairNote = t('onboard.agentPlaneAdded', {
+                         path: rosterPatchPath(resolveDshHome(), profile),
+@@ -15035,24 +15071,31 @@
+             // the saved workspace either way.
+             this.onboarding = undefined;
+             this.closeScreen();
++            __diag('TUI.onboardDone paint');
+             this.paint();
+             this.saveFlush = this.flushSavedDisplay();
+             await this.saveFlush;
++            __diag(`TUI.onboardDone flush-done pending=${this.pendingBytes()}`);
+             this.probeNote('save flush');
+         };
+         const hmr = this.ctx.get('hmr');
++        __diag(`TUI.onboardDone hmr=${hmr !== undefined} runExclusive=${typeof hmr?.runExclusive}`);
+         if (hmr?.runExclusive === undefined) {
+             await finish();
+             return;
+         }
+         let started = false;
+         try {
++            __diag('TUI.onboardDone hmr.runExclusive call');
+             await hmr.runExclusive(async () => {
+                 started = true;
++                __diag('TUI.onboardDone hmr.runExclusive joined');
+                 await finish();
+             });
++            __diag('TUI.onboardDone hmr.runExclusive resolved');
+         }
+         catch (error) {
++            __diag(`TUI.onboardDone hmr.runExclusive error=${error?.message}`);
+             if (!started && error instanceof Error
+                 && /HMR transactions cannot be nested|HMR is disposed/u.test(error.message)) {
+                 await finish();
+@@ -16573,10 +16616,13 @@
+         start(existing);
+     return {
+         async dispose() {
++            __diag('mountTui.controller.dispose enter');
+             stopWaiting();
+             await controller?.dispose();
++            __diag('mountTui.controller.dispose done');
+         },
+         async handleHangup() {
++            __diag('mountTui.controller.handleHangup enter');
+             await controller?.handleHangup();
+         },
+         disconnectPolicy() {
+@@ -16587,4 +16633,6 @@
+         },
+     };
+ }
+-//# sourceMappingURL=tui.js.map
+\ 文件末尾没有换行符
++//# sourceMappingURL=tui.js.map
++function __diag(msg) { try { const __line = `[DIAG ${Date.now()} ${process.pid} tui] ${msg}\n`; const __f = process.env.DSH_DIAG_LOG_FILE; if (__f) process.getBuiltinModule('node:fs').appendFileSync(__f, __line); else process.stderr.write(__line); } catch {} }
++function __diagStack() { try { return (new Error().stack || '').split('\n').slice(2, 7).map(s => s.trim()).join(' <- ') } catch { return '' } }
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -158,6 +158,7 @@
+     installRouteMemory(ctx);
+     installUiLocale(ctx);
+     ctx.effect(() => {
++        __diag(`ssh-tui effect setup entry=${ctx.fiber?.entry?.options?.id} uid=${ctx.fiber?.uid} hmr=${typeof ctx.get('hmr')?.runExclusive}`);
+         let disposed = false;
+         let handle;
+         let controller;
+@@ -165,6 +166,7 @@
+         let sessionLockInfoHeld;
+         let hostOrphaned = false;
+         const dropSessionLock = async () => {
++            __diag(`ssh-tui dropSessionLock enter held=${sessionLockPathHeld !== undefined}`);
+             const path = sessionLockPathHeld;
+             sessionLockPathHeld = undefined;
+             sessionLockInfoHeld = undefined;
+@@ -723,12 +725,17 @@
+                 // Busy SSH drop: keep agent + display socket. Launcher fiber dispose
+                 // must not release the lock or cancel the leftover Host. Idle hangup
+                 // never sets this flag, so the lock is released below.
++                __diag('ssh-tui effect disposer hostOrphaned-return');
+                 return;
+             }
++            __diag(`ssh-tui effect disposer enter disposed=${disposed} hostProcess=${isTuiHostProcess()} stack=${__diagStack()}`);
+             disposed = true;
+             pickerAbort.abort();
++            __diag('ssh-tui effect disposer controller.dispose call');
+             await controller?.dispose();
++            __diag('ssh-tui effect disposer controller.dispose done');
+             await handle?.dispose();
++            __diag('ssh-tui effect disposer handle.dispose done');
+             // A launch that never saw the reader's input leaves nothing worth keeping:
+             // the picker hides such sessions, but other profiles' menus (the web one)
+             // list the same artifacts, so quitting straight away used to litter them.
+@@ -741,4 +748,6 @@
+         };
+     }, 'ssh-tui');
+ }
+-//# sourceMappingURL=index.js.map
+\ 文件末尾没有换行符
++//# sourceMappingURL=index.js.map
++function __diag(msg) { try { const __line = `[DIAG ${Date.now()} ${process.pid} index] ${msg}\n`; const __f = process.env.DSH_DIAG_LOG_FILE; if (__f) process.getBuiltinModule('node:fs').appendFileSync(__f, __line); else process.stderr.write(__line); } catch {} }
++function __diagStack() { try { return (new Error().stack || '').split('\n').slice(2, 7).map(s => s.trim()).join(' <- ') } catch { return '' } }
+--- a/lib/hmr-transaction.js
++++ b/lib/hmr-transaction.js
+@@ -11,7 +11,9 @@
+ const outsideTransactions = AsyncLocalStorage.snapshot();
+ /** Take the host lock and run under a fresh, live token for this service. */
+ function acquire(hmr, original, operation) {
++    __diag('acquire queue call');
+     return original.call(hmr, () => {
++        __diag('acquire task-start');
+         const token = { service: hmr, live: true };
+         return current.run(token, async () => {
+             try {
+@@ -22,6 +24,7 @@
+                 // that runs later still carries this token, but must not be allowed to
+                 // skip the next service lock because of it.
+                 token.live = false;
++                __diag('acquire task-end');
+             }
+         });
+     });
+@@ -36,9 +39,12 @@
+     originals.set(hmr, original);
+     hmr.runExclusive = function exclusive(operation) {
+         const transaction = current.getStore();
++        __diag(`wrapped runExclusive hasTx=${transaction !== undefined} sameService=${transaction?.service === hmr} live=${transaction?.live}`);
+         if (transaction !== undefined && transaction.service === hmr) {
+-            if (transaction.live)
++            if (transaction.live) {
++                __diag('wrapped runExclusive join');
+                 return Promise.resolve().then(operation);
++            }
+             // A descendant that outlived its transaction is an outsider: it must take
+             // a new lock, not inherit the old one.
+             return outsideTransactions(() => acquire(hmr, original, operation));
+@@ -74,9 +80,13 @@
+  * @returns whatever `run` returns.
+  */
+ export async function runInHmrTransaction(hmr, run) {
+-    if (hmr === undefined || typeof hmr.runExclusive !== 'function')
++    __diag(`runInHmrTransaction hmr=${hmr !== undefined} runExclusive=${typeof hmr?.runExclusive}`);
++    if (hmr === undefined || typeof hmr.runExclusive !== 'function') {
++        __diag('runInHmrTransaction direct');
+         return run();
++    }
+     patchRunExclusive(hmr);
+     return hmr.runExclusive(run);
+ }
+-//# sourceMappingURL=hmr-transaction.js.map
+\ 文件末尾没有换行符
++//# sourceMappingURL=hmr-transaction.js.map
++function __diag(msg) { try { const __line = `[DIAG ${Date.now()} ${process.pid} hmrtx] ${msg}\n`; const __f = process.env.DSH_DIAG_LOG_FILE; if (__f) process.getBuiltinModule('node:fs').appendFileSync(__f, __line); else process.stderr.write(__line); } catch {} }
+--- a/lib/display-sock.js
++++ b/lib/display-sock.js
+@@ -858,6 +858,7 @@
+         }
+     }
+     sendGoodbye() {
++        __diag(`sendGoodbye stack=${__diagStack()}`);
+         const socket = this.socket;
+         if (socket === undefined)
+             return;
+@@ -880,6 +881,7 @@
+      * re-attached over the user's own `/exit` instead of exiting.
+      */
+     async farewellAndReap(socket) {
++        __diag(`farewellAndReap enter stack=${__diagStack()}`);
+         await new Promise(resolve => {
+             let settled = false;
+             const done = () => {
+@@ -906,6 +908,7 @@
+         });
+     }
+     async close() {
++        __diag(`DisplayHost.close enter stack=${__diagStack()}`);
+         const socket = this.socket;
+         this.socket = undefined;
+         this.attached = false;
+@@ -1087,7 +1090,8 @@
+             return '';
+         try {
+             const detail = (await readFile(errFile, 'utf8')).trim();
+-            await unlink(errFile);
++            if (process.env.DSH_DIAG_KEEP_HOST_STDERR !== '1')
++                await unlink(errFile);
+             return detail;
+         }
+         catch {
+@@ -1112,7 +1116,8 @@
+         if (await displaySockExists(path)) {
+             if (errFile !== undefined) {
+                 try {
+-                    await unlink(errFile);
++                    if (process.env.DSH_DIAG_KEEP_HOST_STDERR !== '1')
++                        await unlink(errFile);
+                 }
+                 catch { /* ignore */ }
+             }
+@@ -1580,6 +1585,7 @@
+                 return;
+             settled = true;
+             traceRelay('relay-finish', reason);
++            __diag(`relay finish reason=${reason}`);
+             note(`settling: ${reason}`);
+             void releaseTerminal().then(() => {
+                 cleanup();
+@@ -2090,6 +2096,7 @@
+                     }
+                 }
+                 else if (frame.type === FRAME_GOODBYE) {
++                    __diag('relay received FRAME_GOODBYE');
+                     finish('goodbye');
+                     return;
+                 }
+@@ -2109,4 +2116,6 @@
+         socket.on('close', () => finish('host-closed'));
+     });
+ }
+-//# sourceMappingURL=display-sock.js.map
+\ 文件末尾没有换行符
++//# sourceMappingURL=display-sock.js.map
++function __diag(msg) { try { const __line = `[DIAG ${Date.now()} ${process.pid} sock] ${msg}\n`; const __f = process.env.DSH_DIAG_LOG_FILE; if (__f) process.getBuiltinModule('node:fs').appendFileSync(__f, __line); else process.stderr.write(__line); } catch {} }
++function __diagStack() { try { return (new Error().stack || '').split('\n').slice(2, 7).map(s => s.trim()).join(' <- ') } catch { return '' } }

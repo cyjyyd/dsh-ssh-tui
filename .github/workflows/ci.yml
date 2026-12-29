@@ -1,8 +1,8 @@
 name: ci
+# DIAGNOSTIC BRANCH (diag/relay-firstsave-0.9.3): the full product CI matrix is
+# disabled here so a diagnostic Draft PR only runs diag-firstsave.yml.
 on:
-  push:
-    branches: [main, release/0.8.4]
-  pull_request:
+  workflow_dispatch:
 # Every PR job is read-only. Receiver credentials are never referenced here;
 # the default-branch diagnostics-relay workflow owns the only publisher.
 permissions:
