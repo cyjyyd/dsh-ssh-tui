@@ -23,7 +23,7 @@ import { inspectTarball } from './artifact-smoke.mjs'
 const require = createRequire(import.meta.url)
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)))
 const CLI = require.resolve('@deepseek-ai/dsh/lib/bin.js')
-const LICENSE_SHA256 = '3604cc73ccb1f5f316f94df35fef7adb4b4f8b73faa94071f18368139a474101'
+const LICENSE_SHA256 = 'b3f6965611adca5d0259a542200cd12ecae6f49902a32ceea4d4e6ba01d2acdc'
 
 function committedManifest() {
   const shown = spawnSync('git', ['show', 'HEAD:package.json'], {

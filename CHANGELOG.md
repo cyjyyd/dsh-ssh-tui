@@ -12,6 +12,16 @@
 
 ---
 
+## Unreleased — MITNC-1.1（2026-12-29）
+
+### Changed
+
+- **许可更新为 MITNC-1.1**：根目录 `LICENSE` 采用上游
+  [MITNC-1.1](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE) 正文，仅将版权行改为
+  `Copyright (c) 2026 cyjyyd`。README 双语 License 段改为 MIT + No Capture（MITNC-1.1）。
+  已发布 tag、npm 产物与 dist-tag 不改写；已按 MITNC-1.0 发布的副本仍适用其当时附带的许可文本。
+  本条不发布新版本，不改 `latest` / `next`。
+
 ## 0.9.3 — 未发布正式候选（2026-12-26，`RELAY-093-STABLE-FREEZE-01`）
 
 > 本隔离分支 `release/relay-0.9.3` 基于 exact RC.2 `4eccccfa73356b821ee59cd7f9e2a3e5342e6eb9` /

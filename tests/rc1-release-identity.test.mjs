@@ -170,9 +170,11 @@ const ZH_092_DISCLOSURE =
 const EN_092_DISCLOSURE =
   'Windows Server family (including Server 2025) is outside the supported scope of 0.9.2. The historical Windows Server 2025 question-wait double-newline CI RED remains, with root cause unknown; Server compatibility is not guaranteed.';
 const LICENSE_SHA256 =
+  'b3f6965611adca5d0259a542200cd12ecae6f49902a32ceea4d4e6ba01d2acdc';
+const HISTORICAL_MITNC_10_SHA256 =
   '3604cc73ccb1f5f316f94df35fef7adb4b4f8b73faa94071f18368139a474101';
 
-test('package identity is the unreleased 0.9.3 stable candidate with ten Hosts and MITNC-1.0 license', () => {
+test('package identity is the unreleased 0.9.3 stable candidate with ten Hosts and MITNC-1.1 license', () => {
   const pkg = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
   const license = read('LICENSE');
@@ -205,10 +207,11 @@ test('package identity is the unreleased 0.9.3 stable candidate with ten Hosts a
   assert.equal(
     createHash('sha256').update(license, 'utf8').digest('hex'),
     LICENSE_SHA256,
-    'LICENSE must remain the byte-for-byte origin/main MITNC-1.0 text',
+    'LICENSE must remain the byte-for-byte MITNC-1.1 text with the project copyright line',
   );
-  assert.match(license, /^MIT \+ NO CLAUDE License \(MITNC-1\.0\)/m, 'LICENSE must be MITNC-1.0');
-  assert.match(license, /^SPDX-License-Identifier: LicenseRef-MITNC-1\.0$/m, 'LICENSE must carry the MITNC SPDX id');
+  assert.match(license, /^MIT \+ No Capture License \(MITNC-1\.1\)/m, 'LICENSE must be MITNC-1.1');
+  assert.match(license, /^SPDX-License-Identifier: LicenseRef-MITNC-1\.1$/m, 'LICENSE must carry the MITNC SPDX id');
+  assert.match(license, /^Copyright \(c\) 2026 cyjyyd$/m, 'LICENSE must keep the project copyright line');
   assert.notEqual(license.trim(), 'MIT', 'the plain MIT-only LICENSE must be replaced');
 
   const compat = pkg.dsh?.compatibility;
@@ -278,7 +281,7 @@ test('READMEs distinguish 0.9.2 stable / published 0.9.2-rc.1 from historical 0.
     );
     assert.ok(text.includes(RELEASE), `${name} must name the current ${RELEASE} stable release`);
     assert.ok(text.includes(RC1), `${name} must record the historical ${RC1} prerelease`);
-    assert.match(text, /MITNC-1\.0/, `${name} must carry the MITNC-1.0 license`);
+    assert.match(text, /MITNC-1\.1/, `${name} must carry the MITNC-1.1 license`);
     assert.match(text, /EVIDENCE_LIMITED/, `${name} must keep the evidence limitation label`);
     assert.match(
       text,
@@ -1670,7 +1673,7 @@ test('0.9.3 stable candidate release notes record unpublished identity, exact rc
   assert.match(notes, /1,875,884/u, `${path} must record the rc.2 byte count`);
   assert.match(notes, /0\.9\.3-rc\.1[^\n]{0,80}已发布/u, `${path} must mark rc.1 as published historical prerelease`);
   assert.match(notes, /MITNC-1\.0/u, `${path} must record the MITNC-1.0 license`);
-  assert.ok(notes.includes(LICENSE_SHA256), `${path} must record the LICENSE SHA-256`);
+  assert.ok(notes.includes(HISTORICAL_MITNC_10_SHA256), `${path} must record the historical MITNC-1.0 LICENSE SHA-256`);
   assert.ok(notes.includes(UNION), `${path} must carry the exact ten-Host union`);
   assert.match(notes, /`4\.1\.0 \|\| 4\.2\.0 \|\| 4\.2\.1`/u, `${path} must carry the Cordis peer window`);
   assert.match(notes, /0\.4\.0-alpha\.1/u, `${path} must record the alpha non-admission boundary`);

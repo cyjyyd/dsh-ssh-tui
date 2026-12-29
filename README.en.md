@@ -1192,10 +1192,10 @@ rotation and rollback.
 
 ## License
 
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
 
-[MIT + No Claude (MITNC-1.0)](LICENSE) applies to original material the project copyright holder is entitled to relicense. It is a source-available license, not an OSI-approved open-source license. Others retain permission to use, modify and distribute the material under its terms, except for the parties defined in Section 2.
+[MIT + No Capture (MITNC-1.1)](LICENSE) applies to original material the project copyright holder is entitled to relicense. It is a source-available license, not an OSI-approved open-source license. `NC` means No Capture, not Creative Commons NonCommercial. Others retain permission to use, modify and distribute the material under its terms, except for an Excluded Party as defined in Section 2.
 
-Section 2 excludes Anthropic, its affiliates, and people and systems acting for it as defined in the license. It reserves rights against those parties, including text and data mining. Independent third parties may still choose their own tools for their own non-Anthropic purposes; that does not give Anthropic any rights in the work.
+Section 2 defines Excluded Party in the license text and reserves rights against those parties, including text and data mining. An independent non-Excluded licensee may send the Work to a third-party AI service for its own non-Excluded purposes; that service may perform only the processing the license text allows and receives no right beyond that scope.
 
-Previously granted MIT licenses and third-party terms are unchanged. The license is not a technical access block. See the [upstream MITNC guide](https://github.com/the-shop/mitnc).
+Previously granted MIT licenses and third-party terms are unchanged. Copies already released under MITNC-1.0 remain under the license text they shipped with. The license is not a technical access block. See the [upstream MITNC guide](https://github.com/the-shop/mitnc).
