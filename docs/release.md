@@ -2,6 +2,12 @@
 
 > 本文件是**规则**，不是建议。任何自动化助手、脚本或维护者在发版前都必须先读它。
 
+> **当前许可（2026-12-29）**：`main` 工作树的原创内容许可更新为 MITNC-1.1（MIT + No Capture）。
+> `LICENSE` 采用上游 v1.1 正文，仅替换版权行为 `Copyright (c) 2026 cyjyyd`；SHA-256
+> `b3f6965611adca5d0259a542200cd12ecae6f49902a32ceea4d4e6ba01d2acdc`。已发布 tag、npm
+> 产物与 dist-tag 不改写；已按 MITNC-1.0 发布的副本仍适用其当时附带的许可文本。本条不发布、
+> 不改 `latest` / `next`。
+
 > **0.9.3 正式候选冻结（2026-12-26，`RELAY-093-STABLE-FREEZE-01`，本地未发布 / NOT_PUBLISHED）**：
 > 本单基于 exact RC.2 `4eccccfa73356b821ee59cd7f9e2a3e5342e6eb9` / tree
 > `3fbfee7017a4152d06e885c49c40826c81ed3644` 另建独立分支 `release/relay-0.9.3` 与新 Draft PR，

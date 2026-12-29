@@ -11,7 +11,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
-const LICENSE_SHA256 = '3604cc73ccb1f5f316f94df35fef7adb4b4f8b73faa94071f18368139a474101'
+const LICENSE_SHA256 = 'b3f6965611adca5d0259a542200cd12ecae6f49902a32ceea4d4e6ba01d2acdc'
 
 function lfBytes(buffer) {
   return Buffer.from(buffer.toString('utf8').replace(/\r\n/gu, '\n'), 'utf8')
@@ -24,7 +24,7 @@ function sha256(buffer) {
 test('LICENSE identity is the LF byte digest even if the checkout is CRLF', () => {
   const raw = readFileSync(new URL('../LICENSE', import.meta.url))
   const lf = lfBytes(raw)
-  assert.equal(sha256(lf), LICENSE_SHA256, 'LICENSE must remain the MITNC-1.0 LF bytes')
+  assert.equal(sha256(lf), LICENSE_SHA256, 'LICENSE must remain the MITNC-1.1 LF bytes')
   assert.equal(raw.includes(0x0d), false, 'the checkout LICENSE must stay on LF bytes')
   assert.equal(sha256(raw), LICENSE_SHA256, 'the raw checkout bytes are the shipped identity')
   const crlf = Buffer.from(lf.toString('utf8').replace(/\n/gu, '\r\n'), 'utf8')
