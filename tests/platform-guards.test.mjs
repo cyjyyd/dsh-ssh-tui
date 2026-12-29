@@ -26,7 +26,7 @@ const SRC = join(import.meta.dirname, '..', 'src')
  * ways, so it cannot rot).
  */
 const BARE_SPAWN_ALLOWED = new Map([
-  ['tui.ts:setx', 'Windows-only system .exe; no shim, no shell needed'],
+  ['launch-env.ts:setx', 'Windows-only system .exe; no shim, no shell needed'],
 ])
 
 // Block comments and whole-line comments are removed; a *trailing* comment that

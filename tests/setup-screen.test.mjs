@@ -228,6 +228,8 @@ test('finishing the wizard hands the workspace back in the same frame', async ()
   // pressed a key, and only that key's fallback handed the workspace back. Seen from
   // a resumed session, where finishing setup is the *only* thing left to do.
   const written = []
+  const previousKey = process.env.DEEPSEEK_API_KEY
+  delete process.env.DEEPSEEK_API_KEY
   const { tui } = makeTui({}, {
     credentials: { set: async (ref, key) => { written.push({ ref, key }) } },
     settings: { mutate: async () => {}, replace: async () => {}, update: async () => {} },
@@ -242,19 +244,26 @@ test('finishing the wizard hands the workspace back in the same frame', async ()
     field: '', fieldCursor: 0, resolve() {},
   }
   tui.openScreen({ kind: 'setup', title: t('onboard.title'), lines: [], offset: 0 })
-  await tui.saveOnboarding()
-  assert.equal(tui.onboarding, undefined, 'the wizard is done')
-  assert.equal(written.length, 1, 'and the key it collected was saved')
-  assert.equal(tui.screen, undefined, 'so the Screen is gone without another keypress')
-  // What the reader would have read on the wizard's own row is a transcript row now:
-  // the row outlives the Screen, and the Screen is what the confirmation was drawn on.
-  const done = tui.rows.filter(row => String(row.text).includes('配置完成'))
-  assert.equal(done.length, 1, `the confirmation reaches the workspace:\n${tui.rows.map(row => row.text).join('\n')}`)
-  assert.equal(tui.input, 'a draft I was writing', 'and the draft is exactly what it was')
-  assert.equal(tui.cursor, 7)
+  try {
+    await tui.saveOnboarding()
+    assert.equal(tui.onboarding, undefined, 'the wizard is done')
+    assert.equal(written.length, 1, 'and the key it collected was saved')
+    assert.equal(tui.screen, undefined, 'so the Screen is gone without another keypress')
+    // What the reader would have read on the wizard's own row is a transcript row now:
+    // the row outlives the Screen, and the Screen is what the confirmation was drawn on.
+    const done = tui.rows.filter(row => String(row.text).includes('配置完成'))
+    assert.equal(done.length, 1, `the confirmation reaches the workspace:\n${tui.rows.map(row => row.text).join('\n')}`)
+    assert.equal(tui.input, 'a draft I was writing', 'and the draft is exactly what it was')
+    assert.equal(tui.cursor, 7)
+  } finally {
+    if (previousKey === undefined) delete process.env.DEEPSEEK_API_KEY
+    else process.env.DEEPSEEK_API_KEY = previousKey
+  }
 })
 
 test('a wizard that failed to save stays up, with its error', async () => {
+  const previousKey = process.env.DEEPSEEK_API_KEY
+  delete process.env.DEEPSEEK_API_KEY
   const { tui } = makeTui({}, {
     credentials: { set: async () => { throw new Error('凭据服务离线') } },
     settings: { mutate: async () => {} },
@@ -266,10 +275,15 @@ test('a wizard that failed to save stays up, with its error', async () => {
     field: '', fieldCursor: 0, resolve() {},
   }
   tui.openScreen({ kind: 'setup', title: t('onboard.title'), lines: [], offset: 0 })
-  await tui.saveOnboarding()
-  assert.equal(tui.screen?.kind, 'setup', 'the wizard keeps the screen: the answer has to stay editable')
-  assert.equal(tui.onboarding?.notice?.kind, 'error', 'and the reason is on it')
-  assert.match(String(tui.onboarding?.notice?.text), /凭据服务离线/u)
+  try {
+    await tui.saveOnboarding()
+    assert.equal(tui.screen?.kind, 'setup', 'the wizard keeps the screen: the answer has to stay editable')
+    assert.equal(tui.onboarding?.notice?.kind, 'error', 'and the reason is on it')
+    assert.match(String(tui.onboarding?.notice?.text), /凭据服务离线/u)
+  } finally {
+    if (previousKey === undefined) delete process.env.DEEPSEEK_API_KEY
+    else process.env.DEEPSEEK_API_KEY = previousKey
+  }
 })
 
 test('a default-selection write failure does not half-apply the wizard route', async () => {
@@ -291,12 +305,19 @@ test('a default-selection write failure does not half-apply the wizard route', a
     field: '', fieldCursor: 0, resolve() {},
   }
   tui.openScreen({ kind: 'setup', title: t('onboard.title'), lines: [], offset: 0 })
+  const previousKey = process.env.DEEPSEEK_API_KEY
+  delete process.env.DEEPSEEK_API_KEY
+  try {
   await tui.saveOnboarding()
   assert.equal(tui.screen?.kind, 'setup', 'the wizard stays open on a persistence failure')
   assert.equal(tui.onboarding?.notice?.kind, 'error')
   assert.match(String(tui.onboarding?.notice?.text), /persist|保存|模型选择/u)
   assert.deepEqual(selected, previous, 'the Host was never told to switch')
   assert.deepEqual(selectionRef.current, previous, 'and the UI cache still names the old route')
+  } finally {
+    if (previousKey === undefined) delete process.env.DEEPSEEK_API_KEY
+    else process.env.DEEPSEEK_API_KEY = previousKey
+  }
 })
 
 // ── D. detach / reattach ────────────────────────────────────────────────────
