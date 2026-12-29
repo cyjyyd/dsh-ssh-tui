@@ -866,6 +866,7 @@ export const zh: Record<string, string> = {
   'search.disabled': 'Host 会话搜索已禁用。/find 仍只搜索当前转录。',
   'search.empty': '用法：/search <关键词>',
   'search.cwd': '当前工作区路径无法核实，/search 已拒绝执行。',
+  'search.workspace': '当前会话没有可核实的工作区身份，/search 已拒绝。cwd 不能当作工作区身份。',
   'search.failed': '/search 失败（{reason}）。',
   'search.cancelled': '/search 已取消。',
   'search.none': '本工作区没有匹配的会话。',

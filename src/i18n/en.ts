@@ -864,6 +864,7 @@ export const en: Record<string, string> = {
   'search.disabled': 'Host session search is disabled. /find still searches the current transcript.',
   'search.empty': 'usage: /search <query>',
   'search.cwd': 'Current workspace path could not be verified, so /search refused to run.',
+  'search.workspace': 'This session has no verified workspace identity, so /search refused. A cwd is not a workspace id.',
   'search.failed': '/search failed ({reason}).',
   'search.cancelled': '/search cancelled.',
   'search.none': 'No sessions in this workspace matched.',

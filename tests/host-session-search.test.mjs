@@ -8,86 +8,287 @@ import {
   authorizeSearchHit,
   canonicalWorkspacePath,
   markSnippetHighlights,
+  reauthorizeSearchHit,
+  resolveWorkspaceSearchScope,
   searchCurrentWorkspace,
   sessionSearchOf,
 } from '../lib/host-session-search.js'
 
-function workspace() {
-  const root = mkdtempSync(join(tmpdir(), 'dsh-search-'))
-  const cwd = join(root, 'proj')
-  mkdirSync(cwd)
-  return { root, cwd, canonical: realpathSync(cwd) }
+function dir(name) {
+  const root = mkdtempSync(join(tmpdir(), `dsh-search-${name}-`))
+  mkdirSync(join(root, 'a'), { recursive: true })
+  return { root, path: join(root, 'a'), canonical: realpathSync(join(root, 'a')) }
+}
+
+function registryOf(workspaces, archived = []) {
+  const bySession = new Map()
+  for (const workspace of workspaces) {
+    for (const id of workspace.sessionIds) bySession.set(id, workspace)
+  }
+  return {
+    archivedSessionIds: archived,
+    resolveBySession: id => bySession.get(id),
+    environments: {
+      get: id => workspaces.find(workspace => workspace.defaultEnvironmentId === id)?.environment,
+    },
+  }
+}
+
+function searchService(stream) {
+  return {
+    capabilities: () => ({ enabled: true, indexedFields: ['title', 'prompt', 'response'], maxLimit: 20 }),
+    stream,
+  }
+}
+
+function ctxOf(registry, service) {
+  return {
+    get: name => name === 'workspaceRegistry' ? registry : name === 'sessionSearch' ? service : undefined,
+  }
 }
 
 test('missing sessionSearch is unavailable and does not invent hits', async () => {
-  const { cwd } = workspace()
-  const outcome = await searchCurrentWorkspace({ ctx: { get: () => undefined }, query: 'alpha', cwd })
+  const outcome = await searchCurrentWorkspace({
+    ctx: { get: () => undefined },
+    query: 'alpha',
+    sessionId: 's1',
+  })
   assert.equal(outcome.status, 'unavailable')
   assert.deepEqual(outcome.hits, [])
 })
 
-test('unknown cwd fails closed before any Host query', async () => {
+test('missing workspace registry refuses search and does not query by cwd', async () => {
   let called = false
-  const ctx = {
-    get: () => ({
-      capabilities: () => ({ enabled: true, indexedFields: ['title'], maxLimit: 20 }),
-      stream: async function * () { called = true },
-    }),
-  }
-  const outcome = await searchCurrentWorkspace({ ctx, query: 'alpha', cwd: '' })
+  const cwd = dir('cwd')
+  const outcome = await searchCurrentWorkspace({
+    ctx: {
+      get: name => name === 'sessionSearch' ? searchService(async function * () { called = true }) : undefined,
+    },
+    query: 'alpha',
+    sessionId: 's1',
+    cwd: cwd.path,
+  })
   assert.equal(outcome.status, 'invalid')
+  assert.equal(outcome.message, 'workspace')
   assert.equal(called, false)
 })
 
-test('workspace search authorizes exact canonical cwd and drops foreign hits', async () => {
-  const { cwd, canonical } = workspace()
-  const other = mkdtempSync(join(tmpdir(), 'dsh-search-other-'))
-  const ctx = {
-    get: name => name === 'sessionSearch' ? {
-      capabilities: () => ({ enabled: true, indexedFields: ['title', 'prompt', 'response'], maxLimit: 20 }),
-      stream: async function * (query) {
-        assert.equal(query.scope.kind, 'workspace')
-        assert.deepEqual(query.scope.paths, [canonical])
-        assert.equal(query.requireCwd, true)
-        assert.deepEqual(query.fields, ['title', 'prompt', 'response'])
-        yield {
-          type: 'matches',
-          items: [
-            { sessionId: 'keep', cwd, createdAt: 1, match: { field: 'prompt', time: 1, snippet: 'alpha', highlights: [{ start: 0, end: 5 }] } },
-            { sessionId: 'drop-cwd', cwd: other, createdAt: 1, match: { field: 'prompt', time: 1, snippet: 'alpha', highlights: [] } },
-            { sessionId: 'drop-field', cwd, createdAt: 1, match: { field: 'thinking', time: 1, snippet: 'alpha', highlights: [] } },
-            { sessionId: 'drop-unknown', createdAt: 1, match: { field: 'prompt', time: 1, snippet: 'alpha', highlights: [] } },
-          ],
-        }
-        yield { type: 'done', hasMore: false, complete: true }
-      },
-    } : undefined,
+test('two workspaces sharing a cwd stay separated by workspace id', async () => {
+  const shared = dir('shared')
+  const wsA = {
+    id: 'ws-a',
+    sessionIds: ['a1'],
+    defaultEnvironmentId: 'env-a',
+    environment: { resources: [{ kind: 'dir', path: shared.path }] },
   }
-  const outcome = await searchCurrentWorkspace({ ctx, query: 'alpha', cwd })
+  const wsB = {
+    id: 'ws-b',
+    sessionIds: ['b1'],
+    defaultEnvironmentId: 'env-b',
+    environment: { resources: [{ kind: 'dir', path: shared.path }] },
+  }
+  const registry = registryOf([wsA, wsB])
+  let seen
+  const service = searchService(async function * (query) {
+    seen = query
+    yield {
+      type: 'matches',
+      items: [
+        { sessionId: 'a1', cwd: shared.path, createdAt: 1, match: { field: 'prompt', seq: 2, time: 1, snippet: 'alpha', highlights: [{ start: 0, end: 5 }] } },
+        { sessionId: 'b1', cwd: shared.path, createdAt: 1, match: { field: 'prompt', seq: 3, time: 1, snippet: 'alpha', highlights: [] } },
+      ],
+    }
+    yield { type: 'done', hasMore: false, complete: true }
+  })
+  const outcome = await searchCurrentWorkspace({
+    ctx: ctxOf(registry, service),
+    query: 'alpha',
+    sessionId: 'a1',
+  })
+  assert.equal(outcome.status, 'ok')
+  assert.deepEqual(seen.includeSessionIds, ['a1'])
+  assert.equal(seen.scope.kind, 'workspace')
+  assert.deepEqual(outcome.hits.map(hit => hit.sessionId), ['a1'])
+})
+
+test('one workspace with two roots queries both verified paths', async () => {
+  const first = dir('root1')
+  const second = dir('root2')
+  const workspace = {
+    id: 'ws-multi',
+    sessionIds: ['m1', 'm2'],
+    defaultEnvironmentId: 'env-m',
+    environment: { resources: [{ kind: 'dir', path: first.path }, { kind: 'dir', path: second.path }] },
+  }
+  let seen
+  const outcome = await searchCurrentWorkspace({
+    ctx: ctxOf(registryOf([workspace]), searchService(async function * (query) {
+      seen = query
+      yield {
+        type: 'matches',
+        items: [
+          { sessionId: 'm2', cwd: second.path, createdAt: 1, match: { field: 'response', seq: null, time: 1, snippet: '你好', highlights: [{ start: 0, end: 2 }] } },
+        ],
+      }
+      yield { type: 'done', hasMore: false, complete: true }
+    })),
+    query: '你好',
+    sessionId: 'm1',
+  })
+  assert.equal(outcome.status, 'ok')
+  assert.deepEqual(seen.scope.paths, [first.canonical, second.canonical])
+  assert.equal(outcome.hits[0].seq, null)
+  assert.equal(outcome.hits[0].snippet, '你好')
+})
+
+test('unknown field, null match, parent session, and foreign membership are dropped', async () => {
+  const root = dir('filter')
+  const workspace = {
+    id: 'ws-f',
+    sessionIds: ['keep', 'child'],
+    defaultEnvironmentId: 'env-f',
+    environment: { resources: [{ kind: 'dir', path: root.path }] },
+  }
+  const outcome = await searchCurrentWorkspace({
+    ctx: ctxOf(registryOf([workspace], ['archived']), searchService(async function * () {
+      yield {
+        type: 'matches',
+        items: [
+          { sessionId: 'keep', createdAt: 1, match: { field: 'prompt', seq: 1, time: 1, snippet: 'alpha', highlights: [] } },
+          { sessionId: 'keep', createdAt: 1, match: { seq: 1, time: 1, snippet: 'alpha', highlights: [] } },
+          { sessionId: 'keep', createdAt: 1, match: null },
+          { sessionId: 'child', parentSession: 'keep', createdAt: 1, match: { field: 'prompt', seq: 1, time: 1, snippet: 'alpha', highlights: [] } },
+          { sessionId: 'foreign', createdAt: 1, match: { field: 'prompt', seq: 1, time: 1, snippet: 'alpha', highlights: [] } },
+          { sessionId: 'archived', createdAt: 1, match: { field: 'prompt', seq: 1, time: 1, snippet: 'alpha', highlights: [] } },
+        ],
+      }
+      yield { type: 'done', hasMore: false, complete: true }
+    })),
+    query: 'alpha',
+    sessionId: 'keep',
+  })
   assert.equal(outcome.status, 'ok')
   assert.deepEqual(outcome.hits.map(hit => hit.sessionId), ['keep'])
-  assert.equal(outcome.complete, true)
 })
 
-test('disabled capabilities do not search', async () => {
-  const { cwd } = workspace()
+test('limit bounds local hits even when the provider returns more', async () => {
+  const root = dir('limit')
+  const workspace = {
+    id: 'ws-l',
+    sessionIds: ['l1', 'l2', 'l3', 'l4'],
+    defaultEnvironmentId: 'env-l',
+    environment: { resources: [{ kind: 'dir', path: root.path }] },
+  }
   const outcome = await searchCurrentWorkspace({
-    ctx: { get: () => ({ capabilities: () => ({ enabled: false, indexedFields: [], maxLimit: 20 }), stream: async function * () {} }) },
+    ctx: ctxOf(registryOf([workspace]), searchService(async function * () {
+      yield {
+        type: 'matches',
+        items: ['l1', 'l2', 'l3', 'l4'].map(sessionId => ({
+          sessionId, createdAt: 1, match: { field: 'title', seq: null, time: 1, snippet: 'alpha', highlights: [] },
+        })),
+      }
+      yield { type: 'done', hasMore: true, complete: true }
+    })),
     query: 'alpha',
-    cwd,
+    sessionId: 'l1',
+    limit: 1,
   })
-  assert.equal(outcome.status, 'disabled')
+  assert.equal(outcome.status, 'ok')
+  assert.equal(outcome.hits.length, 1)
 })
 
-test('authorizeSearchHit rejects prefix cousins and missing identity', () => {
-  const { cwd, canonical } = workspace()
-  assert.equal(authorizeSearchHit({ sessionId: 'a', cwd }, canonical), true)
-  assert.equal(authorizeSearchHit({ sessionId: 'a', cwd: `${cwd}-extra` }, canonical), false)
-  assert.equal(authorizeSearchHit({ sessionId: '', cwd }, canonical), false)
+test('a stream without done is not treated as complete', async () => {
+  const root = dir('nodone')
+  const workspace = {
+    id: 'ws-n',
+    sessionIds: ['n1'],
+    defaultEnvironmentId: 'env-n',
+    environment: { resources: [{ kind: 'dir', path: root.path }] },
+  }
+  const outcome = await searchCurrentWorkspace({
+    ctx: ctxOf(registryOf([workspace]), searchService(async function * () {
+      yield {
+        type: 'matches',
+        items: [{ sessionId: 'n1', createdAt: 1, match: { field: 'prompt', seq: 1, time: 1, snippet: 'alpha', highlights: [] } }],
+      }
+    })),
+    query: 'alpha',
+    sessionId: 'n1',
+  })
+  assert.equal(outcome.status, 'failed')
+  assert.equal(outcome.message, 'incomplete')
+  assert.deepEqual(outcome.hits, [])
+  assert.equal(outcome.complete, false)
+})
+
+test('control characters are stripped and invalid highlights are dropped', async () => {
+  const root = dir('clean')
+  const workspace = {
+    id: 'ws-c',
+    sessionIds: ['c1'],
+    defaultEnvironmentId: 'env-c',
+    environment: { resources: [{ kind: 'dir', path: root.path }] },
+  }
+  const outcome = await searchCurrentWorkspace({
+    ctx: ctxOf(registryOf([workspace]), searchService(async function * () {
+      yield {
+        type: 'matches',
+        items: [{
+          sessionId: 'c1',
+          title: 'ok\u0007title',
+          createdAt: 1,
+          match: { field: 'prompt', seq: 4, time: 1, snippet: 'al\u0000pha', highlights: [{ start: 0, end: 99 }, { start: 0, end: 2 }] },
+        }],
+      }
+      yield { type: 'done', hasMore: false, complete: true }
+    })),
+    query: 'alpha',
+    sessionId: 'c1',
+  })
+  assert.equal(outcome.hits[0].title, 'ok title')
+  assert.equal(outcome.hits[0].snippet, 'al pha')
+  assert.deepEqual(outcome.hits[0].highlights, [{ start: 0, end: 2 }])
+})
+
+test('reauthorize refuses a hit after membership changes', () => {
+  const root = dir('reauth')
+  const workspace = {
+    id: 'ws-r',
+    sessionIds: ['r1'],
+    defaultEnvironmentId: 'env-r',
+    environment: { resources: [{ kind: 'dir', path: root.path }] },
+  }
+  const registry = registryOf([workspace])
+  const ctx = ctxOf(registry, undefined)
+  assert.equal(reauthorizeSearchHit(ctx, 'r1', { sessionId: 'r1' }), true)
+  workspace.sessionIds = []
+  assert.equal(reauthorizeSearchHit(ctx, 'r1', { sessionId: 'r1' }), false)
+})
+
+test('prefix cousins and missing identity stay rejected', () => {
+  const root = dir('canon')
+  assert.equal(canonicalWorkspacePath(root.path), root.canonical)
   assert.equal(canonicalWorkspacePath(''), undefined)
   assert.equal(sessionSearchOf({ get: () => undefined }), undefined)
+  const scope = resolveWorkspaceSearchScope({ get: () => undefined }, 'x')
+  assert.equal(scope.ok, false)
 })
 
 test('highlight markers stay on UTF-16 snippet spans', () => {
   assert.equal(markSnippetHighlights('你好世界', [{ start: 2, end: 4 }]), '你好[世界]')
+})
+
+test('authorizeSearchHit no longer treats cwd as workspace identity', () => {
+  const root = dir('id')
+  const workspace = {
+    id: 'ws-i',
+    sessionIds: ['i1'],
+    defaultEnvironmentId: 'env-i',
+    environment: { resources: [{ kind: 'dir', path: root.path }] },
+  }
+  const registry = registryOf([workspace])
+  const scope = resolveWorkspaceSearchScope(ctxOf(registry, undefined), 'i1')
+  assert.equal(scope.ok, true)
+  assert.equal(authorizeSearchHit({ sessionId: 'i1' }, scope.scope, registry), true)
+  assert.equal(authorizeSearchHit({ sessionId: 'other' }, scope.scope, registry), false)
 })

@@ -6375,11 +6375,10 @@ export class SshTui {
     this.sessionSearchAbort?.abort()
     const abort = new AbortController()
     this.sessionSearchAbort = abort
-    const headerCwd = this.agent.session.header?.cwd
     const outcome = await searchCurrentWorkspace({
       ctx: this.ctx,
       query: arg,
-      cwd: typeof headerCwd === 'string' && headerCwd.trim() !== '' ? headerCwd : undefined,
+      sessionId: String(this.agent.session.id),
       signal: abort.signal,
     })
     if (abort.signal.aborted || this.sessionSearchAbort !== abort) return
@@ -6388,7 +6387,7 @@ export class SshTui {
         : outcome.status === 'disabled' ? 'search.disabled'
         : outcome.status === 'cancelled' ? 'search.cancelled'
         : outcome.message === 'empty' ? 'search.empty'
-        : outcome.message === 'cwd' ? 'search.cwd'
+        : outcome.message === 'cwd' || outcome.message === 'workspace' || outcome.message === 'session' || outcome.message === 'members' || outcome.message === 'roots' || outcome.message === 'archived' ? 'search.workspace'
         : 'search.failed'
       this.pushRow(represent('command-feedback', {
         kind: outcome.status === 'invalid' || outcome.status === 'unavailable' || outcome.status === 'disabled' ? 'system' : 'error',
