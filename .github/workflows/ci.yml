@@ -32,11 +32,13 @@ jobs:
         # rather than only on Linux. The exact 0.4.0-rc.1 / 0.4.0-rc.2 targets
         # each have their own Linux + Windows `rc1-target` / `rc2-target` jobs.
         #
-        # Historical published archive pin kept immutable (NOT the candidate pin):
-        #   0.9.4-rc.1: fbeffef04e9c6de3500abc6a6141f7de92c6e6d4c29f3ae6d2c1da1607cdfda5
-        #               (320 files / 1,884,405 B; registry.npmjs.org)
-        # The candidate pack pin below is the independently built 0.9.4-rc.2 archive
-        # and is never substituted with the historical published hash.
+        # Historical archive pins kept immutable (NOT the candidate pin):
+        #   0.9.4-rc.1 published: fbeffef04e9c6de3500abc6a6141f7de92c6e6d4c29f3ae6d2c1da1607cdfda5
+        #               (320 files / 1,884,405 B; registry.npmjs.org; MITNC-1.0)
+        #   0.9.4-rc.2 pre-license compatible candidate: 8cd08d4cd313075bbcb2b58215298d699a64232bceb12b712f64b7b15afb5a5a
+        #               (320 files / 1,885,019 B; exact head e08b4166dbafd305098aea4090add0768ddee11d; MITNC-1.0)
+        # The active candidate pack pin below is the independently built license-aligned
+        # 0.9.4-rc.2 archive (MITNC-1.1) and is never substituted with historical hashes.
         #
         # The 0.1.7, 0.2.0, 0.2.1 and now 0.2.2-rc.1..rc.5 lines are no longer
         # declared — their `dshReleases` entries say `incompatible` and their
@@ -121,7 +123,7 @@ jobs:
         if: matrix.dsh == '0.3.0-rc.1' || matrix.dsh == '0.3.0-rc.2' || matrix.dsh == '0.3.0-rc.3' || matrix.dsh == '0.3.0-rc.4' || matrix.dsh == '0.3.0-rc.5'
         env:
           DSH_REUSE_JOB_BUILD: "1"
-        run: node scripts/packed-unmodified-host.mjs --expected-sha256 8cd08d4cd313075bbcb2b58215298d699a64232bceb12b712f64b7b15afb5a5a
+        run: node scripts/packed-unmodified-host.mjs --expected-sha256 34e2b2aedcf91d69d77fd243bc53872a30c07c623e72aade0f060abe961a8734
       # Each lane runs probes that build their own throwaway DSH_HOME, socket,
       # lock and loopback port. The two tui-mock-probe calls stay sequential in
       # lane B because that script owns a fixed pid file. Both lanes finish before
@@ -336,7 +338,7 @@ jobs:
         if: matrix.dsh == '0.3.0-rc.1' || matrix.dsh == '0.3.0-rc.2' || matrix.dsh == '0.3.0-rc.3' || matrix.dsh == '0.3.0-rc.4' || matrix.dsh == '0.3.0-rc.5'
         env:
           DSH_REUSE_JOB_BUILD: "1"
-        run: node scripts/packed-unmodified-host.mjs --expected-sha256 8cd08d4cd313075bbcb2b58215298d699a64232bceb12b712f64b7b15afb5a5a
+        run: node scripts/packed-unmodified-host.mjs --expected-sha256 34e2b2aedcf91d69d77fd243bc53872a30c07c623e72aade0f060abe961a8734
       # Windows is where "it worked on Linux" stopped being evidence: the real TUI
       # must run in a ConPTY on a real Windows host. The two lanes each probe a
       # throwaway DSH_HOME, socket, lock and loopback port; they do not share
@@ -418,7 +420,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     env:
       NPM_CONFIG_CACHE: ${{ github.workspace }}/.npm-cache-tmp
-      EXPECTED_CANDIDATE_SHA256: 8cd08d4cd313075bbcb2b58215298d699a64232bceb12b712f64b7b15afb5a5a
+      EXPECTED_CANDIDATE_SHA256: 34e2b2aedcf91d69d77fd243bc53872a30c07c623e72aade0f060abe961a8734
     steps:
       - uses: actions/checkout@v4
       - name: Record checkout LICENSE raw bytes
@@ -478,7 +480,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     env:
       NPM_CONFIG_CACHE: ${{ github.workspace }}/.npm-cache-tmp
-      EXPECTED_CANDIDATE_SHA256: 8cd08d4cd313075bbcb2b58215298d699a64232bceb12b712f64b7b15afb5a5a
+      EXPECTED_CANDIDATE_SHA256: 34e2b2aedcf91d69d77fd243bc53872a30c07c623e72aade0f060abe961a8734
     steps:
       - uses: actions/checkout@v4
       - name: Record checkout LICENSE raw bytes

@@ -37,7 +37,10 @@ const REPO = dirname(dirname(fileURLToPath(import.meta.url)))
 const CLI = require.resolve('@deepseek-ai/dsh/lib/bin.js')
 const HOST_PACKAGE_JSON = require.resolve('@deepseek-ai/dsh/package.json')
 const HOST_CORDIS_JSON = require.resolve('@deepseek-ai/cordis/package.json')
-const LICENSE_SHA256 = '3604cc73ccb1f5f316f94df35fef7adb4b4f8b73faa94071f18368139a474101'
+const LICENSE_SHA256 = 'b3f6965611adca5d0259a542200cd12ecae6f49902a32ceea4d4e6ba01d2acdc'
+// Immutable historical record: the MITNC-1.0 bytes carried by published releases
+// and the prior pre-license RC2 candidate. Active gate only accepts LICENSE_SHA256.
+export const HISTORICAL_MITNC_10_LICENSE_SHA256 = '3604cc73ccb1f5f316f94df35fef7adb4b4f8b73faa94071f18368139a474101'
 
 /**
  * Immutable published release archive pins kept as explicit historical records.
@@ -55,6 +58,42 @@ export const PUBLISHED_RELEASE_PINS = Object.freeze({
     verification: 'registry.npmjs.org tarball SHA-256/SRI/fileCount/bytes verified immutable; version 0.9.4-rc.1',
   }),
 })
+
+/**
+ * Immutable prior compatible candidate archive pins kept as explicit historical
+ * records (distinct from published releases and from the active license-aligned
+ * candidate). These hashes are never accepted as the current candidate pin.
+ */
+export const PRIOR_CANDIDATE_RELEASE_PINS = Object.freeze({
+  '0.9.4-rc.2-pre-license': Object.freeze({
+    version: '0.9.4-rc.2',
+    license: 'MITNC-1.0',
+    head: 'e08b4166dbafd305098aea4090add0768ddee11d',
+    sha256: '8cd08d4cd313075bbcb2b58215298d699a64232bceb12b712f64b7b15afb5a5a',
+    sha1: 'f7939819418b43a9261d237af7d9d352d284789f',
+    integrity: 'sha512-qT0CRuZBegHQ9BmU6lRypWrhZ64Ysr3ZkfR4B7BnvnWW4UD3CyfKCp9GcfUuJCS2+0xfcXP32tAj6fU1IDvzgw==',
+    files: 320,
+    bytes: 1885019,
+    licenseSha256: '3604cc73ccb1f5f316f94df35fef7adb4b4f8b73faa94071f18368139a474101',
+    verification: 'pre-license compatible candidate; exact-head CI run 52709846199 15/15; historical only',
+  }),
+})
+
+/** Reject historical published or prior-candidate pins for the active candidate. */
+export function historicalPinProblem(expectedRaw, committedVersion) {
+  const expected = String(expectedRaw ?? '').trim()
+  const historicalPin = Object.values(PUBLISHED_RELEASE_PINS)
+    .find(pin => pin.sha256 === expected)
+  if (historicalPin !== undefined && historicalPin.version !== committedVersion) {
+    return `expected sha256 is the historical published ${historicalPin.version} archive; candidate ${committedVersion} must bind its own pack sha256`
+  }
+  const priorCandidatePin = Object.values(PRIOR_CANDIDATE_RELEASE_PINS)
+    .find(pin => pin.sha256 === expected)
+  if (priorCandidatePin !== undefined) {
+    return `expected sha256 is the prior ${priorCandidatePin.license} ${priorCandidatePin.version} candidate archive; candidate ${committedVersion} must bind its own license-aligned pack sha256`
+  }
+  return null
+}
 
 function committedManifest() {
   const shown = spawnSync('git', ['show', 'HEAD:package.json'], {
@@ -390,11 +429,8 @@ async function main(argv) {
         const expectedProblem = expectedShaProblem(tgzSha256, expectedArg)
         if (expectedProblem !== null) problems.push(expectedProblem)
       }
-      const historicalPin = Object.values(PUBLISHED_RELEASE_PINS)
-        .find(pin => pin.sha256 === String(expectedArg ?? '').trim())
-      if (historicalPin !== undefined && historicalPin.version !== committed.version) {
-        problems.push(`expected sha256 is the historical published ${historicalPin.version} archive; candidate ${committed.version} must bind its own pack sha256`)
-      }
+      const historicalProblem = historicalPinProblem(expectedArg, committed.version)
+      if (historicalProblem !== null) problems.push(historicalProblem)
       check(report.problems.length === 0, `tarball manifest: ${report.problems.join('; ')}`)
       check(report.packed.name === targetName, `packed name ${report.packed.name} equals committed ${targetName}`)
       check(report.packed.version === committed.version, `packed version ${report.packed.version} equals committed ${committed.version}`)
@@ -407,6 +443,7 @@ async function main(argv) {
         `packed Cordis peer ${report.packed.peerDependencies?.['@deepseek-ai/cordis']} matches the committed manifest`,
       )
       check(report.licenseSha256 === LICENSE_SHA256, `packed LICENSE raw bytes hash ${report.licenseSha256}`)
+      check(report.licenseSha256 !== HISTORICAL_MITNC_10_LICENSE_SHA256, 'packed LICENSE is not the historical MITNC-1.0 digest')
       check(report.licenseHasCr !== true, 'packed LICENSE must keep the repository LF bytes')
 
       if (problems.length === 0) {

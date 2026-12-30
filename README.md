@@ -711,10 +711,10 @@ Compatibility-tested.
 
 ## License
 
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
 
-本项目有权重新授权的原创内容采用 [MIT + No Claude（MITNC-1.0）](LICENSE)。这是一份源码公开许可证，不是 OSI 认可的开源许可证。除 `LICENSE` 第 2 节列明的对象外，其他使用者仍可依条款使用、修改和分发。
+本项目有权重新授权的原创内容采用 [MIT + No Capture（MITNC-1.1）](LICENSE)。这是一份源码公开许可证，不是 OSI 认可的开源许可证。`NC` 指 No Capture，不是 Creative Commons NonCommercial。除 `LICENSE` 第 2 节定义的 Excluded Party 外，其他使用者仍可依条款使用、修改和分发。
 
-第 2 节排除 Anthropic、其关联方及代表其行事的人员和系统（具体以许可正文为准），并对这些对象保留文本和数据挖掘等权利。独立第三方为自身非 Anthropic 目的使用自己选择的工具，不因此成为排除对象，也不会替 Anthropic 取得授权。
+第 2 节按许可正文定义排除对象（具体以许可正文为准），并对这些对象保留文本和数据挖掘等权利。独立的非排除被许可人可为自身非排除目的向第三方 AI 服务发送作品；该服务仅可进行许可正文限定的处理，不会因此取得超出该范围的权利。
 
-此前授予的 MIT 许可及第三方条款不变。此许可不等于技术访问封锁。参见 [MITNC 上游说明](https://github.com/the-shop/mitnc)。
+此前授予的 MIT 许可及第三方条款不变。已按 MITNC-1.0 发布的副本仍适用其当时附带的许可文本。此许可不等于技术访问封锁。参见 [MITNC 上游说明](https://github.com/the-shop/mitnc)。

@@ -17,18 +17,29 @@
 > 本分支基于 `release/relay-0.9.4-rc1` exact head `006ae0d5…` 新建独立候选 branch 与 Draft PR（target
 > unchanged `release/relay-0.9.4-rc1`，不改 main / PR #144 / PR #145 / PR #146），package identity 为
 > `0.9.4-rc.2`（**未发布 prerelease，非 Stable**；不 tag / 不 GitHub Release / 不 npm publish / 不改 dist-tag /
-> 不合并 / 不切生产）。仅元数据/版本/CI 目标调整，无 `src/` / `lib/` 运行行为变更；旧已发布 `0.9.4-rc.1`
-> 物理包 SHA-256 保持为历史记录，不覆盖旧包，不撤销/改写 LICENSE 字节（保持 `3604cc73…a474101`）。
+> 不合并 / 不切生产）。本候选在既有高兼容性 `0.9.4-rc.2` 候选之上做 MITNC-1.1 许可定向收口
+> （`DUAL-RC2-LICENSE-CLOSEOUT-20261230-01`），无 `src/` / `lib/` 运行行为变更；旧已发布 `0.9.4-rc.1`
+> 物理包 SHA-256 `fbeffef0…dfda5`、前预许可 `0.9.4-rc.2` 物理包 SHA-256 `8cd08d4c…b5a5a` 及其
+> MITNC-1.0 LICENSE 字节 `3604cc73…a474101` 保留为历史记录，不覆盖旧包、不撤销/改写已发布副本 grants。
 
 ### Changed
 
+- **许可对齐 MITNC-1.1**：根目录 `LICENSE` 采用上游
+  [MITNC-1.1](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE) 正文（`the-shop/mitnc` v1.1
+  commit `8dea1970…f198`，blob `93d2763e…810d`），仅将版权行改为 `Copyright (c) 2026 cyjyyd`；
+  LF 无 CR，SHA-256 `b3f6965611adca5d0259a542200cd12ecae6f49902a32ceea4d4e6ba01d2acdc`。
+  README 双语 License 段改为 MIT + No Capture（MITNC-1.1）；active license gate 锁定精确 raw LF
+  digest 并保留旧 MITNC-1.0 历史常量。已发布 tag、npm 产物与 dist-tag 不改写；已按 MITNC-1.0
+  发布的副本仍适用其当时附带的许可文本。本条不发布新版本，不改 `latest` / `next`。
 - **版本身份**：`package.json` 与 `package-lock.json` 根版本由 `0.9.4-rc.1` 更新为 `0.9.4-rc.2`。
 - **精确兼容声明**：`dsh.compatibility.dsh`、`dshReleases` 与 15 个 `@deepseek-ai/dsh-*` peer 追加精确
   `0.4.0-rc.2`（保留 `0.3.0-rc.1..rc.5` 与 `0.4.0-rc.1` 七条精确窗口；旧 0.2.2 仍为 `incompatible` 退役；
   Cordis peer `4.2.0 || 4.2.1 || 4.3.0` 不变）；无 broad semver、无 alpha。
-- **CI / 验证**：新增精确 `0.4.0-rc.2` Linux+Windows `rc2-target` legs，保留全部旧 legs；候选 tarball pin
-  绑定本次独立构建的 `0.9.4-rc.2` 新 pack SHA-256，旧已发布 `0.9.4-rc.1` SHA-256 保留为显式历史常量。
-- **文档**：README 中英同步 `0.9.4-rc.2` 未发布状态、七条精确窗口与 `0.4.0-rc.2` 支持行；历史记录保留。
+- **CI / 验证**：保留 `0.4.0-rc.2` Linux+Windows `rc2-target` legs 与全部旧 legs；候选 tarball pin
+  绑定本次许可收口后独立构建的 `0.9.4-rc.2` 新 pack SHA-256；旧已发布 `0.9.4-rc.1` 与前预许可
+  `0.9.4-rc.2` 候选 SHA-256 保留为显式历史常量（不得替代新候选 pin）。
+- **文档**：README 中英同步 `0.9.4-rc.2` 未发布状态、七条精确窗口、MITNC-1.1 License 段与 `0.4.0-rc.2`
+  支持行；`docs/release.md` 记录当前许可；历史 MITNC-1.0 发布说明与旧 artifact hashes 保留历史，不批量替换。
 
 ## 0.9.4-rc.1 — 未发布预发布候选（2026-12-27，`RELAY-094RC1-LEGACY-SUNSET-CANDIDATE-01`）
 
