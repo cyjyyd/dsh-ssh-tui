@@ -39,6 +39,23 @@ const HOST_PACKAGE_JSON = require.resolve('@deepseek-ai/dsh/package.json')
 const HOST_CORDIS_JSON = require.resolve('@deepseek-ai/cordis/package.json')
 const LICENSE_SHA256 = '3604cc73ccb1f5f316f94df35fef7adb4b4f8b73faa94071f18368139a474101'
 
+/**
+ * Immutable published release archive pins kept as explicit historical records.
+ * The current branch candidate must bind its own newly built pack SHA-256; these
+ * historical identities are never replaced or silently reused for a candidate.
+ */
+export const PUBLISHED_RELEASE_PINS = Object.freeze({
+  '0.9.4-rc.1': Object.freeze({
+    version: '0.9.4-rc.1',
+    sha256: 'fbeffef04e9c6de3500abc6a6141f7de92c6e6d4c29f3ae6d2c1da1607cdfda5',
+    sha1: 'ee0b4aeb5ec5c805bc388e103a30d7a995e9369f',
+    integrity: 'sha512-TpB/hNsABeWvN9aiIde91wceNDIKlQ0c5UWaMJyo+UGANxGZ0jTdDWTB/4/uMAaOK1vc41aJl/hiYnGfdMZTDw==',
+    files: 320,
+    bytes: 1884405,
+    verification: 'registry.npmjs.org tarball SHA-256/SRI/fileCount/bytes verified immutable; version 0.9.4-rc.1',
+  }),
+})
+
 function committedManifest() {
   const shown = spawnSync('git', ['show', 'HEAD:package.json'], {
     cwd: REPO, encoding: 'utf8', windowsHide: true,
@@ -373,6 +390,11 @@ async function main(argv) {
         const expectedProblem = expectedShaProblem(tgzSha256, expectedArg)
         if (expectedProblem !== null) problems.push(expectedProblem)
       }
+      const historicalPin = Object.values(PUBLISHED_RELEASE_PINS)
+        .find(pin => pin.sha256 === String(expectedArg ?? '').trim())
+      if (historicalPin !== undefined && historicalPin.version !== committed.version) {
+        problems.push(`expected sha256 is the historical published ${historicalPin.version} archive; candidate ${committed.version} must bind its own pack sha256`)
+      }
       check(report.problems.length === 0, `tarball manifest: ${report.problems.join('; ')}`)
       check(report.packed.name === targetName, `packed name ${report.packed.name} equals committed ${targetName}`)
       check(report.packed.version === committed.version, `packed version ${report.packed.version} equals committed ${committed.version}`)
@@ -498,7 +520,7 @@ async function main(argv) {
             'the committed peer must admit Cordis 4.2.1',
           )
         }
-        if (hostVersion === '0.4.0-rc.1') {
+        if (hostVersion === '0.4.0-rc.1' || hostVersion === '0.4.0-rc.2') {
           check(hostCordis === '4.3.0', `${hostVersion} must resolve Cordis 4.3.0, got ${hostCordis}`)
           check(
             String(committed.peerDependencies['@deepseek-ai/cordis']).split('||').map(part => part.trim()).includes('4.3.0'),

@@ -39,9 +39,9 @@ import { existsSync, readFileSync } from 'node:fs';
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
 
-// 0.9.4-rc.1 retires the 0.2.2 rc.1..rc.5 line (its `dshReleases` entries stay
-// explicit `incompatible`) and retains the six declared Hosts: 0.3.0-rc.1..rc.5
-// and the exact 0.4.0-rc.1 target.
+// 0.9.4-rc.2 retires the 0.2.2 rc.1..rc.5 line (its `dshReleases` entries stay
+// explicit `incompatible`) and retains the seven declared Hosts: 0.3.0-rc.1..rc.5
+// and the exact 0.4.0-rc.1/rc.2 targets.
 const RETIRED_022 = [
   '0.2.2-rc.1',
   '0.2.2-rc.2',
@@ -56,22 +56,23 @@ const HOSTS = [
   '0.3.0-rc.4',
   '0.3.0-rc.5',
   '0.4.0-rc.1',
+  '0.4.0-rc.2',
 ];
 const DROPPED_HOSTS = ['0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.5'];
 const UNION = HOSTS.join(' || ');
 // Historical release notes (0.9.2 / 0.9.3) still carry the older eleven-Host
 // source set, including the retired 0.2.2 rc.1..rc.5 line.
 const HISTORICAL_11_HOSTS = [...RETIRED_022, ...HOSTS];
-const HISTORICAL_10_UNION = HISTORICAL_11_HOSTS.filter(host => host !== '0.4.0-rc.1').join(' || ');
-const HISTORICAL_8_UNION = HISTORICAL_11_HOSTS.filter(host => host !== '0.3.0-rc.4' && host !== '0.3.0-rc.5' && host !== '0.4.0-rc.1').join(' || ');
+const HISTORICAL_10_UNION = HISTORICAL_11_HOSTS.filter(host => host !== '0.4.0-rc.1' && host !== '0.4.0-rc.2').join(' || ');
+const HISTORICAL_8_UNION = HISTORICAL_11_HOSTS.filter(host => host !== '0.3.0-rc.4' && host !== '0.3.0-rc.5' && host !== '0.4.0-rc.1' && host !== '0.4.0-rc.2').join(' || ');
 // The nine-Host union carried by the rc.1 preparation documents (now historical).
-const HISTORICAL_9_UNION = HISTORICAL_11_HOSTS.filter(host => host !== '0.3.0-rc.5' && host !== '0.4.0-rc.1').join(' || ');
+const HISTORICAL_9_UNION = HISTORICAL_11_HOSTS.filter(host => host !== '0.3.0-rc.5' && host !== '0.4.0-rc.1' && host !== '0.4.0-rc.2').join(' || ');
 // The nine Hosts the earlier candidates declared. Their release notes are history:
 // they listed all nine at the time, so the historical-note checks read this set,
 // not the nine-version window this candidate declares.
 const HISTORICAL_HOSTS = [...DROPPED_HOSTS, ...RETIRED_022];
 const RELEASE = '0.9.2';
-const RC_IDENTITY = '0.9.4-rc.1';
+const RC_IDENTITY = '0.9.4-rc.2';
 const PUBLISHED_RC2 = '0.9.3-rc.2';
 const PREVIOUS_RC_IDENTITY = '0.9.3-rc.1';
 const STABLE_DATE = '2026-12-21';
@@ -177,7 +178,7 @@ const EN_092_DISCLOSURE =
 const LICENSE_SHA256 =
   '3604cc73ccb1f5f316f94df35fef7adb4b4f8b73faa94071f18368139a474101';
 
-test('package identity is the unreleased 0.9.4-rc.1 prerequisite candidate with six Hosts and MITNC-1.0 license', () => {
+test('package identity is the unreleased 0.9.4-rc.2 prerequisite candidate with seven Hosts and MITNC-1.0 license', () => {
   const pkg = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
   const license = read('LICENSE');
@@ -221,7 +222,7 @@ test('package identity is the unreleased 0.9.4-rc.1 prerequisite candidate with 
   assert.equal(
     compat.dsh,
     UNION,
-    'dsh.compatibility.dsh must stay the exact six-Host retained union',
+    'dsh.compatibility.dsh must stay the exact seven-Host retained union',
   );
   assert.equal(
     pkg.peerDependencies['@deepseek-ai/dsh-agent'],
@@ -237,7 +238,7 @@ test('package identity is the unreleased 0.9.4-rc.1 prerequisite candidate with 
     );
     assert.ok(
       UNION.split(' || ').includes(host),
-      `${host} must be in the declared six-Host union`,
+      `${host} must be in the declared seven-Host union`,
     );
   }
   // The dropped lines keep an explicit refusal rather than disappearing: a store
@@ -252,10 +253,10 @@ test('package identity is the unreleased 0.9.4-rc.1 prerequisite candidate with 
     assert.equal(
       UNION.split(' || ').includes(dropped),
       false,
-      `${dropped} must not be in the declared six-Host union`,
+      `${dropped} must not be in the declared seven-Host union`,
     );
   }
-  // 0.9.4-rc.1 retires the 0.2.2 rc.1..rc.5 line: explicit incompatible, out
+  // 0.9.4-rc.2 retires the 0.2.2 rc.1..rc.5 line: explicit incompatible, out
   // of the declared range and out of every dsh peer window. 0.2.2 users pin
   // the already-published 0.9.3 (no maintenance/security-update promise).
   for (const retired of RETIRED_022) {
@@ -267,7 +268,7 @@ test('package identity is the unreleased 0.9.4-rc.1 prerequisite candidate with 
     assert.equal(
       UNION.split(' || ').includes(retired),
       false,
-      `${retired} must not be in the declared six-Host union`,
+      `${retired} must not be in the declared seven-Host union`,
     );
     for (const [peer, range] of Object.entries(pkg.peerDependencies ?? {})) {
       if (peer.startsWith('@deepseek-ai/dsh-')) {
@@ -277,8 +278,8 @@ test('package identity is the unreleased 0.9.4-rc.1 prerequisite candidate with 
   }
   assert.equal(
     Object.values(compat.dshReleases).filter((state) => state === 'compatible').length,
-    6,
-    `exactly six Host releases are compatible for the ${RC_IDENTITY} candidate`,
+    7,
+    `exactly seven Host releases are compatible for the ${RC_IDENTITY} candidate`,
   );
   // The 0.2.2 line's Cordis 4.1.0 leaves the peer window; 0.3.0-rc.1 / rc.2
   // still need 4.2.0, rc.3..rc.5 need 4.2.1 and 0.4.0-rc.1 needs 4.3.0.
@@ -291,6 +292,11 @@ test('package identity is the unreleased 0.9.4-rc.1 prerequisite candidate with 
     pkg.dsh?.compatibility?.dshReleases['0.4.0-rc.1'],
     'compatible',
     'the exact 0.4.0-rc.1 target remains compatible',
+  );
+  assert.equal(
+    pkg.dsh?.compatibility?.dshReleases['0.4.0-rc.2'],
+    'compatible',
+    'the exact 0.4.0-rc.2 target is compatible',
   );
 });
 
@@ -325,7 +331,7 @@ test('READMEs distinguish 0.9.2 stable / published 0.9.2-rc.1 from historical 0.
     assert.match(text, /NOT_ADMITTED/, `${name} must distinguish newer unadmitted Hosts`);
     assert.match(
       text,
-      /`0\.9\.4-rc\.1`[^\n]{0,200}(?:未发布|尚未发布|unreleased|not yet published|not published)/i,
+      /`0\.9\.4-rc\.2`[^\n]{0,200}(?:未发布|尚未发布|unreleased|not yet published|not published)/i,
       `${name} must mark ${RC_IDENTITY} as unreleased`,
     );
     assert.match(

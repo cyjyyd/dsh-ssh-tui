@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 import {
+  PUBLISHED_RELEASE_PINS,
   expectedShaProblem,
   findCordisCopies,
   validateCandidatePath,
@@ -112,6 +113,16 @@ test('validateCandidatePath rejects a symlink even when it points at a regular f
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('historical published release pins stay immutable and separate from the candidate pin', () => {
+  assert.equal(
+    PUBLISHED_RELEASE_PINS['0.9.4-rc.1'].sha256,
+    'fbeffef04e9c6de3500abc6a6141f7de92c6e6d4c29f3ae6d2c1da1607cdfda5',
+    'the historical published 0.9.4-rc.1 archive SHA-256 must stay recorded unchanged',
+  )
+  assert.equal(PUBLISHED_RELEASE_PINS['0.9.4-rc.1'].files, 320)
+  assert.equal(PUBLISHED_RELEASE_PINS['0.9.4-rc.1'].bytes, 1884405)
 })
 
 test('expectedShaProblem fails closed on missing, empty, malformed and mismatched SHA-256', () => {

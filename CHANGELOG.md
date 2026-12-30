@@ -12,6 +12,24 @@
 
 ---
 
+## 0.9.4-rc.2 — 未发布预发布候选（2026-12-30，`DUAL-RC2-METADATA-CANDIDATES-20261230-01`）
+
+> 本分支基于 `release/relay-0.9.4-rc1` exact head `006ae0d5…` 新建独立候选 branch 与 Draft PR（target
+> unchanged `release/relay-0.9.4-rc1`，不改 main / PR #144 / PR #145 / PR #146），package identity 为
+> `0.9.4-rc.2`（**未发布 prerelease，非 Stable**；不 tag / 不 GitHub Release / 不 npm publish / 不改 dist-tag /
+> 不合并 / 不切生产）。仅元数据/版本/CI 目标调整，无 `src/` / `lib/` 运行行为变更；旧已发布 `0.9.4-rc.1`
+> 物理包 SHA-256 保持为历史记录，不覆盖旧包，不撤销/改写 LICENSE 字节（保持 `3604cc73…a474101`）。
+
+### Changed
+
+- **版本身份**：`package.json` 与 `package-lock.json` 根版本由 `0.9.4-rc.1` 更新为 `0.9.4-rc.2`。
+- **精确兼容声明**：`dsh.compatibility.dsh`、`dshReleases` 与 15 个 `@deepseek-ai/dsh-*` peer 追加精确
+  `0.4.0-rc.2`（保留 `0.3.0-rc.1..rc.5` 与 `0.4.0-rc.1` 七条精确窗口；旧 0.2.2 仍为 `incompatible` 退役；
+  Cordis peer `4.2.0 || 4.2.1 || 4.3.0` 不变）；无 broad semver、无 alpha。
+- **CI / 验证**：新增精确 `0.4.0-rc.2` Linux+Windows `rc2-target` legs，保留全部旧 legs；候选 tarball pin
+  绑定本次独立构建的 `0.9.4-rc.2` 新 pack SHA-256，旧已发布 `0.9.4-rc.1` SHA-256 保留为显式历史常量。
+- **文档**：README 中英同步 `0.9.4-rc.2` 未发布状态、七条精确窗口与 `0.4.0-rc.2` 支持行；历史记录保留。
+
 ## 0.9.4-rc.1 — 未发布预发布候选（2026-12-27，`RELAY-094RC1-LEGACY-SUNSET-CANDIDATE-01`）
 
 > 本分支是 **未发布** 的 **prerelease 候选** `0.9.4-rc.1`（**prerelease 非 Stable**；package identity
