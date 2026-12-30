@@ -56,10 +56,10 @@ const RELEASE = Object.freeze({
 });
 
 // The 0.9.2 stable published eight Hosts (0.9.1-rc.3 dropped 0.2.0 / 0.2.1
-// and added 0.3.0-rc.1; 0.9.2 added rc.2 / rc.3). The 0.9.4-rc.1 candidate
-// retires the 0.2.2 rc.1..rc.5 line and retains exactly the six Hosts below:
-// 0.3.0-rc.1..rc.5 and the exact 0.4.0-rc.1 target. The published 0.9.2 scope
-// stays historical at eight.
+// and added 0.3.0-rc.1; 0.9.2 added rc.2 / rc.3). The 0.9.4-rc.2 candidate
+// retires the 0.2.2 rc.1..rc.5 line and retains exactly the seven Hosts below:
+// 0.3.0-rc.1..rc.5 and the exact 0.4.0-rc.1/rc.2 targets. The published 0.9.2
+// scope stays historical at eight.
 const HOSTS = Object.freeze([
   '0.3.0-rc.1',
   '0.3.0-rc.2',
@@ -67,6 +67,7 @@ const HOSTS = Object.freeze([
   '0.3.0-rc.4',
   '0.3.0-rc.5',
   '0.4.0-rc.1',
+  '0.4.0-rc.2',
 ]);
 const UNION = HOSTS.join(' || ');
 
@@ -722,10 +723,10 @@ test('release-claim oracle accepts the published RCs and rejects unpublished ver
   );
 });
 
-test('READMEs keep the exact six-Host union, matrix counts and qualified limits', () => {
+test('READMEs keep the exact seven-Host union, matrix counts and qualified limits', () => {
   for (const name of ['README.md', 'README.en.md']) {
     const text = read(name);
-    assert.ok(text.includes(UNION), `${name} must keep the exact six-Host retained union`);
+    assert.ok(text.includes(UNION), `${name} must keep the exact seven-Host retained union`);
     for (const host of HOSTS) {
       assert.ok(text.includes(host), `${name} must list the exact Host pin ${host}`);
     }

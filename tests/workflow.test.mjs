@@ -136,14 +136,14 @@ test('the drop probe witnesses durable history and busy reattach asserts the sam
   assert.match(busy, /reattachedPid === lockPid/u, 'busy reattach must assert the same surviving Host pid')
 })
 
-test('the host matrices cover all six declared Hosts on both Linux and Windows', () => {
+test('the host matrices cover all seven declared Hosts on both Linux and Windows', () => {
   // The metadata in package.json is only meaningful if every declared line gets
-  // a real install. This 0.9.4-rc.1 candidate retains 0.3.0-rc.1..rc.5 and
-  // 0.4.0-rc.1 and retires 0.2.2-rc.1..rc.5: five 0.3.0 Linux legs and five
-  // Windows ConPTY legs, plus the retained characterization job and the
-  // two-OS exact 0.4.0-rc.1 target = 5 + 5 + 1 + 2 = 13 legs. The Windows
-  // matrix covers the whole declared 0.3.0 window rather than a narrower
-  // subset — the delegate carries teardown and frame facts there.
+  // a real install. This 0.9.4-rc.2 candidate retains 0.3.0-rc.1..rc.5 and
+  // 0.4.0-rc.1/rc.2 and retires 0.2.2-rc.1..rc.5: five 0.3.0 Linux legs and
+  // five Windows ConPTY legs, plus the retained characterization job and the
+  // two-OS exact 0.4.0-rc.1 and 0.4.0-rc.2 targets = 5 + 5 + 1 + 2 + 2 = 15
+  // legs. The Windows matrix covers the whole declared 0.3.0 window rather than
+  // a narrower subset — the delegate carries teardown and frame facts there.
   const text = readWorkflow()
   const matrices = [...text.matchAll(/^ {8}dsh: \[([^\]]*)\]$/gmu)].map(match =>
     match[1].split(',').map(entry => entry.trim().replaceAll('"', '')).filter(Boolean))
@@ -155,9 +155,9 @@ test('the host matrices cover all six declared Hosts on both Linux and Windows',
     '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5',
   ], 'five Windows ConPTY legs, one per retained 0.3.0 Host')
   assert.equal(
-    matrices[0].length + matrices[1].length + 1 + 2,
-    13,
-    '5 Linux + 5 Windows + rc5-characterization + rc1-target Linux/Windows = 13 equivalent gates',
+    matrices[0].length + matrices[1].length + 1 + 2 + 2,
+    15,
+    '5 Linux + 5 Windows + rc5-characterization + rc1-target/rc2-target Linux/Windows = 15 equivalent gates',
   )
 })
 
@@ -165,10 +165,10 @@ test('npm download caches are keyed per OS, Node, Host and manifest, never node_
   const text = readWorkflow()
   assert.equal(
     (text.match(/NPM_CONFIG_CACHE: \$\{\{ github\.workspace \}\}\/\.npm-cache-tmp/gu) ?? []).length,
-    4,
-    'the Linux, characterization, Windows and RC1 target jobs must all point npm at the workspace cache dir',
+    5,
+    'the Linux, characterization, Windows, RC1 target and RC2 target jobs must all point npm at the workspace cache dir',
   )
-  for (const job of ['test', 'test-windows', 'rc5-characterization', 'rc1-target']) {
+  for (const job of ['test', 'test-windows', 'rc5-characterization', 'rc1-target', 'rc2-target']) {
     const blocks = jobStepBlocks(text, job)
     const cache = blocks.find(block => block.includes('uses: actions/cache@v4'))
     assert.ok(cache !== undefined, `${job} must restore an npm download cache`)
@@ -179,6 +179,9 @@ test('npm download caches are keyed per OS, Node, Host and manifest, never node_
     assert.match(cache, /hashFiles\('package\.json', 'package-lock\.json'\)/u, `${job}: key must include the Host manifest/lockfile hash`)
     if (job === 'rc1-target') {
       assert.match(cache, /dsh-0\.4\.0-rc\.1/u, `${job}: cache key must name the exact RC1 line`)
+      assert.match(cache, /EXPECTED_CANDIDATE_SHA256/u, `${job}: cache key must include the candidate hash`)
+    } else if (job === 'rc2-target') {
+      assert.match(cache, /dsh-0\.4\.0-rc\.2/u, `${job}: cache key must name the exact RC2 line`)
       assert.match(cache, /EXPECTED_CANDIDATE_SHA256/u, `${job}: cache key must include the candidate hash`)
     } else if (job !== 'rc5-characterization') {
       assert.match(cache, /matrix\.dsh/u, `${job}: cache key must include the Host line`)
@@ -202,7 +205,7 @@ test('packed gates reuse the current SHA build, and independent probes run in is
       if (script === 'packed-unmodified-host.mjs') {
         assert.match(
           block,
-          /--expected-sha256 fbeffef04e9c6de3500abc6a6141f7de92c6e6d4c29f3ae6d2c1da1607cdfda5/u,
+          /--expected-sha256 34e2b2aedcf91d69d77fd243bc53872a30c07c623e72aade0f060abe961a8734/u,
           `${job}: the unmodified-pack gate must pin the exact candidate SHA fail closed`,
         )
       }
@@ -329,7 +332,7 @@ test('the rc1-target job covers Linux and Windows with the exact SHA-bound candi
   const blocks = jobStepBlocks(text, 'rc1-target')
   const job = blocks.join('\n')
   assert.match(header, /os: \[ubuntu-latest, windows-latest\]/u, 'the RC1 target must use the existing runners')
-  assert.match(header, /EXPECTED_CANDIDATE_SHA256: fbeffef04e9c6de3500abc6a6141f7de92c6e6d4c29f3ae6d2c1da1607cdfda5/u,
+  assert.match(header, /EXPECTED_CANDIDATE_SHA256: 34e2b2aedcf91d69d77fd243bc53872a30c07c623e72aade0f060abe961a8734/u,
     'the exact candidate tarball hash must be pinned')
   assert.match(header, /matrix\.os/u, 'the target job must actually run both OS legs')
   assert.doesNotMatch(job, /--force|--legacy-peer-deps/u, 'the target must never bypass strict peers')
@@ -341,6 +344,40 @@ test('the rc1-target job covers Linux and Windows with the exact SHA-bound candi
   assert.match(job, /packed-unmodified-host\.mjs --tgz "\$CANDIDATE_TGZ" --expected-sha256 "\$EXPECTED_CANDIDATE_SHA256"/u)
   assert.match(job, /probe-home\.mjs --probe --tarball "\$CANDIDATE_TGZ"/u)
   assert.match(job, /probe-home\.mjs --probe --script tui-drop-probe\.mjs --tarball "\$CANDIDATE_TGZ"/u)
+})
+
+test('the rc2-target job covers Linux and Windows with the exact SHA-bound candidate and strict RC2 Host', () => {
+  const text = readWorkflow()
+  assert.ok(jobNames(text).includes('rc2-target'), 'the workflow must add the targeted RC2 job')
+  const start = text.indexOf('\n  rc2-target:\n')
+  assert.ok(start !== -1, 'the rc2-target job body must exist')
+  const remainder = text.slice(start + 1)
+  const end = remainder.search(/\n  [a-z][a-z0-9-]*:/u)
+  const header = end === -1 ? remainder : remainder.slice(0, end)
+  const blocks = jobStepBlocks(text, 'rc2-target')
+  const job = blocks.join('\n')
+  assert.match(header, /os: \[ubuntu-latest, windows-latest\]/u, 'the RC2 target must use the existing runners')
+  assert.match(header, /EXPECTED_CANDIDATE_SHA256: 34e2b2aedcf91d69d77fd243bc53872a30c07c623e72aade0f060abe961a8734/u,
+    'the exact candidate tarball hash must be pinned')
+  assert.match(header, /matrix\.os/u, 'the target job must actually run both OS legs')
+  assert.doesNotMatch(job, /--force|--legacy-peer-deps/u, 'the target must never bypass strict peers')
+  const pack = job.indexOf('npm pack --json --pack-destination .rc2-candidate')
+  const pin = job.indexOf('ci-pin-line.mjs 0.4.0-rc.2')
+  assert.ok(pack >= 0 && pin > pack,
+    'the exact candidate must be packed before the matrix overlay rewrites the manifest')
+  assert.match(job, /rm -rf node_modules/u, 'the pinned tree must install from scratch')
+  assert.match(job, /packed-unmodified-host\.mjs --tgz "\$CANDIDATE_TGZ" --expected-sha256 "\$EXPECTED_CANDIDATE_SHA256"/u)
+  assert.match(job, /probe-home\.mjs --probe --tarball "\$CANDIDATE_TGZ"/u)
+  assert.match(job, /probe-home\.mjs --probe --script tui-drop-probe\.mjs --tarball "\$CANDIDATE_TGZ"/u)
+})
+
+test('workflow keeps historical published and prior-candidate hashes as explicit records, never as the active pin', () => {
+  const text = readWorkflow()
+  assert.match(text, /0\.9\.4-rc\.1 published: fbeffef04e9c6de3500abc6a6141f7de92c6e6d4c29f3ae6d2c1da1607cdfda5/u)
+  assert.match(text, /0\.9\.4-rc\.2 pre-license compatible candidate: 8cd08d4cd313075bbcb2b58215298d699a64232bceb12b712f64b7b15afb5a5a/u)
+  assert.doesNotMatch(text, /--expected-sha256 8cd08d4cd313075bbcb2b58215298d699a64232bceb12b712f64b7b15afb5a5a/u)
+  assert.doesNotMatch(text, /EXPECTED_CANDIDATE_SHA256: 8cd08d4cd313075bbcb2b58215298d699a64232bceb12b712f64b7b15afb5a5a/u)
+  assert.doesNotMatch(text, /EXPECTED_CANDIDATE_SHA256: fbeffef04e9c6de3500abc6a6141f7de92c6e6d4c29f3ae6d2c1da1607cdfda5/u)
 })
 
 test('a CRLF checkout parses the same as an LF one', () => {

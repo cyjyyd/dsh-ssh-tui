@@ -13,8 +13,8 @@
  *  - the family's own root pins move between lines and are not derivable from the
  *    family version: 0.3.0 rc.1/rc.2 use cordis 4.2.0 / plugins 1.2.0 / timer
  *    1.3.0, rc.3/rc.4/rc.5 use cordis 4.2.1 / plugins 1.2.1 / timer 1.3.1, and
- *    0.4.0-rc.1 moves to cordis 4.3.0 / plugins 1.3.0 / timer 1.4.0 — read from
- *    each line's published `dsh-app-boot` / `dsh-hmr` peers, never guessed;
+ *    0.4.0-rc.1/rc.2 move to cordis 4.3.0 / plugins 1.3.0 / timer 1.4.0 — read
+ *    from each line's published `dsh-app-boot` / `dsh-hmr` peers, never guessed;
  *  - every line needs the whole family on one version: a root spec that floats
  *    resolves above the family's exact peer and the install dies with ERESOLVE;
  *  - 0.1.7 additionally needs `overrides`, because the published ranges still
@@ -93,9 +93,10 @@ const RC030_RC5_LINE_ROOTS = {
   '@deepseek-ai/cordis-plugin-group': '1.2.1',
 }
 /**
- * RC1's published roots: `@deepseek-ai/dsh@0.4.0-rc.1` asks for Cordis `~4.3.0`,
- * plugin include/loader/group `~1.3.0`, timer `~1.4.0`, and schemastery
- * `~3.21.0`. These values are read from the published Host tree, not guessed.
+ * RC1/RC2's published roots: `@deepseek-ai/dsh@0.4.0-rc.1` and `0.4.0-rc.2` ask
+ * for Cordis `~4.3.0`, plugin include/loader/group `~1.3.0`, timer `~1.4.0`,
+ * and schemastery `~3.21.0`. These values are read from the published Host
+ * tree, not guessed (rc.2's installed Host package pins verified identical).
  */
 const RC040_LINE_ROOTS = {
   '@deepseek-ai/cordis': '4.3.0',
@@ -168,6 +169,19 @@ export const LINES = {
   // schemastery 3.21.0. The test-only pins still resolve from the published
   // family; a matrix overlay must never be packed as the exact candidate.
   '0.4.0-rc.1': {
+    roots: RC040_LINE_ROOTS,
+    presets: NEW_LINE_PRESETS,
+    overrides: true,
+    schemastery: '3.21.0',
+    dropDev: ['@deepseek-ai/dsh-invariants'],
+  },
+  // 0.4.0-rc.2 is the exact metadata candidate target of this candidate line.
+  // Its published Host tree pins the same roots as rc.1 (Cordis 4.3.0 / plugin
+  // include+loader+group 1.3.0 / timer 1.4.0 / schemastery 3.21.0), verified
+  // against `@deepseek-ai/dsh@0.4.0-rc.2`'s installed package metadata. The
+  // test-only pins still resolve from the published family; a matrix overlay
+  // must never be packed as the exact candidate.
+  '0.4.0-rc.2': {
     roots: RC040_LINE_ROOTS,
     presets: NEW_LINE_PRESETS,
     overrides: true,
