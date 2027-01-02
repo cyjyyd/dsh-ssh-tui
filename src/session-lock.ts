@@ -208,12 +208,15 @@ async function queryWindowsProcess(pid: number): Promise<WindowsProcessIdentity 
     + `if ($null -eq $p) { 'gone' } else { `
     + `$st = ''; try { $st = $p.StartTime.ToUniversalTime().ToString('yyyy-MM-dd\\THH\\:mm\\:ss.fff\\Z', [System.Globalization.CultureInfo]::InvariantCulture) } catch {}; `
     + `$p.ProcessName.ToLower() + [char]9 + $st }`
-  for (const exe of ['powershell.exe', systemPowerShell()]) {
-    const stdout = await runPowerShell(exe, script)
-    // `undefined` means the interpreter could not run at all (missing,
-    // blocked, timed out); a readable answer — including `gone` — is final.
-    if (stdout === undefined) continue
-    return parseWindowsProcessIdentity(stdout)
+  // A timed-out or blocked interpreter is not an identity answer. Try the
+  // absolute System32 binary first, then PATH, and retry that pair once when
+  // neither returns stdout. A readable answer, including `gone`, stays final.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    for (const exe of [systemPowerShell(), 'powershell.exe']) {
+      const stdout = await runPowerShell(exe, script)
+      if (stdout === undefined) continue
+      return parseWindowsProcessIdentity(stdout)
+    }
   }
   return undefined
 }
