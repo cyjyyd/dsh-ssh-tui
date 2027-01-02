@@ -39,9 +39,9 @@ import { existsSync, readFileSync } from 'node:fs';
 
 const read = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
 
-// 0.9.4-rc.1 retires the 0.2.2 rc.1..rc.5 line (its `dshReleases` entries stay
-// explicit `incompatible`) and retains the six declared Hosts: 0.3.0-rc.1..rc.5
-// and the exact 0.4.0-rc.1 target.
+// 0.9.4-rc.2 retires the 0.2.2 rc.1..rc.5 line (its `dshReleases` entries stay
+// explicit `incompatible`) and retains the seven declared Hosts: 0.3.0-rc.1..rc.5
+// and the exact 0.4.0-rc.1/rc.2 targets.
 const RETIRED_022 = [
   '0.2.2-rc.1',
   '0.2.2-rc.2',
@@ -56,22 +56,23 @@ const HOSTS = [
   '0.3.0-rc.4',
   '0.3.0-rc.5',
   '0.4.0-rc.1',
+  '0.4.0-rc.2',
 ];
 const DROPPED_HOSTS = ['0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-rc.2', '0.2.1-rc.5'];
 const UNION = HOSTS.join(' || ');
 // Historical release notes (0.9.2 / 0.9.3) still carry the older eleven-Host
 // source set, including the retired 0.2.2 rc.1..rc.5 line.
 const HISTORICAL_11_HOSTS = [...RETIRED_022, ...HOSTS];
-const HISTORICAL_10_UNION = HISTORICAL_11_HOSTS.filter(host => host !== '0.4.0-rc.1').join(' || ');
-const HISTORICAL_8_UNION = HISTORICAL_11_HOSTS.filter(host => host !== '0.3.0-rc.4' && host !== '0.3.0-rc.5' && host !== '0.4.0-rc.1').join(' || ');
+const HISTORICAL_10_UNION = HISTORICAL_11_HOSTS.filter(host => host !== '0.4.0-rc.1' && host !== '0.4.0-rc.2').join(' || ');
+const HISTORICAL_8_UNION = HISTORICAL_11_HOSTS.filter(host => host !== '0.3.0-rc.4' && host !== '0.3.0-rc.5' && host !== '0.4.0-rc.1' && host !== '0.4.0-rc.2').join(' || ');
 // The nine-Host union carried by the rc.1 preparation documents (now historical).
-const HISTORICAL_9_UNION = HISTORICAL_11_HOSTS.filter(host => host !== '0.3.0-rc.5' && host !== '0.4.0-rc.1').join(' || ');
+const HISTORICAL_9_UNION = HISTORICAL_11_HOSTS.filter(host => host !== '0.3.0-rc.5' && host !== '0.4.0-rc.1' && host !== '0.4.0-rc.2').join(' || ');
 // The nine Hosts the earlier candidates declared. Their release notes are history:
 // they listed all nine at the time, so the historical-note checks read this set,
 // not the nine-version window this candidate declares.
 const HISTORICAL_HOSTS = [...DROPPED_HOSTS, ...RETIRED_022];
 const RELEASE = '0.9.2';
-const RC_IDENTITY = '0.9.4-rc.1';
+const RC_IDENTITY = '1.0.0-dev.1';
 const PUBLISHED_RC2 = '0.9.3-rc.2';
 const PREVIOUS_RC_IDENTITY = '0.9.3-rc.1';
 const STABLE_DATE = '2026-12-21';
@@ -175,9 +176,11 @@ const ZH_092_DISCLOSURE =
 const EN_092_DISCLOSURE =
   'Windows Server family (including Server 2025) is outside the supported scope of 0.9.2. The historical Windows Server 2025 question-wait double-newline CI RED remains, with root cause unknown; Server compatibility is not guaranteed.';
 const LICENSE_SHA256 =
+  'b3f6965611adca5d0259a542200cd12ecae6f49902a32ceea4d4e6ba01d2acdc';
+const HISTORICAL_MITNC_10_SHA256 =
   '3604cc73ccb1f5f316f94df35fef7adb4b4f8b73faa94071f18368139a474101';
 
-test('package identity is the unreleased 0.9.4-rc.1 prerequisite candidate with six Hosts and MITNC-1.0 license', () => {
+test('package identity is the unreleased 1.0.0-dev.1 development candidate with seven Hosts and MITNC-1.1 license', () => {
   const pkg = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
   const license = read('LICENSE');
@@ -201,6 +204,10 @@ test('package identity is the unreleased 0.9.4-rc.1 prerequisite candidate with 
     `the historical ${PREVIOUS_STABLE} stable must not remain the package identity`);
   assert.notEqual(pkg.version, HISTORICAL_RC3,
     `the published ${HISTORICAL_RC3} prerelease must not remain the package identity`);
+  assert.notEqual(pkg.version, '0.9.4-rc.1',
+    'the published 0.9.4-rc.1 prerelease must not remain the development package identity');
+  assert.notEqual(pkg.version, '0.9.4-rc.2',
+    'the published 0.9.4-rc.2 prerelease must not remain the development package identity');
   assert.equal(pkg.license, 'SEE LICENSE IN LICENSE', 'package.json must reference the LICENSE file');
   assert.equal(
     lock.packages['']?.license,
@@ -210,10 +217,16 @@ test('package identity is the unreleased 0.9.4-rc.1 prerequisite candidate with 
   assert.equal(
     createHash('sha256').update(license, 'utf8').digest('hex'),
     LICENSE_SHA256,
-    'LICENSE must remain the byte-for-byte origin/main MITNC-1.0 text',
+    'LICENSE must remain the byte-for-byte MITNC-1.1 text with the project copyright line',
   );
-  assert.match(license, /^MIT \+ NO CLAUDE License \(MITNC-1\.0\)/m, 'LICENSE must be MITNC-1.0');
-  assert.match(license, /^SPDX-License-Identifier: LicenseRef-MITNC-1\.0$/m, 'LICENSE must carry the MITNC SPDX id');
+  assert.ok(
+    !license.includes(HISTORICAL_MITNC_10_SHA256),
+    'the checkout LICENSE must not carry the historical MITNC-1.0 digest as content',
+  );
+  assert.match(license, /^MIT \+ No Capture License \(MITNC-1\.1\)/m, 'LICENSE must be MITNC-1.1');
+  assert.match(license, /^SPDX-License-Identifier: LicenseRef-MITNC-1\.1$/m, 'LICENSE must carry the MITNC SPDX id');
+  assert.match(license, /^Copyright \(c\) 2026 cyjyyd$/m, 'LICENSE must keep the project copyright line');
+  assert.doesNotMatch(license, /Copyright \(c\) 2026 The Shop/, 'LICENSE must replace the upstream copyright holder');
   assert.notEqual(license.trim(), 'MIT', 'the plain MIT-only LICENSE must be replaced');
 
   const compat = pkg.dsh?.compatibility;
@@ -221,7 +234,7 @@ test('package identity is the unreleased 0.9.4-rc.1 prerequisite candidate with 
   assert.equal(
     compat.dsh,
     UNION,
-    'dsh.compatibility.dsh must stay the exact six-Host retained union',
+    'dsh.compatibility.dsh must stay the exact seven-Host retained union',
   );
   assert.equal(
     pkg.peerDependencies['@deepseek-ai/dsh-agent'],
@@ -237,7 +250,7 @@ test('package identity is the unreleased 0.9.4-rc.1 prerequisite candidate with 
     );
     assert.ok(
       UNION.split(' || ').includes(host),
-      `${host} must be in the declared six-Host union`,
+      `${host} must be in the declared seven-Host union`,
     );
   }
   // The dropped lines keep an explicit refusal rather than disappearing: a store
@@ -252,10 +265,10 @@ test('package identity is the unreleased 0.9.4-rc.1 prerequisite candidate with 
     assert.equal(
       UNION.split(' || ').includes(dropped),
       false,
-      `${dropped} must not be in the declared six-Host union`,
+      `${dropped} must not be in the declared seven-Host union`,
     );
   }
-  // 0.9.4-rc.1 retires the 0.2.2 rc.1..rc.5 line: explicit incompatible, out
+  // 0.9.4-rc.2 retires the 0.2.2 rc.1..rc.5 line: explicit incompatible, out
   // of the declared range and out of every dsh peer window. 0.2.2 users pin
   // the already-published 0.9.3 (no maintenance/security-update promise).
   for (const retired of RETIRED_022) {
@@ -267,7 +280,7 @@ test('package identity is the unreleased 0.9.4-rc.1 prerequisite candidate with 
     assert.equal(
       UNION.split(' || ').includes(retired),
       false,
-      `${retired} must not be in the declared six-Host union`,
+      `${retired} must not be in the declared seven-Host union`,
     );
     for (const [peer, range] of Object.entries(pkg.peerDependencies ?? {})) {
       if (peer.startsWith('@deepseek-ai/dsh-')) {
@@ -277,8 +290,8 @@ test('package identity is the unreleased 0.9.4-rc.1 prerequisite candidate with 
   }
   assert.equal(
     Object.values(compat.dshReleases).filter((state) => state === 'compatible').length,
-    6,
-    `exactly six Host releases are compatible for the ${RC_IDENTITY} candidate`,
+    7,
+    `exactly seven Host releases are compatible for the ${RC_IDENTITY} candidate`,
   );
   // The 0.2.2 line's Cordis 4.1.0 leaves the peer window; 0.3.0-rc.1 / rc.2
   // still need 4.2.0, rc.3..rc.5 need 4.2.1 and 0.4.0-rc.1 needs 4.3.0.
@@ -291,6 +304,11 @@ test('package identity is the unreleased 0.9.4-rc.1 prerequisite candidate with 
     pkg.dsh?.compatibility?.dshReleases['0.4.0-rc.1'],
     'compatible',
     'the exact 0.4.0-rc.1 target remains compatible',
+  );
+  assert.equal(
+    pkg.dsh?.compatibility?.dshReleases['0.4.0-rc.2'],
+    'compatible',
+    'the exact 0.4.0-rc.2 target is compatible',
   );
 });
 
@@ -315,7 +333,9 @@ test('READMEs distinguish 0.9.2 stable / published 0.9.2-rc.1 from historical 0.
     );
     assert.ok(text.includes(RELEASE), `${name} must name the current ${RELEASE} stable release`);
     assert.ok(text.includes(RC1), `${name} must record the historical ${RC1} prerelease`);
-    assert.match(text, /MITNC-1\.0/, `${name} must carry the MITNC-1.0 license`);
+    assert.match(text, /MITNC-1\.1/, `${name} must carry the MITNC-1.1 license`);
+    assert.match(text, /MIT \+ No Capture/, `${name} must describe MITNC-1.1 as MIT + No Capture`);
+    assert.doesNotMatch(text, /MIT \+ No Claude/, `${name} must not describe the current license as MIT + No Claude`);
     assert.match(text, /EVIDENCE_LIMITED/, `${name} must keep the evidence limitation label`);
     assert.match(
       text,
@@ -325,7 +345,7 @@ test('READMEs distinguish 0.9.2 stable / published 0.9.2-rc.1 from historical 0.
     assert.match(text, /NOT_ADMITTED/, `${name} must distinguish newer unadmitted Hosts`);
     assert.match(
       text,
-      /`0\.9\.4-rc\.1`[^\n]{0,200}(?:未发布|尚未发布|unreleased|not yet published|not published)/i,
+      /`0\.9\.4-rc\.2`[^\n]{0,200}(?:未发布|尚未发布|unreleased|not yet published|not published)/i,
       `${name} must mark ${RC_IDENTITY} as unreleased`,
     );
     assert.match(
@@ -768,6 +788,15 @@ test('CHANGELOG records the 0.9.2 stable, published 0.9.2-rc.1 / 0.9.1 stable / 
   );
   assert.match(
     changelog,
+    /许可对齐 MITNC-1\.1/,
+    'CHANGELOG.md must record the current MITNC-1.1 license alignment',
+  );
+  assert.ok(
+    changelog.includes(LICENSE_SHA256),
+    'CHANGELOG.md must record the current MITNC-1.1 LICENSE SHA-256',
+  );
+  assert.match(
+    changelog,
     /SEE LICENSE IN LICENSE/,
     'CHANGELOG.md must record the SEE LICENSE IN LICENSE package field',
   );
@@ -1077,6 +1106,15 @@ test('release docs record published 0.9.2 stable / 0.9.2-rc.1 prerelease history
     release,
     /MITNC-1\.0/,
     'docs/release.md must record the MITNC-1.0 inheritance',
+  );
+  assert.match(
+    release,
+    /当前许可（2026-12-30/u,
+    'docs/release.md must record the current MITNC-1.1 license note',
+  );
+  assert.ok(
+    release.includes(LICENSE_SHA256),
+    'docs/release.md must record the current MITNC-1.1 LICENSE SHA-256',
   );
   assert.match(
     release,
@@ -1712,7 +1750,7 @@ test('0.9.3 stable candidate release notes record unpublished identity, exact rc
   assert.match(notes, /1,875,884/u, `${path} must record the rc.2 byte count`);
   assert.match(notes, /0\.9\.3-rc\.1[^\n]{0,80}已发布/u, `${path} must mark rc.1 as published historical prerelease`);
   assert.match(notes, /MITNC-1\.0/u, `${path} must record the MITNC-1.0 license`);
-  assert.ok(notes.includes(LICENSE_SHA256), `${path} must record the LICENSE SHA-256`);
+  assert.ok(notes.includes(HISTORICAL_MITNC_10_SHA256), `${path} must record the historical MITNC-1.0 LICENSE SHA-256`);
   assert.ok(notes.includes(HISTORICAL_10_UNION), `${path} must carry the historical ten-Host union`);
   assert.match(notes, /`4\.1\.0 \|\| 4\.2\.0 \|\| 4\.2\.1`/u, `${path} must carry the Cordis peer window`);
   assert.match(notes, /0\.4\.0-alpha\.1/u, `${path} must record the alpha non-admission boundary`);

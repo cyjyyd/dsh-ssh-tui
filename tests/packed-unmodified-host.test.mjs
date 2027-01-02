@@ -17,8 +17,12 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
 import {
+  HISTORICAL_MITNC_10_LICENSE_SHA256,
+  PUBLISHED_RELEASE_PINS,
+  PRIOR_CANDIDATE_RELEASE_PINS,
   expectedShaProblem,
   findCordisCopies,
+  historicalPinProblem,
   validateCandidatePath,
   verifyInstalledFiles,
   verifyInstalledManifest,
@@ -112,6 +116,39 @@ test('validateCandidatePath rejects a symlink even when it points at a regular f
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('historical published release pins stay immutable and separate from the candidate pin', () => {
+  assert.equal(
+    PUBLISHED_RELEASE_PINS['0.9.4-rc.1'].sha256,
+    'fbeffef04e9c6de3500abc6a6141f7de92c6e6d4c29f3ae6d2c1da1607cdfda5',
+    'the historical published 0.9.4-rc.1 archive SHA-256 must stay recorded unchanged',
+  )
+  assert.equal(PUBLISHED_RELEASE_PINS['0.9.4-rc.1'].files, 320)
+  assert.equal(PUBLISHED_RELEASE_PINS['0.9.4-rc.1'].bytes, 1884405)
+  assert.equal(
+    PUBLISHED_RELEASE_PINS['0.9.4-rc.2'].sha256,
+    '34e2b2aedcf91d69d77fd243bc53872a30c07c623e72aade0f060abe961a8734',
+    'the historical published 0.9.4-rc.2 archive SHA-256 must stay recorded unchanged',
+  )
+  assert.equal(PUBLISHED_RELEASE_PINS['0.9.4-rc.2'].files, 320)
+  assert.equal(PUBLISHED_RELEASE_PINS['0.9.4-rc.2'].bytes, 1888356)
+  assert.equal(
+    PRIOR_CANDIDATE_RELEASE_PINS['0.9.4-rc.2-pre-license'].sha256,
+    '8cd08d4cd313075bbcb2b58215298d699a64232bceb12b712f64b7b15afb5a5a',
+    'the prior pre-license 0.9.4-rc.2 candidate archive SHA-256 must stay recorded unchanged',
+  )
+  assert.equal(PRIOR_CANDIDATE_RELEASE_PINS['0.9.4-rc.2-pre-license'].license, 'MITNC-1.0')
+  assert.equal(PRIOR_CANDIDATE_RELEASE_PINS['0.9.4-rc.2-pre-license'].licenseSha256, HISTORICAL_MITNC_10_LICENSE_SHA256)
+  assert.match(
+    historicalPinProblem(PUBLISHED_RELEASE_PINS['0.9.4-rc.1'].sha256, '0.9.4-rc.2') ?? '',
+    /historical published 0\.9\.4-rc\.1 archive/u,
+  )
+  assert.match(
+    historicalPinProblem(PRIOR_CANDIDATE_RELEASE_PINS['0.9.4-rc.2-pre-license'].sha256, '0.9.4-rc.2') ?? '',
+    /prior MITNC-1\.0 0\.9\.4-rc\.2 candidate archive/u,
+  )
+  assert.equal(historicalPinProblem('0'.repeat(64), '0.9.4-rc.2'), null)
 })
 
 test('expectedShaProblem fails closed on missing, empty, malformed and mismatched SHA-256', () => {

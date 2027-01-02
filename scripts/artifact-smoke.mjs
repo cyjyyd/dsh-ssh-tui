@@ -41,7 +41,10 @@ import process from 'node:process'
 const require = createRequire(import.meta.url)
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)))
 const CLI = require.resolve('@deepseek-ai/dsh/lib/bin.js')
-const LICENSE_SHA256 = '3604cc73ccb1f5f316f94df35fef7adb4b4f8b73faa94071f18368139a474101'
+const LICENSE_SHA256 = 'b3f6965611adca5d0259a542200cd12ecae6f49902a32ceea4d4e6ba01d2acdc'
+// Immutable historical record: the MITNC-1.0 bytes carried by published releases
+// and the prior pre-license RC2 candidate. Active gate only accepts LICENSE_SHA256.
+const HISTORICAL_MITNC_10_LICENSE_SHA256 = '3604cc73ccb1f5f316f94df35fef7adb4b4f8b73faa94071f18368139a474101'
 
 /** Files the published package must carry: the entry points and what they need. */
 const REQUIRED = [
@@ -122,7 +125,7 @@ export function inspectTarball(tarball) {
   if (license !== undefined) {
     if (licenseHasCr) problems.push('the packed LICENSE contains CR bytes; identity is the repository LF digest')
     if (licenseSha256 !== LICENSE_SHA256) {
-      problems.push(`the packed LICENSE raw digest is ${licenseSha256}, not the MITNC-1.0 LF bytes`)
+      problems.push(`the packed LICENSE raw digest is ${licenseSha256}, not the MITNC-1.1 LF bytes (${LICENSE_SHA256})`)
     }
   }
   for (const name of REQUIRED) {
@@ -302,6 +305,7 @@ async function main(argv) {
   check(report.packed.version === repoVersion, `the packed version ${report.packed.version} matches the tree ${repoVersion}`)
   check(report.licenseHasCr !== true, 'the packed LICENSE keeps LF bytes')
   check(report.licenseSha256 === LICENSE_SHA256, `the packed LICENSE raw digest is ${report.licenseSha256}`)
+  check(report.licenseSha256 !== HISTORICAL_MITNC_10_LICENSE_SHA256, 'the packed LICENSE is not the historical MITNC-1.0 digest')
   say(`==> packed LICENSE sha256 ${report.licenseSha256}`)
   say(`==> packed Cordis peer ${report.packed.peerDependencies?.['@deepseek-ai/cordis']}`)
 
