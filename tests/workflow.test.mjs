@@ -205,7 +205,7 @@ test('packed gates reuse the current SHA build, and independent probes run in is
       if (script === 'packed-unmodified-host.mjs') {
         assert.match(
           block,
-          /--expected-sha256 9461759dac518f19675289e08024f254a7f724f08ba940c054820f9413239f45/u,
+          /--expected-sha256 cb82dedbd07627dcd6456a52e828f80febdeaa2e5c3100ccaf94707087b0a483/u,
           `${job}: the unmodified-pack gate must pin the exact candidate SHA fail closed`,
         )
       }
@@ -336,7 +336,7 @@ test('the rc1-target job covers Linux and Windows with the exact SHA-bound candi
   const blocks = jobStepBlocks(text, 'rc1-target')
   const job = blocks.join('\n')
   assert.match(header, /os: \[ubuntu-latest, windows-latest\]/u, 'the RC1 target must use the existing runners')
-  assert.match(header, /EXPECTED_CANDIDATE_SHA256: 9461759dac518f19675289e08024f254a7f724f08ba940c054820f9413239f45/u,
+  assert.match(header, /EXPECTED_CANDIDATE_SHA256: cb82dedbd07627dcd6456a52e828f80febdeaa2e5c3100ccaf94707087b0a483/u,
     'the exact candidate tarball hash must be pinned')
   assert.match(header, /matrix\.os/u, 'the target job must actually run both OS legs')
   assert.doesNotMatch(job, /--force|--legacy-peer-deps/u, 'the target must never bypass strict peers')
@@ -361,7 +361,7 @@ test('the rc2-target job covers Linux and Windows with the exact SHA-bound candi
   const blocks = jobStepBlocks(text, 'rc2-target')
   const job = blocks.join('\n')
   assert.match(header, /os: \[ubuntu-latest, windows-latest\]/u, 'the RC2 target must use the existing runners')
-  assert.match(header, /EXPECTED_CANDIDATE_SHA256: 9461759dac518f19675289e08024f254a7f724f08ba940c054820f9413239f45/u,
+  assert.match(header, /EXPECTED_CANDIDATE_SHA256: cb82dedbd07627dcd6456a52e828f80febdeaa2e5c3100ccaf94707087b0a483/u,
     'the exact candidate tarball hash must be pinned')
   assert.match(header, /matrix\.os/u, 'the target job must actually run both OS legs')
   assert.doesNotMatch(job, /--force|--legacy-peer-deps/u, 'the target must never bypass strict peers')
