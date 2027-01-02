@@ -223,13 +223,17 @@ test('packed gates reuse the current SHA build, and independent probes run in is
   // Windows timing-sensitive serial groups stay serial and untouched.
   const windows = jobStepBlocks(text, 'test-windows')
   const identity = windows.find(block => block.includes('Identity-probe group (Windows 0.3.0-rc.4, serial)'))
-  const slowWrite = windows.find(block => block.includes('Slow-write group (Windows 0.3.0-rc.5, serial)'))
+  const slowWrite = windows.find(block => block.includes('Slow-write group (Windows, serial)'))
+  const otherLines = windows.find(block => block.includes('Unit suite (Windows other lines, parallel batch without slow-write file)'))
+  const rc4Batch = windows.find(block => block.includes('Unit suite (Windows 0.3.0-rc.4, parallel batch without identity-probe group)'))
   assert.ok(identity !== undefined && identity.includes('--test-concurrency=1'))
   assert.ok(slowWrite !== undefined && slowWrite.includes('--test-concurrency=1'))
   assert.ok(identity.includes("matrix.dsh == '0.3.0-rc.4'"))
-  assert.ok(slowWrite.includes("matrix.dsh == '0.3.0-rc.5'"))
+  assert.equal(slowWrite.includes('matrix.dsh'), false)
   assert.match(identity, /session-recovery\.test\.mjs tests\/session-lock\.test\.mjs/u)
   assert.match(slowWrite, /diagnostics-spool-bounds\.test\.mjs/u)
+  assert.ok(otherLines !== undefined && otherLines.includes("diagnostics-spool-bounds.test.mjs"))
+  assert.ok(rc4Batch !== undefined && rc4Batch.includes("diagnostics-spool-bounds.test.mjs"))
   // tui-mock-probe owns a fixed pid file, so every invocation stays sequential.
   const linuxLanes = jobStepBlocks(text, 'test').find(block => block.includes('Isolated PTY probes'))
   const linuxBusy = linuxLanes?.indexOf('run_probe busy-drop') ?? -1
