@@ -1,5 +1,12 @@
 # 发版流程（硬性规则）
 
+> **当前许可（2026-12-30，`DUAL-RC2-LICENSE-CLOSEOUT-20261230-01`）**：本候选工作树原创内容许可更新为 MITNC-1.1（MIT + No Capture）。
+> `LICENSE` 采用上游 v1.1 正文，仅替换版权行为 `Copyright (c) 2026 cyjyyd`；SHA-256
+> `b3f6965611adca5d0259a542200cd12ecae6f49902a32ceea4d4e6ba01d2acdc`。已发布 tag、npm
+> 产物与 dist-tag 不改写；已按 MITNC-1.0 发布的副本仍适用其当时附带的许可文本。本条不发布、
+> 不改 `latest` / `next`。前一预许可 `0.9.4-rc.2` 候选包 SHA-256 `8cd08d4c…b5a5a` 与旧已发布
+> `0.9.4-rc.1` `fbeffef0…dfda5` 保留为历史记录。
+
 > **0.9.4-rc.1 精简候选（2026-12-27，`RELAY-094RC1-LEGACY-SUNSET-CANDIDATE-01`，未发布 prerelease / NOT_PUBLISHED）**：
 > 本独立候选基于 PR #143 exact head `998a147d…` 新建 branch 与 Draft PR，**不改 PR #143 与原物理候选 `0.9.4`**；
 > package identity 为 `0.9.4-rc.1`（**prerelease 非 Stable**）。**不发布**：不 tag / 不 GitHub Release / 不 npm publish /

@@ -15,7 +15,7 @@ jobs:
       matrix:
         # The committed manifest and lock develop against the default 0.3.0-rc.5
         # line (the retired 0.2.2-rc.1..rc.5 line was removed from this
-        # 0.9.4-rc.1 candidate). That is the leg which installs the committed
+        # 0.9.4-rc.2 candidate). That is the leg which installs the committed
         # tree and runs the full probe set; every other Linux leg rewrites the
         # manifest with scripts/ci-pin-line.mjs and installs from scratch.
         #
@@ -29,8 +29,18 @@ jobs:
         # The Windows ConPTY leg runs the same five 0.3.0 rcs here:
         # 0.3.0-rc.1 / rc.2 / rc.3 / rc.4 / rc.5. ConPTY is where the delegate
         # carries the teardown and frame facts, so the line is covered there
-        # rather than only on Linux. The exact 0.4.0-rc.1 target has its own
-        # Linux + Windows `rc1-target` job below.
+        # rather than only on Linux. The exact 0.4.0-rc.1 / 0.4.0-rc.2 targets
+        # each have their own Linux + Windows `rc1-target` / `rc2-target` jobs.
+        #
+        # Historical archive pins kept immutable (NOT the candidate pin):
+        #   0.9.4-rc.1 published: fbeffef04e9c6de3500abc6a6141f7de92c6e6d4c29f3ae6d2c1da1607cdfda5
+        #               (320 files / 1,884,405 B; registry.npmjs.org; MITNC-1.0)
+        #   0.9.4-rc.2 pre-license compatible candidate: 8cd08d4cd313075bbcb2b58215298d699a64232bceb12b712f64b7b15afb5a5a
+        #               (320 files / 1,885,019 B; exact head e08b4166dbafd305098aea4090add0768ddee11d; MITNC-1.0)
+        #   0.9.4-rc.2 published: 34e2b2aedcf91d69d77fd243bc53872a30c07c623e72aade0f060abe961a8734
+        #               (320 files / 1,888,356 B; registry.npmjs.org; MITNC-1.1)
+        # The active candidate pack pin below is the independent 1.0.0-dev.1 archive
+        # and is never substituted with a published or historical hash.
         #
         # The 0.1.7, 0.2.0, 0.2.1 and now 0.2.2-rc.1..rc.5 lines are no longer
         # declared — their `dshReleases` entries say `incompatible` and their
@@ -83,7 +93,7 @@ jobs:
       - run: npx tsc -p tsconfig.json --noEmit
       # The TAP stream is kept on disk so a red run can annotate *which* test
       # failed: the checks UI otherwise shows only "exit code 1".
-      - run: node --test --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout "tests/*.test.mjs"
+      - run: node --import ./tests/helpers/test-isolation.mjs --test --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout "tests/*.test.mjs"
       - name: Annotate the failing tests
         if: failure()
         run: node scripts/ci-annotate-failures.mjs test-output.txt
@@ -115,7 +125,7 @@ jobs:
         if: matrix.dsh == '0.3.0-rc.1' || matrix.dsh == '0.3.0-rc.2' || matrix.dsh == '0.3.0-rc.3' || matrix.dsh == '0.3.0-rc.4' || matrix.dsh == '0.3.0-rc.5'
         env:
           DSH_REUSE_JOB_BUILD: "1"
-        run: node scripts/packed-unmodified-host.mjs --expected-sha256 fbeffef04e9c6de3500abc6a6141f7de92c6e6d4c29f3ae6d2c1da1607cdfda5
+        run: node scripts/packed-unmodified-host.mjs --expected-sha256 99e61f718a717c595decb0da817a1a9b401f0308d527a27216104931b5b115ca
       # Each lane runs probes that build their own throwaway DSH_HOME, socket,
       # lock and loopback port. The two tui-mock-probe calls stay sequential in
       # lane B because that script owns a fixed pid file. Both lanes finish before
@@ -184,7 +194,7 @@ jobs:
           if-no-files-found: ignore
           include-hidden-files: true
           retention-days: 7
-  # 0.3.0-rc.5 is the default development line of this 0.9.4-rc.1 candidate —
+  # 0.3.0-rc.5 is the default development line of this 0.9.4-rc.2 candidate —
   # declared compatible and installed by the default leg — and the real Host
   # legs above prove its installation and lifecycle. This job keeps the
   # independent characterization evidence for the retained 0.3.0 family: it
@@ -230,7 +240,7 @@ jobs:
         env:
           DSH_030_RC5_ROOT: ${{ github.workspace }}/.probe-tree/dsh-0.3.0-rc.5
           DSH_030_RC4_ROOT: ${{ github.workspace }}/.probe-tree/dsh-0.3.0-rc.4
-        run: node --test --test-reporter=spec tests/rc5-030-compat-characterization.test.mjs tests/rc5-030-rc4-differential.test.mjs
+        run: node --import ./tests/helpers/test-isolation.mjs --test --test-reporter=spec tests/rc5-030-compat-characterization.test.mjs tests/rc5-030-rc4-differential.test.mjs
   # The display channel is an AF_UNIX socket on POSIX but a \\.\pipe\ named
   # pipe on Windows (fs.access() cannot see pipes), so the Windows startup
   # path only gets real coverage on a Windows runner.
@@ -271,40 +281,34 @@ jobs:
           key: npm-${{ runner.os }}-node-${{ steps.node.outputs.node-version }}-dsh-${{ matrix.dsh }}-${{ hashFiles('package.json', 'package-lock.json') }}
       - run: npm install --no-audit --no-fund
       - run: npx tsc -p tsconfig.json --noEmit
-      # Two Windows legs isolate timing-sensitive test files into a serial step:
+      # Windows isolates timing-sensitive test files into a serial step:
       # the 0.3.0-rc.4 identity-probe group (real PowerShell process-lock probes)
-      # and the 0.3.0-rc.5 slow-write group (ten contenders racing a bounded
-      # admission window). The serial step runs first and writes the TAP stream
-      # the failure annotator reads; when it passes, the parallel batch below
-      # overwrites the stream with its own. The target files appear only in the
-      # serial step for their leg and are excluded from that leg's parallel batch.
+      # and the slow-write group on every Windows Host leg (ten contenders racing
+      # a bounded admission window). The serial step runs first and writes the TAP
+      # stream the failure annotator reads; when it passes, the parallel batch
+      # below overwrites the stream with its own. The target files appear only in
+      # the serial step and are excluded from that leg's parallel batch.
       - name: Identity-probe group (Windows 0.3.0-rc.4, serial)
         if: matrix.dsh == '0.3.0-rc.4'
-        run: node --test --test-concurrency=1 --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout tests/session-recovery.test.mjs tests/session-lock.test.mjs
-      - name: Slow-write group (Windows 0.3.0-rc.5, serial)
-        if: matrix.dsh == '0.3.0-rc.5'
-        run: node --test --test-concurrency=1 --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout tests/diagnostics-spool-bounds.test.mjs
-      # Node expands the quoted glob itself: PowerShell does not glob for
-      # native commands, and this keeps the step identical on both shells.
-      - name: Unit suite (Windows other lines, parallel batch)
-        if: matrix.dsh != '0.3.0-rc.4' && matrix.dsh != '0.3.0-rc.5'
-        run: node --test --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout "tests/*.test.mjs"
-      - name: Unit suite (Windows 0.3.0-rc.4, parallel batch without identity-probe group)
-        if: matrix.dsh == '0.3.0-rc.4'
-        run: |
-          $excluded = @('session-recovery.test.mjs', 'session-lock.test.mjs')
-          $files = Get-ChildItem -Path tests -File |
-            Where-Object { $_.Name -like '*.test.mjs' -and $excluded -notcontains $_.Name } |
-            ForEach-Object { "tests/$($_.Name)" }
-          node --test --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout @files
-      - name: Unit suite (Windows 0.3.0-rc.5, parallel batch without slow-write file)
-        if: matrix.dsh == '0.3.0-rc.5'
+        run: node --import ./tests/helpers/test-isolation.mjs --test --test-concurrency=1 --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout tests/session-recovery.test.mjs tests/session-lock.test.mjs
+      - name: Slow-write group (Windows, serial)
+        run: node --import ./tests/helpers/test-isolation.mjs --test --test-concurrency=1 --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout tests/diagnostics-spool-bounds.test.mjs
+      - name: Unit suite (Windows other lines, parallel batch without slow-write file)
+        if: matrix.dsh != '0.3.0-rc.4'
         run: |
           $excluded = @('diagnostics-spool-bounds.test.mjs')
           $files = Get-ChildItem -Path tests -File |
             Where-Object { $_.Name -like '*.test.mjs' -and $excluded -notcontains $_.Name } |
             ForEach-Object { "tests/$($_.Name)" }
-          node --test --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout @files
+          node --import ./tests/helpers/test-isolation.mjs --test --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout @files
+      - name: Unit suite (Windows 0.3.0-rc.4, parallel batch without identity-probe group)
+        if: matrix.dsh == '0.3.0-rc.4'
+        run: |
+          $excluded = @('session-recovery.test.mjs', 'session-lock.test.mjs', 'diagnostics-spool-bounds.test.mjs')
+          $files = Get-ChildItem -Path tests -File |
+            Where-Object { $_.Name -like '*.test.mjs' -and $excluded -notcontains $_.Name } |
+            ForEach-Object { "tests/$($_.Name)" }
+          node --import ./tests/helpers/test-isolation.mjs --test --test-reporter=tap --test-reporter-destination=test-output.txt --test-reporter=spec --test-reporter-destination=stdout @files
       - name: Annotate the failing tests
         if: failure()
         run: node scripts/ci-annotate-failures.mjs test-output.txt
@@ -330,7 +334,7 @@ jobs:
         if: matrix.dsh == '0.3.0-rc.1' || matrix.dsh == '0.3.0-rc.2' || matrix.dsh == '0.3.0-rc.3' || matrix.dsh == '0.3.0-rc.4' || matrix.dsh == '0.3.0-rc.5'
         env:
           DSH_REUSE_JOB_BUILD: "1"
-        run: node scripts/packed-unmodified-host.mjs --expected-sha256 fbeffef04e9c6de3500abc6a6141f7de92c6e6d4c29f3ae6d2c1da1607cdfda5
+        run: node scripts/packed-unmodified-host.mjs --expected-sha256 99e61f718a717c595decb0da817a1a9b401f0308d527a27216104931b5b115ca
       # Windows is where "it worked on Linux" stopped being evidence: the real TUI
       # must run in a ConPTY on a real Windows host. The two lanes each probe a
       # throwaway DSH_HOME, socket, lock and loopback port; they do not share
@@ -397,10 +401,9 @@ jobs:
           if-no-files-found: ignore
           include-hidden-files: true
           retention-days: 7
-  # Targeted exact-candidate RC1 job. The six-Host declared window is covered
-  # above (five 0.3.0 rcs on both OSes); this job verifies the exact 0.4.0-rc.1
-  # artifacts on
-  # Linux and Windows. The candidate tarball is packed from the committed
+  # Targeted exact-candidate RC1 job. The seven-Host declared window is covered
+  # above (five 0.3.0 rcs on both OSes) plus the `rc2-target` job below; this
+  # job verifies the exact 0.4.0-rc.1 artifacts on Linux and Windows. The candidate tarball is packed from the committed
   # manifest *before* ci-pin-line rewrites the tree (the overlay's schemastery
   # dependency is never allowed to become the candidate), bound by SHA-256, and
   # that same physical tarball is strictly installed and exercised below.
@@ -413,7 +416,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     env:
       NPM_CONFIG_CACHE: ${{ github.workspace }}/.npm-cache-tmp
-      EXPECTED_CANDIDATE_SHA256: fbeffef04e9c6de3500abc6a6141f7de92c6e6d4c29f3ae6d2c1da1607cdfda5
+      EXPECTED_CANDIDATE_SHA256: 99e61f718a717c595decb0da817a1a9b401f0308d527a27216104931b5b115ca
     steps:
       - uses: actions/checkout@v4
       - name: Record checkout LICENSE raw bytes
@@ -452,10 +455,70 @@ jobs:
           npm install --no-audit --no-fund
           node -e "const fs=require('node:fs');const path=require('node:path');const read=p=>JSON.parse(fs.readFileSync(p,'utf8'));const base='node_modules/@deepseek-ai';const host=read(path.join(base,'dsh/package.json'));const cordis=read(path.join(base,'cordis/package.json'));const schemastery=read(path.join(base,'schemastery/package.json'));const cosmokit=read(path.join(base,'cosmokit/package.json'));if(host.version!=='0.4.0-rc.1'||cordis.version!=='4.3.0'||schemastery.version!=='3.21.0'||cosmokit.version!=='1.11.0'){console.error({host:host.version,cordis:cordis.version,schemastery:schemastery.version,cosmokit:cosmokit.version});process.exit(1)}console.log('strict RC1 Host identity',{host:host.version,cordis:cordis.version,schemastery:schemastery.version,cosmokit:cosmokit.version})"
       - run: npx tsc -p tsconfig.json --noEmit
-      - run: node --test --test-concurrency=1 "tests/*.test.mjs"
+      - run: node --import ./tests/helpers/test-isolation.mjs --test --test-concurrency=1 "tests/*.test.mjs"
       - name: Install pnpm@11.21.0 for dsh plugin add
         run: npm install -g pnpm@11.21.0 --no-audit --no-fund
       - name: Strict install exact candidate pack against RC1 Host
+        shell: bash
+        run: node scripts/packed-unmodified-host.mjs --tgz "$CANDIDATE_TGZ" --expected-sha256 "$EXPECTED_CANDIDATE_SHA256" --json
+      - name: Real packed TUI boot and teardown probe (exact candidate)
+        shell: bash
+        run: node scripts/probe-home.mjs --probe --tarball "$CANDIDATE_TGZ"
+      - name: Real packed drop, reconnect, resume and teardown probe (exact candidate)
+        shell: bash
+        run: node scripts/probe-home.mjs --probe --script tui-drop-probe.mjs --tarball "$CANDIDATE_TGZ"
+  rc2-target:
+    name: rc2-target (0.4.0-rc.2, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      NPM_CONFIG_CACHE: ${{ github.workspace }}/.npm-cache-tmp
+      EXPECTED_CANDIDATE_SHA256: 99e61f718a717c595decb0da817a1a9b401f0308d527a27216104931b5b115ca
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record checkout LICENSE raw bytes
+        shell: bash
+        run: |
+          git ls-files --eol LICENSE
+          node -e "const {createHash}=require('node:crypto'); const {readFileSync}=require('node:fs'); const raw=readFileSync('LICENSE'); if (raw.includes(0x0d)) { console.error('LICENSE checkout contains CR bytes'); process.exit(1) } console.log('LICENSE checkout sha256', createHash('sha256').update(raw).digest('hex'))"
+      - uses: actions/setup-node@v4
+        id: node
+        with:
+          node-version: 24
+      - name: Cache npm downloads (RC2 exact candidate, manifest key)
+        uses: actions/cache@v4
+        with:
+          path: .npm-cache-tmp/_cacache
+          key: npm-${{ runner.os }}-node-${{ steps.node.outputs.node-version }}-dsh-0.4.0-rc.2-${{ env.EXPECTED_CANDIDATE_SHA256 }}-${{ hashFiles('package.json', 'package-lock.json') }}
+      - name: Install committed build pin, pack exact candidate and verify sha256
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          mkdir -p .rc2-candidate
+          npm pack --json --pack-destination .rc2-candidate > .rc2-candidate/pack.json
+          tgz="$(node -e "const p=require('./.rc2-candidate/pack.json'); process.stdout.write(p[0].filename)")"
+          candidate="$PWD/.rc2-candidate/$tgz"
+          test -f "$candidate"
+          echo "CANDIDATE_TGZ=$candidate" >> "$GITHUB_ENV"
+          node -e "const {createHash}=require('node:crypto');const {readFileSync}=require('node:fs');const got=createHash('sha256').update(readFileSync(process.argv[1])).digest('hex');console.log('candidate tgz sha256',got);if(got!==process.env.EXPECTED_CANDIDATE_SHA256){console.error('expected',process.env.EXPECTED_CANDIDATE_SHA256);process.exit(1)}" "$candidate"
+      - name: Pin devDependencies to exact dsh 0.4.0-rc.2 line (strict peers)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf node_modules
+          node scripts/ci-pin-line.mjs 0.4.0-rc.2
+          rm -f package-lock.json
+          npm install --no-audit --no-fund
+          node -e "const fs=require('node:fs');const path=require('node:path');const read=p=>JSON.parse(fs.readFileSync(p,'utf8'));const base='node_modules/@deepseek-ai';const host=read(path.join(base,'dsh/package.json'));const cordis=read(path.join(base,'cordis/package.json'));const schemastery=read(path.join(base,'schemastery/package.json'));const cosmokit=read(path.join(base,'cosmokit/package.json'));if(host.version!=='0.4.0-rc.2'||cordis.version!=='4.3.0'||schemastery.version!=='3.21.0'||cosmokit.version!=='1.11.0'){console.error({host:host.version,cordis:cordis.version,schemastery:schemastery.version,cosmokit:cosmokit.version});process.exit(1)}console.log('strict RC2 Host identity',{host:host.version,cordis:cordis.version,schemastery:schemastery.version,cosmokit:cosmokit.version})"
+      - run: npx tsc -p tsconfig.json --noEmit
+      - run: node --import ./tests/helpers/test-isolation.mjs --test --test-concurrency=1 "tests/*.test.mjs"
+      - name: Install pnpm@11.21.0 for dsh plugin add
+        run: npm install -g pnpm@11.21.0 --no-audit --no-fund
+      - name: Strict install exact candidate pack against RC2 Host
         shell: bash
         run: node scripts/packed-unmodified-host.mjs --tgz "$CANDIDATE_TGZ" --expected-sha256 "$EXPECTED_CANDIDATE_SHA256" --json
       - name: Real packed TUI boot and teardown probe (exact candidate)

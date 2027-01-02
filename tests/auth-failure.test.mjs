@@ -128,13 +128,26 @@ test('a provider rejection says so, and names the credential it checked', async 
 })
 
 test('a missing credential is not blamed on the provider', async () => {
-  const { tui, agent } = makeTui()
-  send(tui, agent, 'turn/start', { turn: 1 })
-  tui.lastUserText = 'do the thing'
-  send(tui, agent, 'turn/end', { turn: 1, reason: { kind: 'error', error: { message: PROVIDER_403, code: 'AUTH' } } })
-  await flush()
-  assert.match(rows(tui).join('\n'), /没有可用的/u)
-  assert.equal(rows(tui).some(text => /提供商拒绝了/u.test(text)), false, 'no provider blame without a credential')
+  const previousDeepseek = process.env.DEEPSEEK_API_KEY
+  const previousCommand = process.env.COMMAND_CODE_API_KEY
+  delete process.env.DEEPSEEK_API_KEY
+  delete process.env.COMMAND_CODE_API_KEY
+  try {
+    const { tui, agent } = makeTui({
+      credentials: { resolve: async () => undefined, describe: async () => ({ configured: false }) },
+    })
+    send(tui, agent, 'turn/start', { turn: 1 })
+    tui.lastUserText = 'do the thing'
+    send(tui, agent, 'turn/end', { turn: 1, reason: { kind: 'error', error: { message: PROVIDER_403, code: 'AUTH' } } })
+    await flush()
+    assert.match(rows(tui).join('\n'), /没有可用的/u)
+    assert.equal(rows(tui).some(text => /提供商拒绝了/u.test(text)), false, 'no provider blame without a credential')
+  } finally {
+    if (previousDeepseek === undefined) delete process.env.DEEPSEEK_API_KEY
+    else process.env.DEEPSEEK_API_KEY = previousDeepseek
+    if (previousCommand === undefined) delete process.env.COMMAND_CODE_API_KEY
+    else process.env.COMMAND_CODE_API_KEY = previousCommand
+  }
 })
 
 test('the opt-in retry resends the same message exactly once', async () => {

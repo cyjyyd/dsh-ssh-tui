@@ -15,6 +15,7 @@
 import type { Dialog, InspectDialog } from './dialogs.js'
 import type { DiffDisplayLine } from './tool-present.js'
 import type { SearchScreenState } from './search-screen.js'
+import type { SessionSearchHit } from './host-session-search.js'
 import type { ContextPage, ContextReport } from './context-view.js'
 
 /**
@@ -25,7 +26,18 @@ import type { ContextPage, ContextReport } from './context-view.js'
  * owns the whole view, it owns its input, it never enters the dialog queue, and it is
  * rebuilt from state after a reattach (B2.6).
  */
-export type ScreenKind = 'inspect' | 'report' | 'setup' | 'search'
+export type ScreenKind = 'inspect' | 'report' | 'setup' | 'search' | 'session-search'
+
+/** Dedicated `/search` result screen: selection is a row, not a scroll offset. */
+export interface SessionSearchScreenState {
+  query: string
+  hits: SessionSearchHit[]
+  selected: number
+  mode: 'list' | 'preview'
+  generation: number
+  complete: boolean
+  hasMore: boolean
+}
 
 /** The report a `report` Screen is showing. */
 export type ReportKind = 'status' | 'usage' | 'diag' | 'doctor' | 'terminal' | 'help' | 'subagents' | 'context'
@@ -58,6 +70,8 @@ export interface ScreenState {
   report?: ReportKind
   /** Search query/hits/selection when `kind === 'search'`. */
   search?: SearchScreenState
+  /** Cross-session `/search` results when `kind === 'session-search'`. */
+  sessionSearch?: SessionSearchScreenState
   /** Page/detail state when this is the `/context` report. */
   context?: ContextScreenState
   /** What the copy key takes while this screen is up. */

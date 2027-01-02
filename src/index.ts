@@ -68,7 +68,7 @@ import {
 } from './attach.js'
 import { createLauncherExit } from './launcher-exit.js'
 import { installRouteMemory, latestRememberedRoute, parseRouteMemory, ROUTE_MEMORY_NAMESPACE } from './route-memory.js'
-import { enterSessionCwd, pruneSessionById } from './session-list.js'
+import { enterSessionCwd } from './session-list.js'
 import { DISPLAY_MODE_ENV, requestedDisplayMode } from './display-mode.js'
 import {
   BUILTIN_ROUTABLE_PROVIDERS,
@@ -885,14 +885,9 @@ export function apply(ctx: Context, config: Config): void {
       pickerAbort.abort()
       await controller?.dispose()
       await handle?.dispose()
-      // A launch that never saw the reader's input leaves nothing worth keeping:
-      // the picker hides such sessions, but other profiles' menus (the web one)
-      // list the same artifacts, so quitting straight away used to litter them.
-      // Only our own fresh session is ever a candidate — a resume belongs to
-      // whoever typed in it, and a session with input or a reply is kept.
-      if (controller !== undefined && !controller.sessionHadUserInput() && config.resume !== true) {
-        await pruneSessionById(ctx.get('sessionPersistence'), String(config.sessionId))
-      }
+      // Exit does not delete session artifacts. Confirmed-blank sessions stay
+      // hidden from the picker; unknown logs are kept. Direct recursive rm is
+      // not a fallback when Host deletion is unavailable.
       await dropSessionLock()
     }
   }, 'ssh-tui')

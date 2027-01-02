@@ -16,11 +16,9 @@
  * `term-text` directly and does not load this module.
  */
 
-import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
@@ -107,8 +105,8 @@ import type { SubagentRunEndInfo, SubagentRunInfo } from '@deepseek-ai/dsh-subag
 import type {} from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-session-persistence'
-import { formatFooterCwd } from './session-list.js'
-import { pruneBlankSessions } from './session-list.js'
+import { launchEnvPersistence } from './launch-env.js'
+import { formatFooterCwd, pruneBlankSessions, sessionDeletionSupported, sessionRecovery, type ResumableSession } from './session-list.js'
 import { collectDiag, formatDiag } from './diag.js'
 import { runInHmrTransaction, type HmrTransactions } from './hmr-transaction.js'
 import { createDiagnosticIncident, publishDiagnosticFailure } from './diagnostics/index.js'
@@ -213,6 +211,15 @@ import {
   setSearchQuery,
   type SearchScreenState,
 } from './search-screen.js'
+import {
+  markSnippetHighlights,
+  reauthorizeSearchHit,
+  resolveWorkspaceSearchScope,
+  revalidateSearchOutcome,
+  searchCurrentWorkspace,
+} from './host-session-search.js'
+import { takePendingSearchLocate, writePendingSearchLocate } from './search-locate.js'
+import { listRecoverableHosts } from './session-lock.js'
 import {
   acceptCompletion,
   completionFor,
@@ -2745,6 +2752,8 @@ export class SshTui {
   private lastSearch: { query: string; category: CardCategory | undefined; ordinal: number } | undefined
   private planNudgePending = false
   private pendingReveal: Row | CollapsibleBlock | undefined
+  /** Seq of the session event currently being folded into transcript rows. */
+  private eventSeq: number | undefined
 
   constructor(
     private readonly ctx: Context,
@@ -3336,6 +3345,7 @@ export class SshTui {
       this.replaying = false
       this.loadingHistory = false
       this.replayQueue = undefined
+      this.consumePendingSearchLocate()
       // Replay synthesizes chips from parent spawn tools; it never sees
       // `subagent/start`, so those descriptions must not sit in the live queue
       // and become the next child's courtesy name after --resume.
@@ -3530,6 +3540,8 @@ export class SshTui {
     this.heldInput = undefined
     this.pasteOwner = undefined
     this.clearSearchRefresh()
+    this.sessionSearchAbort?.abort()
+    this.sessionSearchGeneration += 1
     if (!this.hangingUp) releaseHangupSignals(this.handleHangupSignal)
     if (this.headlessDisplay) {
       // The relay owns the terminal modes and restores them on disconnect.
@@ -4495,6 +4507,7 @@ export class SshTui {
     if (classified) {
       ;(row as Row & { representation?: RepresentationMeta }).representation = representation.meta
     }
+    if (this.eventSeq !== undefined) row.seq = this.eventSeq
     // A row that arrived without a policy keeps no metadata: the audit reads the
     // rows back, so it shows up as `unclassified` there rather than being counted
     // twice or quietly defaulted.
@@ -5465,6 +5478,8 @@ export class SshTui {
   closeScreen(): void {
     if (this.screen === undefined) return
     this.clearSearchRefresh()
+    this.sessionSearchAbort?.abort()
+    this.sessionSearchGeneration += 1
     const pendingConfirm = this.screenSurfaceResolve
     this.screen = undefined
     this.layerScreen = undefined
@@ -6360,6 +6375,238 @@ export class SshTui {
       return
     }
     this.openSearchScreen(arg)
+  }
+
+  private sessionSearchAbort: AbortController | undefined
+  private sessionSearchGeneration = 0
+
+  private sessionSearchLines(state: NonNullable<ScreenState['sessionSearch']>): { kind: 'system'; text: string }[] {
+    const lines = state.hits.map((hit, index) => ({
+      kind: 'system' as const,
+      text: `${index === state.selected ? '>' : ' '} ${t('search.line', {
+        index: index + 1,
+        title: hit.title === undefined || hit.title === '' ? t('search.untitled') : hit.title,
+        field: hit.field,
+        snippet: markSnippetHighlights(hit.snippet, hit.highlights),
+      })}`,
+    }))
+    if (lines.length === 0) lines.push({ kind: 'system', text: t('search.none') })
+    if (state.complete !== true) lines.push({ kind: 'system', text: t('search.partial') })
+    if (state.hasMore) lines.push({ kind: 'system', text: t('search.more') })
+    if (state.mode === 'preview') {
+      const hit = state.hits[state.selected]
+      if (hit !== undefined) {
+        lines.push({ kind: 'system', text: t('search.preview', {
+          id: hit.sessionId,
+          field: hit.field,
+          seq: hit.seq === null ? '-' : String(hit.seq),
+          snippet: markSnippetHighlights(hit.snippet, hit.highlights),
+        }) })
+      }
+    }
+    return lines
+  }
+
+  private paintSessionSearch(screen: ScreenState): void {
+    const state = screen.sessionSearch
+    if (state === undefined) return
+    const kept = state.hits.filter(hit => reauthorizeSearchHit(this.ctx, String(this.agent.session.id), hit))
+    if (kept.length !== state.hits.length) {
+      state.hits = kept
+      state.selected = Math.min(state.selected, Math.max(0, kept.length - 1))
+      screen.notice = t('search.denied')
+    }
+    const lines = this.sessionSearchLines(state)
+    screen.lines = lines
+    screen.copyText = lines.map(line => line.text).join('\n')
+    this.markDirty()
+  }
+
+  private async runSessionSearchCommand(arg: string): Promise<void> {
+    this.sessionSearchAbort?.abort()
+    const abort = new AbortController()
+    this.sessionSearchAbort = abort
+    const generation = ++this.sessionSearchGeneration
+    const outcome = await searchCurrentWorkspace({
+      ctx: this.ctx,
+      query: arg,
+      sessionId: String(this.agent.session.id),
+      signal: abort.signal,
+    })
+    if (abort.signal.aborted || this.sessionSearchAbort !== abort || generation !== this.sessionSearchGeneration) return
+    if (outcome.status !== 'ok') {
+      const key = outcome.status === 'unavailable' ? 'search.unavailable'
+        : outcome.status === 'disabled' ? 'search.disabled'
+        : outcome.status === 'cancelled' ? 'search.cancelled'
+        : outcome.message === 'empty' ? 'search.empty'
+        : outcome.message === 'cwd' || outcome.message === 'workspace' || outcome.message === 'session' || outcome.message === 'members' || outcome.message === 'roots' || outcome.message === 'archived' ? 'search.workspace'
+        : outcome.message === 'busy' ? 'search.workspaceBusy'
+        : outcome.message === 'unlocked' ? 'search.unlocked'
+        : outcome.message === 'lock-unknown' ? 'search.lockUnknown'
+        : 'search.failed'
+      this.pushRow(represent('command-feedback', {
+        kind: outcome.status === 'invalid' || outcome.status === 'unavailable' || outcome.status === 'disabled' ? 'system' : 'error',
+        text: key === 'search.failed' ? t(key, { reason: outcome.message ?? outcome.status }) : t(key),
+      }))
+      this.markDirty()
+      return
+    }
+    const state = {
+      query: arg.trim(),
+      hits: [...outcome.hits],
+      selected: 0,
+      mode: 'list' as const,
+      generation,
+      complete: outcome.complete,
+      hasMore: outcome.hasMore,
+    }
+    const fresh = await revalidateSearchOutcome(this.ctx, String(this.agent.session.id), outcome)
+    if (fresh.status !== 'ok') {
+      this.pushRow(represent('command-feedback', { kind: 'system', text: t('search.denied') }))
+      this.markDirty()
+      return
+    }
+    state.hits = [...fresh.hits]
+    const lines = this.sessionSearchLines(state)
+    if (this.lineMode) {
+      for (const line of lines) this.pushRow(represent('command-feedback', { kind: 'system', text: line.text }))
+      this.pushRow(represent('command-feedback', { kind: 'system', text: t('search.lineMode') }))
+      this.markDirty()
+      return
+    }
+    this.openScreen({
+      kind: 'session-search',
+      title: t('search.title'),
+      lines,
+      offset: 0,
+      sessionSearch: state,
+      notice: t('search.screenHint'),
+      copyText: lines.map(line => line.text).join('\n'),
+    })
+  }
+
+  private handleSessionSearchKey(screen: ScreenState, combined: string): void {
+    const state = screen.sessionSearch
+    if (state === undefined) {
+      this.closeScreen()
+      return
+    }
+    if (combined === ESCAPE_BYTE || combined === '\x03') {
+      if (state.mode === 'preview') {
+        state.mode = 'list'
+        this.paintSessionSearch(screen)
+        return
+      }
+      this.closeScreen()
+      return
+    }
+    const arrow = /^\x1b\[([AB])$/u.exec(combined)
+    if (arrow !== null || combined === 'k' || combined === 'j') {
+      const delta = arrow?.[1] === 'A' || combined === 'k' ? -1 : 1
+      state.selected = Math.max(0, Math.min(Math.max(0, state.hits.length - 1), state.selected + delta))
+      this.paintSessionSearch(screen)
+      return
+    }
+    if (combined === '\r' || combined === '\n') {
+      if (state.hits.length === 0) return
+      if (state.mode === 'list') {
+        state.mode = 'preview'
+        this.paintSessionSearch(screen)
+        return
+      }
+      void this.confirmSessionSearchHit(screen)
+    }
+  }
+
+  private async confirmSessionSearchHit(screen: ScreenState): Promise<void> {
+    const state = screen.sessionSearch
+    const hit = state?.hits[state.selected]
+    if (state === undefined || hit === undefined) return
+    if (state.generation !== this.sessionSearchGeneration) {
+      screen.notice = t('search.stale')
+      this.markDirty()
+      return
+    }
+    if (!reauthorizeSearchHit(this.ctx, String(this.agent.session.id), hit)) {
+      screen.notice = t('search.denied')
+      this.markDirty()
+      return
+    }
+    const answer = await this.askScreenConfirm(t('search.confirm', { id: hit.sessionId }), t('search.confirmHint'))
+    if (answer !== 'y') return
+    if (!reauthorizeSearchHit(this.ctx, String(this.agent.session.id), hit)) {
+      screen.notice = t('search.denied')
+      this.markDirty()
+      return
+    }
+    if (hit.sessionId === String(this.agent.session.id)) {
+      this.closeScreen()
+      this.locateSearchHit(hit.seq)
+      return
+    }
+    const hosts = await listRecoverableHosts().catch(() => [])
+    const host = hosts.find(item => item.sessionId === hit.sessionId)
+    const row: ResumableSession = {
+      id: hit.sessionId,
+      label: hit.title ?? hit.sessionId,
+      updatedAt: hit.time,
+      cwd: hit.cwd ?? '',
+      ...(host === undefined ? {} : {
+        attach: {
+          pid: host.lock.pid,
+          sock: host.sock,
+          ...(host.lock.state === undefined ? {} : { state: host.lock.state }),
+          ...(host.identity === undefined ? {} : { identity: host.identity }),
+          ...(host.health === undefined ? {} : { health: host.health }),
+        },
+      }),
+    }
+    const recovery = sessionRecovery(row)
+    if (recovery.kind === 'pending') {
+      screen.notice = t('search.pending')
+      this.markDirty()
+      return
+    }
+    if (recovery.kind === 'reattach' && row.attach?.state === 'attached') {
+      screen.notice = t('search.busy')
+      this.markDirty()
+      return
+    }
+    writePendingSearchLocate({
+      sessionId: hit.sessionId,
+      seq: hit.seq,
+      workspaceId: hit.workspaceId,
+      callerSessionId: String(this.agent.session.id),
+    })
+    screen.notice = t('search.picker', { id: hit.sessionId })
+    this.markDirty()
+  }
+
+  private locateSearchHit(seq: number | null): void {
+    if (seq === null) {
+      this.pushRow(represent('command-feedback', { kind: 'system', text: t('search.degraded') }))
+      this.markDirty()
+      return
+    }
+    const row = this.rows.find(candidate => candidate.seq === seq)
+    if (row !== undefined) this.revealRow(row)
+    else {
+      this.pushRow(represent('command-feedback', { kind: 'system', text: t('search.degraded') }))
+      this.markDirty()
+    }
+  }
+
+  /** After a confirmed cross-session resume, jump to the saved hit. */
+  consumePendingSearchLocate(): void {
+    const scope = resolveWorkspaceSearchScope(this.ctx, String(this.agent.session.id))
+    if (!scope.ok) return
+    const pending = takePendingSearchLocate(String(this.agent.session.id), scope.scope.workspaceId)
+    if (pending === undefined) return
+    const caller = resolveWorkspaceSearchScope(this.ctx, pending.callerSessionId)
+    if (!caller.ok || caller.scope.workspaceId !== pending.workspaceId) return
+    if (!reauthorizeSearchHit(this.ctx, pending.callerSessionId, { sessionId: pending.sessionId, workspaceId: pending.workspaceId })) return
+    if (!reauthorizeSearchHit(this.ctx, String(this.agent.session.id), { sessionId: pending.sessionId, workspaceId: pending.workspaceId })) return
+    this.locateSearchHit(pending.seq)
   }
 
   /**
@@ -8771,6 +9018,9 @@ export class SshTui {
       if (this.subagentSessions.has(session.id)) this.handleSubagentSessionEvent(session.id, event)
       return
     }
+    const previousSeq = this.eventSeq
+    this.eventSeq = typeof event.seq === 'number' ? event.seq : undefined
+    try {
     this.lastActivity = Date.now()
     if (!this.replaying) this.refreshContextPressure()
     this.recordPlanEvent(event)
@@ -8778,7 +9028,7 @@ export class SshTui {
     // 0.1.5 `SessionEventMap`, so a `case` for it fails strict compilation on
     // that tree. A Host without the service records nothing and this returns.
     if (String(event.type) === 'workspace/changes') {
-      this.noteWorkspaceChanges(session.id, event.seq)
+      this.noteWorkspaceChanges(this.agent.session.id, event.seq)
       return
     }
     this.noteJobLifecycle(event)
@@ -9301,6 +9551,9 @@ export class SshTui {
     // The live path retains its existing per-event synchronization semantics.
     if (QUESTION_FOLD_EVENTS.has(String(event.type)) && this.questionEventNeedsSync(event)) {
       this.syncQuestionRows()
+    }
+    } finally {
+      this.eventSeq = previousSeq
     }
   }
 
@@ -13183,12 +13436,24 @@ export class SshTui {
       this.markDirty()
       return
     }
-    this.pushRow(represent('command-feedback', { kind: 'system', text: t(dryRun ? 'cleanup.scanning' : 'cleanup.working') }))
+    if (!dryRun && !sessionDeletionSupported(persistence)) {
+      this.pushRow(represent('command-feedback', { kind: 'system', text: t('cleanup.unsupported') }))
+      this.markDirty()
+      return
+    }
+    if (!dryRun) {
+      // Safe Host deletion is not implemented in this round. Even when the
+      // service advertises delete, refuse rather than falling back to rm.
+      this.pushRow(represent('command-feedback', { kind: 'system', text: t('cleanup.unsupported') }))
+      this.markDirty()
+      return
+    }
+    this.pushRow(represent('command-feedback', { kind: 'system', text: t('cleanup.scanning') }))
     this.markDirty()
-    const result = await pruneBlankSessions(persistence, String(this.agent.session.id), { dryRun })
+    const result = await pruneBlankSessions(persistence, String(this.agent.session.id), { dryRun: true })
     this.pushRow(represent('command-feedback', {
       kind: 'system',
-      text: t(dryRun ? 'cleanup.dryRun' : 'cleanup.done', {
+      text: t('cleanup.dryRun', {
         pruned: String(result.pruned),
         kept: String(result.kept),
         unreadable: String(result.unreadable),
@@ -13929,6 +14194,10 @@ export class SshTui {
     // branch must come before the generic paste-burst path.
     if (screen.kind === 'search') {
       this.handleSearchScreenKey(combined, moved)
+      return
+    }
+    if (screen.kind === 'session-search') {
+      this.handleSessionSearchKey(screen, combined)
       return
     }
     // A burst of line breaks in one read is a paste from a console that cannot say so
@@ -15942,7 +16211,7 @@ export class SshTui {
       this.pushRow(represent('command-feedback', { kind: 'system', text: t('onboard.credSaved', { env: envRef, path: displayDshPath('.credentials.yaml') }) }))
       return
     }
-    await this.writeLaunchEnv({ [envRef]: key })
+    await launchEnvPersistence().writeLaunchEnv({ [envRef]: key })
     this.pushRow(represent('command-feedback', {
       kind: 'system',
       text: shadowed
@@ -15951,98 +16220,6 @@ export class SshTui {
           : t('onboard.envShadowUnix', { env: envRef })
         : t('onboard.credMissing', { path: displayDshPath(envFileName()) }),
     }))
-  }
-
-  /** Write launch-environment overrides so they beat system-injected variables. */
-  private async writeLaunchEnv(entries: Record<string, string>): Promise<void> {
-    const home = dshHomeDir()
-    const file = join(home, envFileName())
-    await mkdir(home, { recursive: true, mode: 0o700 })
-
-    if (IS_WINDOWS) {
-      let previous = ''
-      try {
-        previous = await readFile(file, 'utf8')
-      } catch {
-        // File absent: start fresh below.
-      }
-      const preserved = previous.split(/\r?\n/u).filter(Boolean).filter(line => {
-        if (/^@echo off$/iu.test(line.trim())) return false
-        if (/^rem Generated by dsh-ssh-tui onboarding\.$/iu.test(line.trim())) return false
-        for (const name of Object.keys(entries)) {
-          if (new RegExp(`^set\\s+"?${escapeRegex(name)}"?=`, 'iu').test(line.trim())) return false
-        }
-        return true
-      })
-      const additions = Object.entries(entries).map(([name, value]) => `set "${name}=${value.replaceAll('"', '')}"`)
-      const lines = ['@echo off', 'rem Generated by dsh-ssh-tui onboarding.', ...preserved, ...additions]
-      await writeFile(file, `${lines.join('\r\n')}\r\n`, { mode: 0o600 })
-      // This file holds API keys. `mode` covers POSIX; on Windows the same
-      // intent has to be an ACL or the keys sit under whatever the parent
-      // directory allowed.
-      await restrictPathToUser(file, { mode: 0o600 })
-      // Persist for future processes; best-effort, env.cmd remains as a manual fallback.
-      await Promise.all(Object.entries(entries).map(([name, value]) => this.setWindowsEnv(name, value))).catch(() => {})
-      return
-    }
-    const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`
-    let previous = ''
-    try {
-      previous = await readFile(file, 'utf8')
-    } catch {
-      // File absent: start fresh below.
-    }
-    const preserved = previous.split('\n').filter(Boolean).filter(line => {
-      if (line.trim() === '# Generated by dsh-ssh-tui onboarding.') return false
-      for (const name of Object.keys(entries)) {
-        if (new RegExp(`^export\\s+${escapeRegex(name)}=`).test(line)) return false
-      }
-      return true
-    })
-    const additions = Object.entries(entries).map(([name, value]) => `export ${name}=${quote(value)}`)
-    await writeFile(file, `${['# Generated by dsh-ssh-tui onboarding.', ...preserved, ...additions].join('\n')}\n`, { mode: 0o600 })
-    await restrictPathToUser(file, { mode: 0o600 })
-    await this.ensurePosixEnvHook()
-  }
-
-  /** Persist one variable into the Windows user environment (best-effort). */
-  private setWindowsEnv(name: string, value: string): Promise<void> {
-    return new Promise<void>((resolve) => {
-      const child = spawn('setx', [name, value], { stdio: 'ignore', windowsHide: true })
-      child.on('error', () => resolve())
-      child.on('exit', () => resolve())
-    })
-  }
-
-  /** Idempotently source $DSH_HOME/env.sh from the user's POSIX shell rc files. */
-  private async ensurePosixEnvHook(): Promise<void> {
-    if (process.env.DSH_TUI_NO_RC_HOOK === '1' || process.env.DSH_TUI_NO_RC_HOOK === 'true') return
-    const envFile = join(dshHomeDir(), 'env.sh')
-    const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`
-    const sourceLine = `[ -f ${quote(envFile)} ] && . ${quote(envFile)}`
-    const marker = '# dsh-ssh-tui launch environment'
-    const shell = process.env.SHELL ?? ''
-    const targets: string[] = []
-    if (shell.endsWith('zsh')) targets.push('.zshenv', '.zshrc')
-    else if (shell.endsWith('fish')) targets.push('.config/fish/config.fish')
-    else targets.push('.bashrc')
-    targets.push('.profile')
-    for (const relative of targets) {
-      const file = join(homedir(), relative)
-      let content = ''
-      try {
-        content = await readFile(file, 'utf8')
-      } catch {
-        // File absent: create it below when it is a primary target.
-      }
-      if (content.includes(marker)) continue
-      const line = relative.endsWith('config.fish')
-        ? `test -f ${quote(envFile)}; and source ${quote(envFile)}`
-        : sourceLine
-      const addition = `${content === '' ? '' : '\n'}${marker}\n${line}\n`
-      await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-      await writeFile(file, content + addition, { mode: 0o600 })
-    }
   }
 
   private handleEscape(): void {
@@ -16890,6 +17067,9 @@ export class SshTui {
         break
       case 'find':
         this.runFindCommand(arg)
+        break
+      case 'search':
+        void this.runSessionSearchCommand(arg)
         break
       case 'clear':
         // A presentation-only cutoff (AD-4). Nothing is deleted: not the rows, not

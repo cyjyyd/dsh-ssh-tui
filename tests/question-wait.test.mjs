@@ -324,17 +324,32 @@ test('/notify parses mail, smtp, the local mailer, and off', () => {
   assert.equal(parseNotifyTarget('local 70000 from@a.c to@b.c'), undefined, 'a port past 65535 is not a port')
 })
 
-test('the smtp bridge is python that really sends', () => {
+function pythonParser() {
+  for (const command of ['python3', 'python']) {
+    const probe = spawnSync(command, ['-c', 'import ast,sys'], { encoding: 'utf8' })
+    if (probe.error === undefined && probe.status === 0) return command
+  }
+  return undefined
+}
+
+test('the smtp bridge is python that really sends', (t) => {
   // The bridge is generated as text and only runs later, on a jump host, so a
   // change to it is invisible to every other test. Parsing it here is what
   // catches an indentation or argument slip before a user configures it.
+  // A machine without Python cannot run that parser: skip with the missing
+  // dependency named, rather than failing as if the generated script were wrong.
+  const python = pythonParser()
+  if (python === undefined) {
+    t.skip('python3/python is not on PATH; the smtp bridge parse check needs a Python interpreter')
+    return
+  }
   for (const arg of ['smtp mail.example.com from@a.c to@b.c alice secret', 'local from@a.c to@b.c']) {
     // The script is the first shell word after `python3 -c`, and it quotes its
     // own quotes as `'\''`, so the word ends at the first unescaped close.
     const command = notifyTargetCommand(parseNotifyTarget(arg))
     const opening = command.indexOf("python3 -c '") + "python3 -c '".length
     const script = command.slice(opening, command.indexOf("' '", opening)).replaceAll("'\\''", "'")
-    const parsed = spawnSync('python3', ['-c', 'import ast,sys; ast.parse(sys.argv[1])', script])
+    const parsed = spawnSync(python, ['-c', 'import ast,sys; ast.parse(sys.argv[1])', script])
     assert.equal(parsed.status, 0, `${arg} does not parse:\n${parsed.stderr}`)
   }
 })

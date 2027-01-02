@@ -96,20 +96,21 @@ test('manifest declares exact dshReleases for the store window', async () => {
   for (const line of ['0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2-rc.5']) {
     assert.equal(releases[line], 'incompatible', line)
   }
-  // The retained 0.3.0 rcs and the exact 0.4.0-rc.1 target are compatible.
+  // The retained 0.3.0 rcs and the exact 0.4.0-rc.1/rc.2 targets are compatible.
   assert.equal(releases['0.3.0-rc.1'], 'compatible')
   assert.equal(releases['0.3.0-rc.2'], 'compatible')
   assert.equal(releases['0.3.0-rc.3'], 'compatible')
   assert.equal(releases['0.3.0-rc.4'], 'compatible')
   assert.equal(releases['0.3.0-rc.5'], 'compatible')
   assert.equal(releases['0.4.0-rc.1'], 'compatible')
-  // The window is exactly the six retained verified hosts, no more and no fewer: a
+  assert.equal(releases['0.4.0-rc.2'], 'compatible')
+  // The window is exactly the seven retained verified hosts, no more and no fewer: a
   // store that silently grows or drops a line would be a different promise.
   assert.deepEqual(
     Object.entries(releases).filter(([, status]) => status === 'compatible').map(([version]) => version),
     [
       '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5',
-      '0.4.0-rc.1',
+      '0.4.0-rc.1', '0.4.0-rc.2',
     ],
   )
   assert.equal(manifest.engines?.node, '>=24.9.0')
@@ -220,7 +221,8 @@ test('declared dsh range admits every release marked compatible', async () => {
   assert.equal(inRange('0.3.0'), false)
   assert.equal(inRange('0.3.0-rc.6'), false)
   assert.equal(inRange('0.4.0-rc.1'), true)
-  assert.equal(inRange('0.4.0-rc.2'), false)
+  assert.equal(inRange('0.4.0-rc.2'), true)
+  assert.equal(inRange('0.4.0-rc.3'), false)
   assert.equal(inRange('0.4.0'), false)
   assert.equal(inRange('0.4.0-alpha.1'), false)
   assert.equal(inRange('0.4.1'), false)
@@ -236,7 +238,7 @@ test('declared dsh range admits every release marked compatible', async () => {
   assert.equal(inRange('0.1.6-alpha.2'), false)
   assert.equal(inRange('0.1.6'), false)
   assert.equal(inRange('0.1.7-alpha.1'), false)
-  assert.equal(semver.maxSatisfying(['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-rc.1'], range), '0.4.0-rc.1')
+  assert.equal(semver.maxSatisfying(['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0-rc.5', '0.4.0-rc.1', '0.4.0-rc.2'], range), '0.4.0-rc.2')
   // Every release the manifest calls compatible must actually satisfy the range.
   for (const [version, status] of Object.entries(manifest.dsh.compatibility.dshReleases)) {
     if (status !== 'compatible') continue
@@ -252,7 +254,7 @@ test('declared dsh range admits every release marked compatible', async () => {
   // satisfy a comparator set when a comparator with the *same* [major, minor,
   // patch] tuple also carries a prerelease, so `>=0.1.7-rc.1 <0.1.8` alone
   // would reject every 0.2.0-rc.
-  const SUPPORTED = '0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5 || 0.4.0-rc.1'
+  const SUPPORTED = '0.3.0-rc.1 || 0.3.0-rc.2 || 0.3.0-rc.3 || 0.3.0-rc.4 || 0.3.0-rc.5 || 0.4.0-rc.1 || 0.4.0-rc.2'
   const dshPeers = Object.entries(manifest.peerDependencies ?? {})
     .filter(([name]) => name.startsWith('@deepseek-ai/dsh-'))
   assert.equal(dshPeers.length, 15, 'all 15 DSH family peers stay declared')

@@ -26,6 +26,16 @@ export function usesSigwinch(platform: NodeJS.Platform = process.platform): bool
   return platform !== 'win32'
 }
 
+/** Workspace storage identity. Windows treats path case as the same directory. */
+export function foldStorageIdentity(canonical: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? canonical.toLowerCase() : canonical
+}
+
+/** Windows workspace locks use a named pipe; POSIX uses a kernel flock. */
+export function usesNamedPipeLock(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32'
+}
+
 /** The launcher's environment file: a shell fragment or a `cmd` script. */
 export function envFileName(platform: NodeJS.Platform = process.platform): string {
   return platform === 'win32' ? 'env.cmd' : 'env.sh'

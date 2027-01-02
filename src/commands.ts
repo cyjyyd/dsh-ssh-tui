@@ -33,6 +33,7 @@ export const LOCAL_COMMANDS = [
   { name: 'subagents', key: 'cmd.subagents' },
   { name: 'setup', key: 'cmd.setup' },
   { name: 'find', key: 'cmd.find' },
+  { name: 'search', key: 'cmd.search' },
   { name: 'copy', key: 'cmd.copy' },
   { name: 'language', key: 'cmd.language' },
   { name: 'lang', key: 'cmd.language', aliasOf: 'language' },
