@@ -130,7 +130,7 @@ function endpointBusy(endpoint: string): Promise<boolean> {
 
 function pythonExecutable(): string {
   for (const exe of ['python3', 'python']) {
-    const probe = spawnSync(exe, ['-c', 'import fcntl'], { encoding: 'utf8' })
+    const probe = spawnSync(exe, ['-c', 'import fcntl'], { encoding: 'utf8', windowsHide: true })
     if (probe.status === 0) return exe
   }
   throw new WorkspaceLockStateError('kernel flock is unavailable: python fcntl is missing')
@@ -146,7 +146,7 @@ try:
 except BlockingIOError:
     sys.exit(2)
 fcntl.flock(fd, fcntl.LOCK_UN)
-`, lockPath], { encoding: 'utf8' })
+`, lockPath], { encoding: 'utf8', windowsHide: true })
   if (probe.status === 2) return true
   if (probe.status === 0) return false
   throw new WorkspaceLockStateError('workspace lock state could not be confirmed')
@@ -155,7 +155,7 @@ fcntl.flock(fd, fcntl.LOCK_UN)
 function startFlockHolder(lockPath: string): Promise<ChildProcess> {
   const exe = pythonExecutable()
   return new Promise((resolveHolder, reject) => {
-    const child = spawn(exe, ['-c', FLOCK_HOLDER, lockPath], { stdio: ['pipe', 'pipe', 'pipe'] })
+    const child = spawn(exe, ['-c', FLOCK_HOLDER, lockPath], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     let settled = false
     const finish = (error?: Error) => {
       if (settled) return
