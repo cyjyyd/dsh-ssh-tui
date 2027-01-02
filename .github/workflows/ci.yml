@@ -125,7 +125,7 @@ jobs:
         if: matrix.dsh == '0.3.0-rc.1' || matrix.dsh == '0.3.0-rc.2' || matrix.dsh == '0.3.0-rc.3' || matrix.dsh == '0.3.0-rc.4' || matrix.dsh == '0.3.0-rc.5'
         env:
           DSH_REUSE_JOB_BUILD: "1"
-        run: node scripts/packed-unmodified-host.mjs --expected-sha256 d95fcffb95296d1fcac8586bc4764cdebb541c2b095f05e0931b65c5d94204d4
+        run: node scripts/packed-unmodified-host.mjs --expected-sha256 99e61f718a717c595decb0da817a1a9b401f0308d527a27216104931b5b115ca
       # Each lane runs probes that build their own throwaway DSH_HOME, socket,
       # lock and loopback port. The two tui-mock-probe calls stay sequential in
       # lane B because that script owns a fixed pid file. Both lanes finish before
@@ -334,7 +334,7 @@ jobs:
         if: matrix.dsh == '0.3.0-rc.1' || matrix.dsh == '0.3.0-rc.2' || matrix.dsh == '0.3.0-rc.3' || matrix.dsh == '0.3.0-rc.4' || matrix.dsh == '0.3.0-rc.5'
         env:
           DSH_REUSE_JOB_BUILD: "1"
-        run: node scripts/packed-unmodified-host.mjs --expected-sha256 d95fcffb95296d1fcac8586bc4764cdebb541c2b095f05e0931b65c5d94204d4
+        run: node scripts/packed-unmodified-host.mjs --expected-sha256 99e61f718a717c595decb0da817a1a9b401f0308d527a27216104931b5b115ca
       # Windows is where "it worked on Linux" stopped being evidence: the real TUI
       # must run in a ConPTY on a real Windows host. The two lanes each probe a
       # throwaway DSH_HOME, socket, lock and loopback port; they do not share
@@ -416,7 +416,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     env:
       NPM_CONFIG_CACHE: ${{ github.workspace }}/.npm-cache-tmp
-      EXPECTED_CANDIDATE_SHA256: d95fcffb95296d1fcac8586bc4764cdebb541c2b095f05e0931b65c5d94204d4
+      EXPECTED_CANDIDATE_SHA256: 99e61f718a717c595decb0da817a1a9b401f0308d527a27216104931b5b115ca
     steps:
       - uses: actions/checkout@v4
       - name: Record checkout LICENSE raw bytes
@@ -476,7 +476,7 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     env:
       NPM_CONFIG_CACHE: ${{ github.workspace }}/.npm-cache-tmp
-      EXPECTED_CANDIDATE_SHA256: d95fcffb95296d1fcac8586bc4764cdebb541c2b095f05e0931b65c5d94204d4
+      EXPECTED_CANDIDATE_SHA256: 99e61f718a717c595decb0da817a1a9b401f0308d527a27216104931b5b115ca
     steps:
       - uses: actions/checkout@v4
       - name: Record checkout LICENSE raw bytes
