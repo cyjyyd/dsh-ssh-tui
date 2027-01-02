@@ -11,7 +11,7 @@ import { setLocale } from '../lib/i18n/index.js'
 
 setLocale('en')
 
-const release = holdWorkspaceLock()
+const release = await holdWorkspaceLock()
 test.after(() => release())
 
 test('a confirmed hit locates the transcript row with the same seq', async () => {
@@ -61,10 +61,16 @@ test('a confirmed hit locates the transcript row with the same seq', async () =>
 
 test('pending locate is consumed only for the resumed session', () => {
   const home = mkdtempSync(join(tmpdir(), 'slh-'))
-  writePendingSearchLocate({ sessionId: 'other', seq: 3, workspaceId: 'ws' }, home)
-  assert.equal(takePendingSearchLocate('main', home), undefined)
-  assert.deepEqual(takePendingSearchLocate('other', home), { sessionId: 'other', seq: 3, workspaceId: 'ws' })
-  assert.equal(takePendingSearchLocate('other', home), undefined)
+  writePendingSearchLocate({ sessionId: 'other', seq: 3, workspaceId: 'ws', callerSessionId: 'main' }, home)
+  assert.equal(takePendingSearchLocate('main', 'ws', home), undefined)
+  const taken = takePendingSearchLocate('other', 'ws', home)
+  assert.equal(taken?.sessionId, 'other')
+  assert.equal(taken?.workspaceId, 'ws')
+  assert.equal(takePendingSearchLocate('other', 'ws', home), undefined)
+  writePendingSearchLocate({ sessionId: 'other', seq: 3, workspaceId: 'ws', callerSessionId: 'main', expiresAt: 1 }, home)
+  assert.equal(takePendingSearchLocate('other', 'ws', home, 2), undefined)
+  writePendingSearchLocate({ sessionId: 'other', seq: 3, workspaceId: 'ws', callerSessionId: 'main' }, home)
+  assert.equal(takePendingSearchLocate('other', 'other-ws', home), undefined)
 })
 
 test('a hidden list row is not treated as durable deletion', () => {

@@ -15,7 +15,7 @@ import {
 } from '../lib/host-session-search.js'
 import { holdWorkspaceLock } from './helpers/workspace-lock.mjs'
 
-const releaseWorkspaceLock = holdWorkspaceLock()
+const releaseWorkspaceLock = await holdWorkspaceLock()
 test.after(() => releaseWorkspaceLock())
 
 function dir(name) {
@@ -62,11 +62,10 @@ test('missing sessionSearch is unavailable and does not invent hits', async () =
 })
 
 test('an unlocked workspace registry refuses search and does not query globally', async () => {
-  const { releaseWorkspaceLock, resetWorkspaceLockForTest, defaultWorkspaceStorageRoot, workspaceLockDirectory } = await import('../lib/workspace-lock.js')
+  const { releaseWorkspaceLock, defaultWorkspaceStorageRoot } = await import('../lib/workspace-lock.js')
   const { resolveDshHome } = await import('../lib/display-sock.js')
   const home = resolveDshHome()
-  releaseWorkspaceLock(defaultWorkspaceStorageRoot(home), workspaceLockDirectory(home))
-  resetWorkspaceLockForTest()
+  await releaseWorkspaceLock(defaultWorkspaceStorageRoot(home))
   const root = dir('unlocked')
   const workspace = {
     id: 'ws-u',
@@ -83,7 +82,7 @@ test('an unlocked workspace registry refuses search and does not query globally'
   assert.equal(outcome.status, 'unavailable')
   assert.equal(outcome.message, 'unlocked')
   assert.equal(called, false)
-  holdWorkspaceLock()
+  await holdWorkspaceLock()
 })
 
 test('missing workspace registry refuses search and does not query by cwd', async () => {
@@ -277,6 +276,31 @@ test('control characters are stripped and invalid highlights are dropped', async
   assert.equal(outcome.hits[0].title, 'ok title')
   assert.equal(outcome.hits[0].snippet, 'al pha')
   assert.deepEqual(outcome.hits[0].highlights, [{ start: 0, end: 2 }])
+})
+
+test('a hit accepted before done is dropped if membership changes before presentation', async () => {
+  const root = dir('late')
+  const workspace = {
+    id: 'ws-late',
+    sessionIds: ['late-1'],
+    defaultEnvironmentId: 'env-late',
+    environment: { resources: [{ kind: 'dir', path: root.path }] },
+  }
+  const registry = registryOf([workspace])
+  const outcome = await searchCurrentWorkspace({
+    ctx: ctxOf(registry, searchService(async function * () {
+      yield {
+        type: 'matches',
+        items: [{ sessionId: 'late-1', createdAt: 1, match: { field: 'prompt', seq: 1, time: 1, snippet: 'alpha', highlights: [] } }],
+      }
+      workspace.sessionIds = []
+      yield { type: 'done', hasMore: false, complete: true }
+    })),
+    query: 'alpha',
+    sessionId: 'late-1',
+  })
+  assert.equal(outcome.status, 'invalid')
+  assert.deepEqual(outcome.hits, [])
 })
 
 test('reauthorize refuses a hit after membership changes', () => {

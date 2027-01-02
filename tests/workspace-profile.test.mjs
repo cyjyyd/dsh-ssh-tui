@@ -18,6 +18,8 @@ test('the optional profile is explicit and uses independent storage', () => {
   const profile = readFileSync(join(root, 'profiles', 'tui-workspace.cordis.yml'), 'utf8')
   assert.match(profile, /ssh-tui-workspace-guard/u)
   assert.match(profile, /relay-workspace-store/u)
+  assert.match(profile, /homedir\(\)/u)
+  assert.doesNotMatch(profile, /\|\| ''\) \+ '\/relay-workspace-store'/u)
   assert.match(profile, /@deepseek-ai\/dsh-workspace/u)
   const guard = profile.indexOf('ssh-tui-workspace-guard')
   const workspace = profile.indexOf('@deepseek-ai/dsh-workspace')

@@ -219,20 +219,29 @@ declare global {
  */
 export function installOrdinaryTestLaunchEnv(): void {
   if (globalThis.__dshTestLaunchEnv !== undefined) return
-  const realDshHome = resolve(join(homedir(), '.dsh'))
+  const realHome = resolve(homedir())
+  const realDshHome = resolve(join(realHome, '.dsh'))
   const configured = process.env.DSH_HOME?.trim()
-  if (configured === undefined || configured === '' || resolve(configured) === realDshHome) {
+  const configuredHome = configured === undefined || configured === '' ? realDshHome : resolve(configured)
+  const insideRealHome = configuredHome === realHome || configuredHome.startsWith(`${realHome}\\`) || configuredHome.startsWith(`${realHome}/`)
+  if (configured === undefined || configured === '' || configuredHome === realDshHome || insideRealHome) {
     process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'dsh-test-home-'))
   }
-  if (resolve(process.env.DSH_HOME ?? '') === realDshHome) {
-    throw new Error('test isolation refused to run against the real DSH home')
+  const isolated = resolve(process.env.DSH_HOME ?? '')
+  if (isolated === realDshHome || isolated === realHome || isolated.startsWith(`${realHome}\\`) || isolated.startsWith(`${realHome}/`)) {
+    throw new Error('test isolation refused to run against the real user home')
+  }
+  const configuredUserHome = process.env.HOME?.trim() || process.env.USERPROFILE?.trim()
+  if (configuredUserHome === undefined || configuredUserHome === '' || resolve(configuredUserHome) === realHome) {
+    process.env.HOME = mkdtempSync(join(tmpdir(), 'dsh-test-user-'))
+    process.env.USERPROFILE = process.env.HOME
   }
   const fake = createTestLaunchEnvPersistence({ writeFiles: true })
   const innerWrite = fake.writeLaunchEnv.bind(fake)
   fake.writeLaunchEnv = async (entries) => {
     const home = resolve(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh'))
-    if (home === realDshHome) {
-      throw new Error('test persistence refused to write the real DSH home')
+    if (home === realDshHome || home === realHome || home.startsWith(realHome + '\\') || home.startsWith(realHome + '/')) {
+      throw new Error('test persistence refused to write the real user home')
     }
     await innerWrite(entries)
   }

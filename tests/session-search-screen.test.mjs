@@ -8,7 +8,7 @@ import { setLocale, t } from '../lib/i18n/index.js'
 import { SshTui } from '../lib/tui.js'
 import { holdWorkspaceLock } from './helpers/workspace-lock.mjs'
 
-const releaseWorkspaceLock = holdWorkspaceLock()
+const releaseWorkspaceLock = await holdWorkspaceLock()
 test.after(() => releaseWorkspaceLock())
 
 setLocale('zh')

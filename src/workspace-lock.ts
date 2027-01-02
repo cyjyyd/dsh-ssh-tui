@@ -1,21 +1,25 @@
 /**
  * Cross-process exclusive lock for one canonical Workspace storage root.
  *
- * The lock is taken before the official Workspace plugin mounts and is released
- * only when the Host fiber exits. A detached display does not release it.
- * A live owner pid keeps the lock even when that process no longer paints.
+ * Exclusion is an OS listener held open until the Host exits: a Windows named
+ * pipe, or a POSIX Unix socket beside the canonical storage root. The kernel
+ * releases that listener when the process dies. A PID file is not the lock.
+ * Display detach does not release it.
  */
 
 import { createHash } from 'node:crypto'
-import { mkdirSync, realpathSync, writeFileSync, readFileSync, unlinkSync, existsSync } from 'node:fs'
-import { join, resolve } from 'node:path'
-import { processIsAlive } from './session-lock.js'
-import { foldStorageIdentity } from './platform.js'
+import { existsSync, mkdirSync, realpathSync, unlinkSync } from 'node:fs'
+import { createConnection, createServer, type Server } from 'node:net'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { foldStorageIdentity, usesNamedPipeLock } from './platform.js'
+import { resolveDshHome } from './display-sock.js'
 
 export interface WorkspaceLockInfo {
   readonly pid: number
   readonly storageIdentity: string
   readonly startedAt: string
+  readonly endpoint: string
 }
 
 export class WorkspaceLockHeldError extends Error {
@@ -29,10 +33,22 @@ export class WorkspaceLockHeldError extends Error {
   }
 }
 
-let held: { path: string; info: WorkspaceLockInfo } | undefined
+export class WorkspaceLockStateError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'WorkspaceLockStateError'
+  }
+}
+
+interface HeldLock {
+  readonly server: Server
+  readonly info: WorkspaceLockInfo
+}
+
+let held: HeldLock | undefined
 
 export function workspaceLockHeldByThisProcess(): boolean {
-  return held !== undefined && held.info.pid === process.pid
+  return held !== undefined && held.info.pid === process.pid && held.server.listening
 }
 
 export function heldWorkspaceLock(): WorkspaceLockInfo | undefined {
@@ -42,116 +58,160 @@ export function heldWorkspaceLock(): WorkspaceLockInfo | undefined {
 /** Canonical storage identity. Windows compares case-insensitively after realpath. */
 export function canonicalStorageIdentity(storageRoot: string): string {
   const absolute = resolve(storageRoot)
-  let canonical = absolute
+  let canonical: string
   try {
+    mkdirSync(absolute, { recursive: true, mode: 0o700 })
     canonical = realpathSync(absolute)
-  } catch {
-    canonical = absolute
+  } catch (error) {
+    throw new WorkspaceLockStateError(`workspace storage identity could not be confirmed: ${String(error)}`)
   }
   return foldStorageIdentity(canonical)
 }
 
-export function workspaceLockPath(storageRoot: string, lockDir: string): string {
+export function workspaceLockEndpoint(storageRoot: string): string {
   const identity = canonicalStorageIdentity(storageRoot)
   const digest = createHash('sha256').update(identity).digest('hex').slice(0, 32)
-  return join(lockDir, `${digest}.json`)
+  if (usesNamedPipeLock()) return `\\\\.\\pipe\\dsh-relay-ws-${digest}`
+  const beside = join(dirname(identity), `.relay-ws-${digest.slice(0, 16)}.sock`)
+  if (Buffer.byteLength(beside) <= 100) return beside
+  const fallback = join('/tmp', `dshr-${digest.slice(0, 20)}.sock`)
+  if (Buffer.byteLength(fallback) <= 100) return fallback
+  throw new WorkspaceLockStateError('workspace lock endpoint is too long to confirm')
 }
 
-function parseLock(raw: string): WorkspaceLockInfo | undefined {
+/** Kept so older tests can name the lock object. The OS endpoint is the lock. */
+export function workspaceLockPath(storageRoot: string, _lockDir?: string): string {
+  return workspaceLockEndpoint(storageRoot)
+}
+
+function listenExclusive(endpoint: string): Promise<Server> {
+  return new Promise((resolveListen, reject) => {
+    const server = createServer(socket => socket.end())
+    const onError = (error: NodeJS.ErrnoException) => {
+      server.close()
+      reject(error)
+    }
+    server.once('error', onError)
+    server.listen(endpoint, () => {
+      server.off('error', onError)
+      server.unref()
+      resolveListen(server)
+    })
+  })
+}
+
+function endpointBusy(endpoint: string): Promise<boolean> {
+  return new Promise(resolveBusy => {
+    const socket = createConnection(endpoint)
+    const done = (busy: boolean) => {
+      socket.removeAllListeners()
+      socket.destroy()
+      resolveBusy(busy)
+    }
+    socket.setTimeout(400, () => done(false))
+    socket.once('connect', () => done(true))
+    socket.once('error', () => done(false))
+  })
+}
+
+export async function probeWorkspaceLock(storageRoot: string): Promise<'held' | 'busy' | 'free' | 'unknown'> {
   try {
-    const parsed = JSON.parse(raw) as Record<string, unknown>
-    const pid = typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) ? parsed.pid : undefined
-    const storageIdentity = typeof parsed.storageIdentity === 'string' ? parsed.storageIdentity : undefined
-    const startedAt = typeof parsed.startedAt === 'string' ? parsed.startedAt : undefined
-    if (pid === undefined || pid <= 0 || storageIdentity === undefined || startedAt === undefined) return undefined
-    return { pid, storageIdentity, startedAt }
+    const identity = canonicalStorageIdentity(storageRoot)
+    if (held !== undefined && held.info.storageIdentity === identity && held.server.listening) return 'held'
+    const endpoint = workspaceLockEndpoint(storageRoot)
+    if (await endpointBusy(endpoint)) return 'busy'
+    return 'free'
   } catch {
-    return undefined
+    return 'unknown'
   }
 }
 
-export function readWorkspaceLock(storageRoot: string, lockDir: string): WorkspaceLockInfo | undefined {
-  const path = workspaceLockPath(storageRoot, lockDir)
-  if (!existsSync(path)) return undefined
-  try {
-    return parseLock(readFileSync(path, 'utf8'))
-  } catch {
-    return undefined
-  }
-}
-
-export function acquireWorkspaceLock(storageRoot: string, lockDir: string, pid = process.pid): WorkspaceLockInfo {
-  mkdirSync(storageRoot, { recursive: true, mode: 0o700 })
-  mkdirSync(lockDir, { recursive: true, mode: 0o700 })
+export async function acquireWorkspaceLock(storageRoot: string, _lockDir?: string, pid = process.pid): Promise<WorkspaceLockInfo> {
   const identity = canonicalStorageIdentity(storageRoot)
-  const path = workspaceLockPath(storageRoot, lockDir)
+  if (held !== undefined && held.info.storageIdentity === identity && held.server.listening) return held.info
+  if (held !== undefined) {
+    throw new WorkspaceLockStateError('this process already holds a different workspace storage lock')
+  }
+  const endpoint = workspaceLockEndpoint(storageRoot)
   const info: WorkspaceLockInfo = {
     pid,
     storageIdentity: identity,
     startedAt: new Date().toISOString(),
+    endpoint,
   }
-  const payload = `${JSON.stringify(info, null, 2)}\n`
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const existing = readWorkspaceLock(storageRoot, lockDir)
-    if (existing !== undefined) {
-      if (existing.pid === pid && existing.storageIdentity === identity) {
-        held = { path, info: existing }
-        return existing
-      }
-      if (processIsAlive(existing.pid)) {
-        throw new WorkspaceLockHeldError(existing, path)
-      }
-      try {
-        unlinkSync(path)
-      } catch {
-        // Raced with another unlock.
-      }
-    }
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      writeFileSync(path, payload, { flag: 'wx', mode: 0o600 })
-      held = { path, info }
+      const server = await listenExclusive(endpoint)
+      held = { server, info }
       return info
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'EADDRINUSE' && code !== 'EEXIST') {
+        throw new WorkspaceLockStateError(`workspace lock state could not be confirmed: ${String(error)}`)
+      }
+      if (await endpointBusy(endpoint)) {
+        throw new WorkspaceLockHeldError(info, endpoint)
+      }
+      if (!usesNamedPipeLock()) {
+        try {
+          unlinkSync(endpoint)
+        } catch {
+          // Another process may already have replaced the stale socket.
+        }
+      }
     }
   }
-  const raced = readWorkspaceLock(storageRoot, lockDir)
-  if (raced !== undefined) throw new WorkspaceLockHeldError(raced, path)
-  throw new Error('workspace lock could not be acquired')
+  if (await endpointBusy(endpoint)) throw new WorkspaceLockHeldError(info, endpoint)
+  throw new WorkspaceLockStateError('workspace lock could not be acquired')
 }
 
-export function releaseWorkspaceLock(storageRoot: string, lockDir: string, pid = process.pid): void {
-  const path = workspaceLockPath(storageRoot, lockDir)
-  const existing = readWorkspaceLock(storageRoot, lockDir)
-  if (existing === undefined) {
-    if (held?.path === path) held = undefined
-    return
+export async function releaseWorkspaceLock(storageRoot?: string, _lockDir?: string, pid = process.pid): Promise<void> {
+  if (held === undefined) return
+  if (held.info.pid !== pid) return
+  if (storageRoot !== undefined && canonicalStorageIdentity(storageRoot) !== held.info.storageIdentity) return
+  const current = held
+  held = undefined
+  await new Promise<void>(resolveClose => current.server.close(() => resolveClose()))
+  if (!usesNamedPipeLock()) {
+    try {
+      unlinkSync(current.info.endpoint)
+    } catch {
+      // The socket file is already gone.
+    }
   }
-  if (existing.pid !== pid) return
-  try {
-    unlinkSync(path)
-  } catch {
-    // Already gone.
-  }
-  if (held?.path === path) held = undefined
 }
 
-export function workspaceLockBusy(storageRoot: string, lockDir: string): boolean {
-  const existing = readWorkspaceLock(storageRoot, lockDir)
-  if (existing === undefined) return false
-  if (existing.pid === process.pid) return false
-  return processIsAlive(existing.pid)
+export async function workspaceLockBusy(storageRoot: string, _lockDir?: string): Promise<boolean> {
+  return (await probeWorkspaceLock(storageRoot)) === 'busy'
 }
 
-/** Test helper: drop the in-process holder without touching another process. */
+/** Test helper: drop the in-process holder after the listener is closed. */
 export function resetWorkspaceLockForTest(): void {
   held = undefined
 }
 
-export function workspaceLockDirectory(dshHome: string): string {
-  return join(dshHome, 'relay-workspace-locks')
+export function defaultWorkspaceStorageRoot(dshHome = resolveDshHome()): string {
+  return join(dshHome, 'relay-workspace-store')
 }
 
-export function defaultWorkspaceStorageRoot(dshHome: string): string {
-  return join(dshHome, 'relay-workspace-store')
+export function resolveWorkspaceStorageRoot(configured?: string): string {
+  const explicit = configured?.trim() || process.env.DSH_WORKSPACE_STORE?.trim()
+  if (explicit !== undefined && explicit !== '') return resolve(explicit)
+  return defaultWorkspaceStorageRoot(resolveDshHome())
+}
+
+export function sharedWebStorageRoots(dshHome = resolveDshHome()): string[] {
+  return [
+    join(dshHome, 'storages'),
+    join(dshHome, 'storage'),
+    join(homedir(), '.dsh', 'storages'),
+  ].map(path => {
+    const absolute = resolve(path)
+    if (!existsSync(absolute)) return foldStorageIdentity(absolute)
+    try {
+      return foldStorageIdentity(realpathSync(absolute))
+    } catch {
+      return foldStorageIdentity(absolute)
+    }
+  })
 }

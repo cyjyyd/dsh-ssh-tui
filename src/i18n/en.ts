@@ -887,6 +887,7 @@ export const en: Record<string, string> = {
   'search.busy': 'That session is attached in another window. Search will not take it over.',
   'search.workspaceBusy': 'Workspace storage is busy in another Host. /search refused and did not read stale data.',
   'search.unlocked': 'Workspace storage is not locked by this Host. /search refused.',
+  'search.lockUnknown': 'Workspace lock state could not be confirmed. /search refused.',
   'search.picker': 'Confirmed {id}. Resume it from the session picker: dsh --profile tui --resume={id}. Search did not attach.',
   'find.scopeHint': '(Local /find searches what is on screen; anything /clear hid is not in it — a resume brings it back.)',
   'find.noMatch': 'No cards matching “{query}”.',

@@ -1,44 +1,69 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
 
 import {
   acquireWorkspaceLock,
   canonicalStorageIdentity,
-  readWorkspaceLock,
+  probeWorkspaceLock,
   releaseWorkspaceLock,
-  resetWorkspaceLockForTest,
-  workspaceLockPath,
+  resolveWorkspaceStorageRoot,
+  workspaceLockEndpoint,
   WorkspaceLockHeldError,
 } from '../lib/workspace-lock.js'
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'wl-'))
   const store = join(root, 'Store')
-  const locks = join(root, 'locks')
   mkdirSync(store)
-  return { root, store, locks }
+  return { root, store }
 }
 
-test('same directory and Windows case aliases share one lock identity', () => {
-  const { store, locks } = fixture()
-  const first = acquireWorkspaceLock(store, locks)
-  assert.equal(readWorkspaceLock(store, locks)?.pid, process.pid)
+function holdInChild(store) {
+  const moduleUrl = pathToFileURL(join(process.cwd(), 'lib', 'workspace-lock.js')).href
+  const script = `
+    import { acquireWorkspaceLock } from ${JSON.stringify(moduleUrl)}
+    await acquireWorkspaceLock(${JSON.stringify(store)})
+    process.stdout.write('held\\n')
+    setInterval(() => {}, 1000)
+  `
+  return spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'pipe'] })
+}
+
+async function waitHeld(child) {
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('child did not take the lock')), 8000)
+    child.stdout.on('data', chunk => {
+      if (String(chunk).includes('held')) {
+        clearTimeout(timer)
+        resolve()
+      }
+    })
+    child.once('exit', code => {
+      clearTimeout(timer)
+      reject(new Error(`child exited ${code}`))
+    })
+  })
+}
+
+test('same directory and Windows case aliases share one lock identity', async () => {
+  const { store } = fixture()
+  const first = await acquireWorkspaceLock(store)
+  assert.equal(first.pid, process.pid)
   if (process.platform === 'win32') {
     const flipped = store.replace(/Store$/u, 'STORE')
     assert.equal(canonicalStorageIdentity(store), canonicalStorageIdentity(flipped))
-    assert.equal(workspaceLockPath(store, locks), workspaceLockPath(flipped, locks))
+    assert.equal(workspaceLockEndpoint(store), workspaceLockEndpoint(flipped))
   }
-  releaseWorkspaceLock(store, locks)
-  resetWorkspaceLockForTest()
-  assert.equal(first.pid, process.pid)
+  await releaseWorkspaceLock(store)
 })
 
-test('a path alias resolves to the same storage lock', t => {
-  const { root, store, locks } = fixture()
+test('a path alias resolves to the same storage lock', async t => {
+  const { root, store } = fixture()
   const alias = join(root, 'alias')
   try {
     symlinkSync(store, alias, process.platform === 'win32' ? 'junction' : 'dir')
@@ -46,51 +71,73 @@ test('a path alias resolves to the same storage lock', t => {
     t.skip('this filesystem did not create the alias')
     return
   }
-  assert.equal(workspaceLockPath(store, locks), workspaceLockPath(alias, locks))
+  assert.equal(workspaceLockEndpoint(store), workspaceLockEndpoint(alias))
 })
 
-test('normal release lets the next writer acquire the same storage', () => {
-  const { store, locks } = fixture()
-  acquireWorkspaceLock(store, locks)
-  releaseWorkspaceLock(store, locks)
-  resetWorkspaceLockForTest()
-  const again = acquireWorkspaceLock(store, locks)
+test('normal release lets the next writer acquire the same storage', async () => {
+  const { store } = fixture()
+  await acquireWorkspaceLock(store)
+  await releaseWorkspaceLock(store)
+  const again = await acquireWorkspaceLock(store)
   assert.equal(again.pid, process.pid)
-  releaseWorkspaceLock(store, locks)
-  resetWorkspaceLockForTest()
+  await releaseWorkspaceLock(store)
 })
 
-test('different storage roots do not block each other', () => {
+test('different storage roots do not block each other', async () => {
   const first = fixture()
   const second = fixture()
-  acquireWorkspaceLock(first.store, first.locks)
-  const other = acquireWorkspaceLock(second.store, second.locks)
-  assert.equal(other.storageIdentity, canonicalStorageIdentity(second.store))
-  releaseWorkspaceLock(first.store, first.locks)
-  releaseWorkspaceLock(second.store, second.locks)
-  resetWorkspaceLockForTest()
+  await acquireWorkspaceLock(first.store)
+  await releaseWorkspaceLock(first.store)
+  await acquireWorkspaceLock(second.store)
+  assert.equal(await probeWorkspaceLock(second.store), 'held')
+  await releaseWorkspaceLock(second.store)
 })
 
-test('a live owner stays busy and a dead owner is reclaimed', async () => {
-  const { store, locks } = fixture()
-  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+test('a second process cannot take a live OS lock and can take it after the owner exits', async () => {
+  const { store } = fixture()
+  const child = holdInChild(store)
   try {
-    const info = {
-      pid: child.pid,
-      storageIdentity: canonicalStorageIdentity(store),
-      startedAt: new Date().toISOString(),
-    }
-    mkdirSync(locks, { recursive: true })
-    writeFileSync(workspaceLockPath(store, locks), `${JSON.stringify(info)}\n`)
-    assert.throws(() => acquireWorkspaceLock(store, locks), error => error instanceof WorkspaceLockHeldError)
+    await waitHeld(child)
+    await assert.rejects(() => acquireWorkspaceLock(store), error => error instanceof WorkspaceLockHeldError)
     child.kill()
     await new Promise(resolve => child.once('exit', resolve))
-    resetWorkspaceLockForTest()
-    const stolen = acquireWorkspaceLock(store, locks)
-    assert.equal(stolen.pid, process.pid)
-    releaseWorkspaceLock(store, locks)
+    const taken = await acquireWorkspaceLock(store)
+    assert.equal(taken.pid, process.pid)
+    await releaseWorkspaceLock(store)
   } finally {
     if (child.exitCode === null) child.kill()
-    resetWorkspaceLockForTest()
+  }
+})
+
+test('two processes racing for one storage root admit only one writer', async () => {
+  const { store } = fixture()
+  const first = holdInChild(store)
+  const second = holdInChild(store)
+  try {
+    const outcomes = await Promise.allSettled([waitHeld(first), waitHeld(second)])
+    const winners = outcomes.filter(item => item.status === 'fulfilled').length
+    assert.equal(winners, 1)
+  } finally {
+    if (first.exitCode === null) first.kill()
+    if (second.exitCode === null) second.kill()
+    await Promise.all([first, second].map(child => child.exitCode === null ? new Promise(resolve => child.once('exit', resolve)) : undefined))
+  }
+})
+
+test('an empty DSH_HOME resolves the workspace store under the user .dsh', () => {
+  const previous = process.env.DSH_HOME
+  const previousStore = process.env.DSH_WORKSPACE_STORE
+  delete process.env.DSH_WORKSPACE_STORE
+  process.env.DSH_HOME = ''
+  try {
+    const root = resolveWorkspaceStorageRoot()
+    assert.equal(root.endsWith('relay-workspace-store'), true)
+    assert.equal(root.includes('.dsh'), true)
+    assert.notEqual(root, `${process.platform === 'win32' ? '\\' : '/'}relay-workspace-store`)
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previous
+    if (previousStore === undefined) delete process.env.DSH_WORKSPACE_STORE
+    else process.env.DSH_WORKSPACE_STORE = previousStore
   }
 })

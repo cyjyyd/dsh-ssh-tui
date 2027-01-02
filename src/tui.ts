@@ -214,6 +214,8 @@ import {
 import {
   markSnippetHighlights,
   reauthorizeSearchHit,
+  resolveWorkspaceSearchScope,
+  revalidateSearchOutcome,
   searchCurrentWorkspace,
 } from './host-session-search.js'
 import { takePendingSearchLocate, writePendingSearchLocate } from './search-locate.js'
@@ -6408,6 +6410,12 @@ export class SshTui {
   private paintSessionSearch(screen: ScreenState): void {
     const state = screen.sessionSearch
     if (state === undefined) return
+    const kept = state.hits.filter(hit => reauthorizeSearchHit(this.ctx, String(this.agent.session.id), hit))
+    if (kept.length !== state.hits.length) {
+      state.hits = kept
+      state.selected = Math.min(state.selected, Math.max(0, kept.length - 1))
+      screen.notice = t('search.denied')
+    }
     const lines = this.sessionSearchLines(state)
     screen.lines = lines
     screen.copyText = lines.map(line => line.text).join('\n')
@@ -6434,6 +6442,7 @@ export class SshTui {
         : outcome.message === 'cwd' || outcome.message === 'workspace' || outcome.message === 'session' || outcome.message === 'members' || outcome.message === 'roots' || outcome.message === 'archived' ? 'search.workspace'
         : outcome.message === 'busy' ? 'search.workspaceBusy'
         : outcome.message === 'unlocked' ? 'search.unlocked'
+        : outcome.message === 'lock-unknown' ? 'search.lockUnknown'
         : 'search.failed'
       this.pushRow(represent('command-feedback', {
         kind: outcome.status === 'invalid' || outcome.status === 'unavailable' || outcome.status === 'disabled' ? 'system' : 'error',
@@ -6451,6 +6460,13 @@ export class SshTui {
       complete: outcome.complete,
       hasMore: outcome.hasMore,
     }
+    const fresh = await revalidateSearchOutcome(this.ctx, String(this.agent.session.id), outcome)
+    if (fresh.status !== 'ok') {
+      this.pushRow(represent('command-feedback', { kind: 'system', text: t('search.denied') }))
+      this.markDirty()
+      return
+    }
+    state.hits = [...fresh.hits]
     const lines = this.sessionSearchLines(state)
     if (this.lineMode) {
       for (const line of lines) this.pushRow(represent('command-feedback', { kind: 'system', text: line.text }))
@@ -6560,6 +6576,7 @@ export class SshTui {
       sessionId: hit.sessionId,
       seq: hit.seq,
       workspaceId: hit.workspaceId,
+      callerSessionId: String(this.agent.session.id),
     })
     screen.notice = t('search.picker', { id: hit.sessionId })
     this.markDirty()
@@ -6581,8 +6598,11 @@ export class SshTui {
 
   /** After a confirmed cross-session resume, jump to the saved hit. */
   consumePendingSearchLocate(): void {
-    const pending = takePendingSearchLocate(String(this.agent.session.id))
+    const scope = resolveWorkspaceSearchScope(this.ctx, String(this.agent.session.id))
+    if (!scope.ok) return
+    const pending = takePendingSearchLocate(String(this.agent.session.id), scope.scope.workspaceId)
     if (pending === undefined) return
+    if (!reauthorizeSearchHit(this.ctx, String(this.agent.session.id), { sessionId: pending.sessionId, workspaceId: pending.workspaceId })) return
     this.locateSearchHit(pending.seq)
   }
 

@@ -7,12 +7,12 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { resolveDshHome } from './display-sock.js'
 import {
   acquireWorkspaceLock,
-  defaultWorkspaceStorageRoot,
+  canonicalStorageIdentity,
   releaseWorkspaceLock,
-  workspaceLockDirectory,
+  resolveWorkspaceStorageRoot,
+  sharedWebStorageRoots,
   WorkspaceLockHeldError,
 } from './workspace-lock.js'
 
@@ -23,22 +23,24 @@ export interface WorkspaceGuardConfig {
   readonly sharedStorage?: boolean
 }
 
-export function apply(ctx: Context, config: WorkspaceGuardConfig = {}): void {
+export async function apply(ctx: Context, config: WorkspaceGuardConfig = {}): Promise<void> {
   if (config.sharedStorage === true) {
     throw new Error('shared Workspace storage is not admitted: the official Web Host does not honor the Relay lock')
   }
-  const home = resolveDshHome()
-  const storageRoot = config.storageRoot?.trim() || defaultWorkspaceStorageRoot(home)
-  const lockDir = workspaceLockDirectory(home)
+  const storageRoot = resolveWorkspaceStorageRoot(config.storageRoot)
+  const identity = canonicalStorageIdentity(storageRoot)
+  if (sharedWebStorageRoots().includes(identity)) {
+    throw new Error('shared Web Workspace storage is not admitted')
+  }
   try {
-    acquireWorkspaceLock(storageRoot, lockDir)
+    await acquireWorkspaceLock(storageRoot)
   } catch (error) {
     if (error instanceof WorkspaceLockHeldError) {
-      throw new Error(`Workspace storage is busy (pid ${error.lock.pid}). Refusing to read stale Workspace data.`)
+      throw new Error('Workspace storage is busy. Refusing to read stale Workspace data.')
     }
     throw error
   }
   ctx.effect(() => () => {
-    releaseWorkspaceLock(storageRoot, lockDir)
+    void releaseWorkspaceLock(storageRoot)
   }, 'ssh-tui-workspace-guard')
 }

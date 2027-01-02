@@ -10,11 +10,11 @@
  */
 
 import { realpathSync } from 'node:fs'
-import { resolveDshHome } from './display-sock.js'
 import {
-  defaultWorkspaceStorageRoot,
-  workspaceLockBusy,
-  workspaceLockDirectory,
+  canonicalStorageIdentity,
+  heldWorkspaceLock,
+  probeWorkspaceLock,
+  resolveWorkspaceStorageRoot,
   workspaceLockHeldByThisProcess,
 } from './workspace-lock.js'
 
@@ -339,6 +339,45 @@ async function collectStream(
   }
 }
 
+export async function revalidateSearchOutcome(
+  ctx: { get?(name: string): unknown } | undefined,
+  sessionId: string | undefined,
+  outcome: SessionSearchOutcome,
+): Promise<SessionSearchOutcome> {
+  if (outcome.status !== 'ok') return outcome
+  const lock = await currentSearchLockState()
+  if (lock !== undefined) return lock
+  const resolved = resolveWorkspaceSearchScope(ctx, sessionId)
+  if (!resolved.ok) {
+    return { status: 'invalid', hits: [], hasMore: false, complete: false, message: resolved.message }
+  }
+  if (outcome.workspaceId !== undefined && outcome.workspaceId !== resolved.scope.workspaceId) {
+    return { status: 'invalid', hits: [], hasMore: false, complete: false, message: 'workspace' }
+  }
+  const registry = workspaceRegistryOf(ctx)
+  if (registry === undefined) {
+    return { status: 'invalid', hits: [], hasMore: false, complete: false, message: 'workspace' }
+  }
+  const hits = outcome.hits.filter(hit => authorizeSearchHit(hit, resolved.scope, registry))
+  return { ...outcome, hits, workspaceId: resolved.scope.workspaceId }
+}
+
+async function currentSearchLockState(): Promise<SessionSearchOutcome | undefined> {
+  const storageRoot = resolveWorkspaceStorageRoot()
+  const state = await probeWorkspaceLock(storageRoot)
+  if (state === 'busy') {
+    return { status: 'unavailable', hits: [], hasMore: false, complete: false, message: 'busy' }
+  }
+  if (state !== 'held' || !workspaceLockHeldByThisProcess()) {
+    return { status: 'unavailable', hits: [], hasMore: false, complete: false, message: state === 'unknown' ? 'lock-unknown' : 'unlocked' }
+  }
+  const held = heldWorkspaceLock()
+  if (held === undefined || held.storageIdentity !== canonicalStorageIdentity(storageRoot)) {
+    return { status: 'unavailable', hits: [], hasMore: false, complete: false, message: 'lock-unknown' }
+  }
+  return undefined
+}
+
 export async function searchCurrentWorkspace(options: {
   ctx: { get?(name: string): unknown } | undefined
   query: string
@@ -368,15 +407,8 @@ export async function searchCurrentWorkspace(options: {
   if (!resolved.ok) {
     return { status: 'invalid', hits: [], hasMore: false, complete: false, message: resolved.message }
   }
-  const home = resolveDshHome()
-  const storageRoot = defaultWorkspaceStorageRoot(home)
-  const lockDir = workspaceLockDirectory(home)
-  if (workspaceLockBusy(storageRoot, lockDir)) {
-    return { status: 'unavailable', hits: [], hasMore: false, complete: false, message: 'busy' }
-  }
-  if (!workspaceLockHeldByThisProcess()) {
-    return { status: 'unavailable', hits: [], hasMore: false, complete: false, message: 'unlocked' }
-  }
+  const lock = await currentSearchLockState()
+  if (lock !== undefined) return lock
   const registry = workspaceRegistryOf(options.ctx)!
   const maxLimit = Number.isInteger(caps.maxLimit) && caps.maxLimit > 0 ? caps.maxLimit : DEFAULT_LIMIT
   const limit = Math.min(options.limit ?? DEFAULT_LIMIT, maxLimit)
@@ -409,7 +441,10 @@ export async function searchCurrentWorkspace(options: {
     if (outcome.status === 'ok' && outcome.progress?.state === 'failed') {
       return { ...outcome, status: 'failed', message: 'index-failed', hits: [] }
     }
-    return outcome
+    if (options.signal?.aborted) {
+      return { status: 'cancelled', hits: [], hasMore: false, complete: false, message: 'cancelled' }
+    }
+    return revalidateSearchOutcome(options.ctx, options.sessionId, outcome)
   } catch (error) {
     const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as { code: unknown }).code) : ''
     if (code === 'SESSION_SEARCH_ABORTED' || options.signal?.aborted) {
@@ -429,10 +464,12 @@ export async function searchCurrentWorkspace(options: {
 export function reauthorizeSearchHit(
   ctx: { get?(name: string): unknown } | undefined,
   callerSessionId: string | undefined,
-  hit: { sessionId?: unknown; parentSession?: unknown },
+  hit: { sessionId?: unknown; parentSession?: unknown; workspaceId?: unknown },
 ): boolean {
+  if (!workspaceLockHeldByThisProcess()) return false
   const resolved = resolveWorkspaceSearchScope(ctx, callerSessionId)
   if (!resolved.ok) return false
+  if (typeof hit.workspaceId === 'string' && hit.workspaceId !== resolved.scope.workspaceId) return false
   const registry = workspaceRegistryOf(ctx)
   if (registry === undefined) return false
   return authorizeSearchHit(hit, resolved.scope, registry)
