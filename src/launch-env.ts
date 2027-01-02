@@ -8,7 +8,7 @@
  */
 
 import { spawn } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -223,12 +223,17 @@ export function installOrdinaryTestLaunchEnv(): void {
   const realDshHome = resolve(join(realHome, '.dsh'))
   const configured = process.env.DSH_HOME?.trim()
   const configuredHome = configured === undefined || configured === '' ? realDshHome : resolve(configured)
-  const insideRealHome = configuredHome === realHome || configuredHome.startsWith(`${realHome}\\`) || configuredHome.startsWith(`${realHome}/`)
-  if (configured === undefined || configured === '' || configuredHome === realDshHome || insideRealHome) {
+  const tempRoot = resolve(tmpdir())
+  const markedTemp = configured !== undefined && configured !== '' && existsSync(join(configuredHome, '.dsh-test-home'))
+  const underTemp = configuredHome === tempRoot || configuredHome.startsWith(`${tempRoot}\\`) || configuredHome.startsWith(`${tempRoot}/`)
+  if (configured === undefined || configured === '' || (!markedTemp && !underTemp)) {
     process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'dsh-test-home-'))
+    writeFileSync(join(process.env.DSH_HOME, '.dsh-test-home'), 'temporary test home\n')
   }
   const isolated = resolve(process.env.DSH_HOME ?? '')
-  if (isolated === realDshHome || isolated === realHome || isolated.startsWith(`${realHome}\\`) || isolated.startsWith(`${realHome}/`)) {
+  const isolatedTemp = isolated === tempRoot || isolated.startsWith(`${tempRoot}\\`) || isolated.startsWith(`${tempRoot}/`)
+  const isolatedMarked = existsSync(join(isolated, '.dsh-test-home'))
+  if ((!isolatedTemp && !isolatedMarked) || isolated === realDshHome || isolated === realHome) {
     throw new Error('test isolation refused to run against the real user home')
   }
   const configuredUserHome = process.env.HOME?.trim() || process.env.USERPROFILE?.trim()
@@ -240,7 +245,10 @@ export function installOrdinaryTestLaunchEnv(): void {
   const innerWrite = fake.writeLaunchEnv.bind(fake)
   fake.writeLaunchEnv = async (entries) => {
     const home = resolve(process.env.DSH_HOME?.trim() || join(homedir(), '.dsh'))
-    if (home === realDshHome || home === realHome || home.startsWith(realHome + '\\') || home.startsWith(realHome + '/')) {
+    const tempRootNow = resolve(tmpdir())
+    const homeTemp = home === tempRootNow || home.startsWith(`${tempRootNow}\\`) || home.startsWith(`${tempRootNow}/`)
+    const homeMarked = existsSync(join(home, '.dsh-test-home'))
+    if ((!homeTemp && !homeMarked) || home === realDshHome || home === realHome) {
       throw new Error('test persistence refused to write the real user home')
     }
     await innerWrite(entries)

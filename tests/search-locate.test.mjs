@@ -61,16 +61,29 @@ test('a confirmed hit locates the transcript row with the same seq', async () =>
 
 test('pending locate is consumed only for the resumed session', () => {
   const home = mkdtempSync(join(tmpdir(), 'slh-'))
-  writePendingSearchLocate({ sessionId: 'other', seq: 3, workspaceId: 'ws', callerSessionId: 'main' }, home)
+  const first = writePendingSearchLocate({ sessionId: 'other', seq: 3, workspaceId: 'ws', callerSessionId: 'main' }, home)
   assert.equal(takePendingSearchLocate('main', 'ws', home), undefined)
-  const taken = takePendingSearchLocate('other', 'ws', home)
+  const taken = takePendingSearchLocate('other', 'ws', home, Date.now(), first.confirmId)
   assert.equal(taken?.sessionId, 'other')
   assert.equal(taken?.workspaceId, 'ws')
+  assert.equal(taken?.callerSessionId, 'main')
+  assert.equal(takePendingSearchLocate('other', 'ws', home, Date.now(), first.confirmId), undefined)
+  const expired = writePendingSearchLocate({ sessionId: 'other', seq: 3, workspaceId: 'ws', callerSessionId: 'main', expiresAt: 1 }, home)
+  assert.equal(takePendingSearchLocate('other', 'ws', home, 2, expired.confirmId), undefined)
+  const kept = writePendingSearchLocate({ sessionId: 'other', seq: 3, workspaceId: 'ws', callerSessionId: 'main' }, home)
+  assert.equal(takePendingSearchLocate('other', 'other-ws', home, Date.now(), kept.confirmId), undefined)
+})
+
+test('an old confirm cannot consume a newer confirm', () => {
+  const home = mkdtempSync(join(tmpdir(), 'slh-'))
+  const older = writePendingSearchLocate({ sessionId: 'other', seq: 3, workspaceId: 'ws', callerSessionId: 'main' }, home)
+  const newer = writePendingSearchLocate({ sessionId: 'other', seq: 4, workspaceId: 'ws', callerSessionId: 'main' }, home)
   assert.equal(takePendingSearchLocate('other', 'ws', home), undefined)
-  writePendingSearchLocate({ sessionId: 'other', seq: 3, workspaceId: 'ws', callerSessionId: 'main', expiresAt: 1 }, home)
-  assert.equal(takePendingSearchLocate('other', 'ws', home, 2), undefined)
-  writePendingSearchLocate({ sessionId: 'other', seq: 3, workspaceId: 'ws', callerSessionId: 'main' }, home)
-  assert.equal(takePendingSearchLocate('other', 'other-ws', home), undefined)
+  const claimedOld = takePendingSearchLocate('other', 'ws', home, Date.now(), older.confirmId)
+  assert.equal(claimedOld?.confirmId, older.confirmId)
+  const claimedNew = takePendingSearchLocate('other', 'ws', home, Date.now(), newer.confirmId)
+  assert.equal(claimedNew?.confirmId, newer.confirmId)
+  assert.equal(claimedNew?.seq, 4)
 })
 
 test('a hidden list row is not treated as durable deletion', () => {

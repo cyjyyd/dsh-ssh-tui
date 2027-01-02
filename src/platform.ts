@@ -31,7 +31,7 @@ export function foldStorageIdentity(canonical: string, platform: NodeJS.Platform
   return platform === 'win32' ? canonical.toLowerCase() : canonical
 }
 
-/** Windows workspace locks use a named pipe; POSIX uses a Unix socket. */
+/** Windows workspace locks use a named pipe; POSIX uses a kernel flock. */
 export function usesNamedPipeLock(platform: NodeJS.Platform = process.platform): boolean {
   return platform === 'win32'
 }

@@ -6602,6 +6602,9 @@ export class SshTui {
     if (!scope.ok) return
     const pending = takePendingSearchLocate(String(this.agent.session.id), scope.scope.workspaceId)
     if (pending === undefined) return
+    const caller = resolveWorkspaceSearchScope(this.ctx, pending.callerSessionId)
+    if (!caller.ok || caller.scope.workspaceId !== pending.workspaceId) return
+    if (!reauthorizeSearchHit(this.ctx, pending.callerSessionId, { sessionId: pending.sessionId, workspaceId: pending.workspaceId })) return
     if (!reauthorizeSearchHit(this.ctx, String(this.agent.session.id), { sessionId: pending.sessionId, workspaceId: pending.workspaceId })) return
     this.locateSearchHit(pending.seq)
   }

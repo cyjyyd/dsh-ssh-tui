@@ -23,7 +23,7 @@ function fixture() {
   return { root, store }
 }
 
-function holdInChild(store) {
+function holdInChild(store, dshHome) {
   const moduleUrl = pathToFileURL(join(process.cwd(), 'lib', 'workspace-lock.js')).href
   const script = `
     import { acquireWorkspaceLock } from ${JSON.stringify(moduleUrl)}
@@ -31,7 +31,10 @@ function holdInChild(store) {
     process.stdout.write('held\\n')
     setInterval(() => {}, 1000)
   `
-  return spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'pipe'] })
+  return spawn(process.execPath, ['--input-type=module', '-e', script], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: dshHome === undefined ? process.env : { ...process.env, DSH_HOME: dshHome },
+  })
 }
 
 async function waitHeld(child) {
@@ -109,6 +112,71 @@ test('a second process cannot take a live OS lock and can take it after the owne
   }
 })
 
+test('after the owner is SIGKILL\'d, two competitors admit only one writer', async () => {
+  const { store } = fixture()
+  const owner = holdInChild(store)
+  await waitHeld(owner)
+  owner.kill('SIGKILL')
+  await new Promise(resolve => owner.once('exit', resolve))
+  const first = holdInChild(store)
+  const second = holdInChild(store)
+  try {
+    const outcomes = await Promise.allSettled([waitHeld(first), waitHeld(second)])
+    assert.equal(outcomes.filter(item => item.status === 'fulfilled').length, 1)
+  } finally {
+    if (first.exitCode === null) first.kill()
+    if (second.exitCode === null) second.kill()
+  }
+})
+
+test('a third competitor during release does not create two holders', async () => {
+  const { store } = fixture()
+  await acquireWorkspaceLock(store)
+  const releasing = releaseWorkspaceLock(store)
+  const third = holdInChild(store)
+  await releasing
+  const thirdHeld = await Promise.race([
+    waitHeld(third).then(() => true),
+    new Promise(resolve => setTimeout(() => resolve(false), 1500)),
+  ])
+  if (thirdHeld) {
+    await assert.rejects(() => acquireWorkspaceLock(store), error => error instanceof WorkspaceLockHeldError)
+    third.kill()
+    await new Promise(resolve => third.once('exit', resolve))
+  } else {
+    third.kill()
+    const taken = await acquireWorkspaceLock(store)
+    assert.equal(taken.pid, process.pid)
+    await releaseWorkspaceLock(store)
+  }
+})
+
+test('a detached display does not release the storage lock', async () => {
+  const { store } = fixture()
+  await acquireWorkspaceLock(store)
+  const challenger = holdInChild(store)
+  try {
+    await assert.rejects(() => waitHeld(challenger), /child exited|did not take/)
+  } finally {
+    if (challenger.exitCode === null) challenger.kill()
+    await releaseWorkspaceLock(store)
+  }
+})
+
+test('different DSH_HOME values on the same storage still exclude each other', async () => {
+  const { store } = fixture()
+  const first = holdInChild(store, join(tmpdir(), 'relay-temp-home-a'))
+  await waitHeld(first)
+  const second = holdInChild(store, join(tmpdir(), 'relay-temp-home-b'))
+  try {
+    await assert.rejects(() => waitHeld(second), /child exited|did not take/)
+  } finally {
+    if (first.exitCode === null) first.kill()
+    if (second.exitCode === null) second.kill()
+    await new Promise(resolve => first.once('exit', resolve))
+  }
+})
+
 test('two processes racing for one storage root admit only one writer', async () => {
   const { store } = fixture()
   const first = holdInChild(store)
@@ -121,6 +189,32 @@ test('two processes racing for one storage root admit only one writer', async ()
     if (first.exitCode === null) first.kill()
     if (second.exitCode === null) second.kill()
     await Promise.all([first, second].map(child => child.exitCode === null ? new Promise(resolve => child.once('exit', resolve)) : undefined))
+  }
+})
+
+test('a parent crash cannot leave the storage lock held', async () => {
+  const { store } = fixture()
+  const parent = holdInChild(store)
+  await waitHeld(parent)
+  parent.kill('SIGKILL')
+  await new Promise(resolve => parent.once('exit', resolve))
+  const taken = await acquireWorkspaceLock(store)
+  assert.equal(taken.pid, process.pid)
+  await releaseWorkspaceLock(store)
+})
+
+test('a missing lock mechanism refuses the mount', async t => {
+  if (process.platform === 'win32') {
+    t.skip('Windows lock uses the named pipe')
+    return
+  }
+  const { store } = fixture()
+  const previousPath = process.env.PATH
+  process.env.PATH = ''
+  try {
+    await assert.rejects(() => acquireWorkspaceLock(store), /flock is unavailable|could not be confirmed/)
+  } finally {
+    process.env.PATH = previousPath
   }
 })
 

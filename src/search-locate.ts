@@ -1,10 +1,10 @@
 /**
  * Pending search locate written only after the user confirms a hit.
- * Listing and preview never write this file and never start a session.
+ * Each confirm id has its own file. Consume claims that file before reading it.
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { resolveDshHome } from './display-sock.js'
 
@@ -19,8 +19,19 @@ export interface PendingSearchLocate {
 
 const LOCATE_TTL_MS = 10 * 60 * 1000
 
-function locatePath(dshHome = resolveDshHome()): string {
-  return join(dshHome, 'tui-search-locate.json')
+function locateDir(dshHome = resolveDshHome()): string {
+  return join(dshHome, 'tui-search-locate')
+}
+
+function safeSegment(value: string): string {
+  if (value === '' || value.includes('/') || value.includes('\\') || value.includes('..')) {
+    throw new Error('search locate id is not a safe path segment')
+  }
+  return value
+}
+
+function locatePath(sessionId: string, confirmId: string, dshHome = resolveDshHome()): string {
+  return join(locateDir(dshHome), safeSegment(sessionId), `${safeSegment(confirmId)}.json`)
 }
 
 export function writePendingSearchLocate(
@@ -35,9 +46,9 @@ export function writePendingSearchLocate(
     confirmId: locate.confirmId ?? randomUUID(),
     expiresAt: locate.expiresAt ?? Date.now() + LOCATE_TTL_MS,
   }
-  mkdirSync(dshHome, { recursive: true })
-  const path = locatePath(dshHome)
-  const temp = `${path}.${record.confirmId}.tmp`
+  mkdirSync(join(locateDir(dshHome), safeSegment(record.sessionId)), { recursive: true })
+  const path = locatePath(record.sessionId, record.confirmId, dshHome)
+  const temp = `${path}.${process.pid}.tmp`
   writeFileSync(temp, `${JSON.stringify(record)}\n`, { mode: 0o600 })
   renameSync(temp, path)
   return record
@@ -64,32 +75,52 @@ function parseLocate(raw: string): PendingSearchLocate | undefined {
   }
 }
 
+function claimFile(path: string, confirmId: string): string | undefined {
+  const claimed = `${path}.${process.pid}.${confirmId}.claim`
+  try {
+    renameSync(path, claimed)
+    return claimed
+  } catch {
+    return undefined
+  }
+}
+
 export function takePendingSearchLocate(
   sessionId: string,
   workspaceId: string,
   dshHome = resolveDshHome(),
   now = Date.now(),
+  confirmId?: string,
 ): PendingSearchLocate | undefined {
-  const path = locatePath(dshHome)
+  const dir = join(locateDir(dshHome), safeSegment(sessionId))
+  let chosen = confirmId
+  if (chosen === undefined) {
+    let names: string[] = []
+    try {
+      names = readdirSync(dir).filter(name => name.endsWith('.json'))
+    } catch {
+      return undefined
+    }
+    if (names.length !== 1) return undefined
+    chosen = names[0]!.slice(0, -'.json'.length)
+  }
+  if (chosen === undefined) return undefined
+  const claimed = claimFile(locatePath(sessionId, chosen, dshHome), chosen)
+  if (claimed === undefined) return undefined
   let parsed: PendingSearchLocate | undefined
   try {
-    parsed = parseLocate(readFileSync(path, 'utf8'))
+    parsed = parseLocate(readFileSync(claimed, 'utf8'))
   } catch {
-    return undefined
-  }
-  if (parsed === undefined) return undefined
-  if (parsed.sessionId !== sessionId || parsed.workspaceId !== workspaceId) return undefined
-  const claimed = `${path}.${process.pid}.${parsed.confirmId}.claim`
-  try {
-    renameSync(path, claimed)
-  } catch {
-    return undefined
+    parsed = undefined
   }
   try {
     unlinkSync(claimed)
   } catch {
-    // The claim file is already gone.
+    // The claimed object is already gone.
   }
+  if (parsed === undefined) return undefined
+  if (parsed.confirmId !== chosen) return undefined
+  if (parsed.sessionId !== sessionId || parsed.workspaceId !== workspaceId) return undefined
   if (parsed.expiresAt <= now) return undefined
   return parsed
 }
