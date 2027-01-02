@@ -887,6 +887,8 @@ export const zh: Record<string, string> = {
   'search.degraded': '命中位置不在当前可见转录中，已停在会话入口。',
   'search.pending': '该会话的占用状态无法核实，请从会话选择器确认。',
   'search.busy': '该会话正被其他窗口占用，搜索不会接管。',
+  'search.workspaceBusy': '工作区存储正被其他 Host 占用。/search 已拒绝，没有读取陈旧数据。',
+  'search.unlocked': '本 Host 没有持有工作区存储锁。/search 已拒绝。',
   'search.picker': '已确认 {id}。请用会话选择器恢复：dsh --profile tui --resume={id}。搜索没有接管。',
   'find.scopeHint': '（/find 只搜索当前可见的内容；/clear 隐藏的部分不在其中，resume 后才会回来。）',
   'find.noMatch': '没有匹配「{query}」的卡片。',

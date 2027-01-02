@@ -13,6 +13,10 @@ import {
   searchCurrentWorkspace,
   sessionSearchOf,
 } from '../lib/host-session-search.js'
+import { holdWorkspaceLock } from './helpers/workspace-lock.mjs'
+
+const releaseWorkspaceLock = holdWorkspaceLock()
+test.after(() => releaseWorkspaceLock())
 
 function dir(name) {
   const root = mkdtempSync(join(tmpdir(), `dsh-search-${name}-`))
@@ -55,6 +59,31 @@ test('missing sessionSearch is unavailable and does not invent hits', async () =
   })
   assert.equal(outcome.status, 'unavailable')
   assert.deepEqual(outcome.hits, [])
+})
+
+test('an unlocked workspace registry refuses search and does not query globally', async () => {
+  const { releaseWorkspaceLock, resetWorkspaceLockForTest, defaultWorkspaceStorageRoot, workspaceLockDirectory } = await import('../lib/workspace-lock.js')
+  const { resolveDshHome } = await import('../lib/display-sock.js')
+  const home = resolveDshHome()
+  releaseWorkspaceLock(defaultWorkspaceStorageRoot(home), workspaceLockDirectory(home))
+  resetWorkspaceLockForTest()
+  const root = dir('unlocked')
+  const workspace = {
+    id: 'ws-u',
+    sessionIds: ['u1'],
+    defaultEnvironmentId: 'env-u',
+    environment: { resources: [{ kind: 'dir', path: root.path }] },
+  }
+  let called = false
+  const outcome = await searchCurrentWorkspace({
+    ctx: ctxOf(registryOf([workspace]), searchService(async function * () { called = true })),
+    query: 'alpha',
+    sessionId: 'u1',
+  })
+  assert.equal(outcome.status, 'unavailable')
+  assert.equal(outcome.message, 'unlocked')
+  assert.equal(called, false)
+  holdWorkspaceLock()
 })
 
 test('missing workspace registry refuses search and does not query by cwd', async () => {

@@ -115,7 +115,7 @@ async function listenOn(path) {
 }
 
 test('inspectLiveHost still attaches a 0.7.1 lock and socket name', async t => {
-  const home = await mkdtemp(join(tmpdir(), 'dsh-tui-lock-'))
+  const home = await mkdtemp(join(process.platform === 'win32' ? tmpdir() : '/tmp', 'dl-'))
   const sessionId = 'main-session-legacy'
   const sock = legacySessionSockPath(sessionId, home)
   // The pre-digest socket name is POSIX-only; Windows has always used a pipe.

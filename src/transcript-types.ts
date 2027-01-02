@@ -42,7 +42,7 @@ export interface PlanTodoItem {
  * deliberately not a field each site fills in by hand — one owner, one place to get
  * it wrong.
  */
-export type Row = RowShape & { representation?: RepresentationMeta }
+export type Row = RowShape & { representation?: RepresentationMeta; seq?: number }
 
 type RowShape =
   | { kind: 'user'; text: string }

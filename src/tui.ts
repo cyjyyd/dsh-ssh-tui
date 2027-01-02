@@ -216,6 +216,7 @@ import {
   reauthorizeSearchHit,
   searchCurrentWorkspace,
 } from './host-session-search.js'
+import { takePendingSearchLocate, writePendingSearchLocate } from './search-locate.js'
 import { listRecoverableHosts } from './session-lock.js'
 import {
   acceptCompletion,
@@ -2749,6 +2750,8 @@ export class SshTui {
   private lastSearch: { query: string; category: CardCategory | undefined; ordinal: number } | undefined
   private planNudgePending = false
   private pendingReveal: Row | CollapsibleBlock | undefined
+  /** Seq of the session event currently being folded into transcript rows. */
+  private eventSeq: number | undefined
 
   constructor(
     private readonly ctx: Context,
@@ -3340,6 +3343,7 @@ export class SshTui {
       this.replaying = false
       this.loadingHistory = false
       this.replayQueue = undefined
+      this.consumePendingSearchLocate()
       // Replay synthesizes chips from parent spawn tools; it never sees
       // `subagent/start`, so those descriptions must not sit in the live queue
       // and become the next child's courtesy name after --resume.
@@ -4501,6 +4505,7 @@ export class SshTui {
     if (classified) {
       ;(row as Row & { representation?: RepresentationMeta }).representation = representation.meta
     }
+    if (this.eventSeq !== undefined) row.seq = this.eventSeq
     // A row that arrived without a policy keeps no metadata: the audit reads the
     // rows back, so it shows up as `unclassified` there rather than being counted
     // twice or quietly defaulted.
@@ -6427,6 +6432,8 @@ export class SshTui {
         : outcome.status === 'cancelled' ? 'search.cancelled'
         : outcome.message === 'empty' ? 'search.empty'
         : outcome.message === 'cwd' || outcome.message === 'workspace' || outcome.message === 'session' || outcome.message === 'members' || outcome.message === 'roots' || outcome.message === 'archived' ? 'search.workspace'
+        : outcome.message === 'busy' ? 'search.workspaceBusy'
+        : outcome.message === 'unlocked' ? 'search.unlocked'
         : 'search.failed'
       this.pushRow(represent('command-feedback', {
         kind: outcome.status === 'invalid' || outcome.status === 'unavailable' || outcome.status === 'disabled' ? 'system' : 'error',
@@ -6517,13 +6524,8 @@ export class SshTui {
       return
     }
     if (hit.sessionId === String(this.agent.session.id)) {
-      const row = hit.seq === null ? undefined : this.rows.find(candidate => (candidate as { seq?: unknown }).seq === hit.seq)
       this.closeScreen()
-      if (row !== undefined) this.revealRow(row)
-      else {
-        this.pushRow(represent('command-feedback', { kind: 'system', text: t('search.degraded') }))
-        this.markDirty()
-      }
+      this.locateSearchHit(hit.seq)
       return
     }
     const hosts = await listRecoverableHosts().catch(() => [])
@@ -6554,8 +6556,34 @@ export class SshTui {
       this.markDirty()
       return
     }
+    writePendingSearchLocate({
+      sessionId: hit.sessionId,
+      seq: hit.seq,
+      workspaceId: hit.workspaceId,
+    })
     screen.notice = t('search.picker', { id: hit.sessionId })
     this.markDirty()
+  }
+
+  private locateSearchHit(seq: number | null): void {
+    if (seq === null) {
+      this.pushRow(represent('command-feedback', { kind: 'system', text: t('search.degraded') }))
+      this.markDirty()
+      return
+    }
+    const row = this.rows.find(candidate => candidate.seq === seq)
+    if (row !== undefined) this.revealRow(row)
+    else {
+      this.pushRow(represent('command-feedback', { kind: 'system', text: t('search.degraded') }))
+      this.markDirty()
+    }
+  }
+
+  /** After a confirmed cross-session resume, jump to the saved hit. */
+  consumePendingSearchLocate(): void {
+    const pending = takePendingSearchLocate(String(this.agent.session.id))
+    if (pending === undefined) return
+    this.locateSearchHit(pending.seq)
   }
 
   /**
@@ -8967,6 +8995,9 @@ export class SshTui {
       if (this.subagentSessions.has(session.id)) this.handleSubagentSessionEvent(session.id, event)
       return
     }
+    const previousSeq = this.eventSeq
+    this.eventSeq = typeof event.seq === 'number' ? event.seq : undefined
+    try {
     this.lastActivity = Date.now()
     if (!this.replaying) this.refreshContextPressure()
     this.recordPlanEvent(event)
@@ -8974,7 +9005,7 @@ export class SshTui {
     // 0.1.5 `SessionEventMap`, so a `case` for it fails strict compilation on
     // that tree. A Host without the service records nothing and this returns.
     if (String(event.type) === 'workspace/changes') {
-      this.noteWorkspaceChanges(session.id, event.seq)
+      this.noteWorkspaceChanges(this.agent.session.id, event.seq)
       return
     }
     this.noteJobLifecycle(event)
@@ -9497,6 +9528,9 @@ export class SshTui {
     // The live path retains its existing per-event synchronization semantics.
     if (QUESTION_FOLD_EVENTS.has(String(event.type)) && this.questionEventNeedsSync(event)) {
       this.syncQuestionRows()
+    }
+    } finally {
+      this.eventSeq = previousSeq
     }
   }
 

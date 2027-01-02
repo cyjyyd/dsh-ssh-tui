@@ -1,0 +1,27 @@
+# Optional Workspace profile. Default OFF.
+# Copy these rows into a profile the user names and starts explicitly.
+# Do not add them to the published TUI bundle patch.
+# Storage is independent of the official Web Host store. The Web Host does not
+# honor the Relay lock, so this profile must not point at shared Web storage.
+
+- insert:
+    - id: ssh-tui-workspace-guard
+      name: 'dsh-ssh-tui/workspace-guard'
+      config:
+        storageRoot: !!js (process.env.DSH_WORKSPACE_STORE && process.env.DSH_WORKSPACE_STORE.trim()) || ((process.env.DSH_HOME && process.env.DSH_HOME.trim()) || '') + '/relay-workspace-store'
+
+    - id: ssh-tui-workspace-storage
+      name: '@deepseek-ai/dsh-storage'
+
+    - id: ssh-tui-workspace-storage-json
+      name: '@deepseek-ai/dsh-storage-json'
+      config:
+        root: !!js (process.env.DSH_WORKSPACE_STORE && process.env.DSH_WORKSPACE_STORE.trim()) || ((process.env.DSH_HOME && process.env.DSH_HOME.trim()) || '') + '/relay-workspace-store'
+
+    - id: ssh-tui-workspace-storage-domain
+      name: '@deepseek-ai/dsh-storage-domain'
+      config:
+        backend: json
+
+    - id: ssh-tui-workspace
+      name: '@deepseek-ai/dsh-workspace'

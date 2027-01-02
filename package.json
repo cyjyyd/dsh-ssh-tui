@@ -48,6 +48,10 @@
       "types": "./lib/types/settings-subagent.d.ts",
       "default": "./lib/settings-subagent.js"
     },
+    "./workspace-guard": {
+      "types": "./lib/types/workspace-guard.d.ts",
+      "default": "./lib/workspace-guard.js"
+    },
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
@@ -72,6 +76,8 @@
     "docs/display-mode.md",
     "docs/terminals.md",
     "docs/windows.md",
+    "docs/workspace-profile.md",
+    "profiles/tui-workspace.cordis.yml",
     "CHANGELOG.md",
     "docs/release-notes-*.md"
   ],

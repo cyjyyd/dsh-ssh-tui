@@ -10,6 +10,13 @@
  */
 
 import { realpathSync } from 'node:fs'
+import { resolveDshHome } from './display-sock.js'
+import {
+  defaultWorkspaceStorageRoot,
+  workspaceLockBusy,
+  workspaceLockDirectory,
+  workspaceLockHeldByThisProcess,
+} from './workspace-lock.js'
 
 export const SESSION_SEARCH_FIELDS = ['title', 'prompt', 'response'] as const
 export type SessionSearchField = typeof SESSION_SEARCH_FIELDS[number]
@@ -306,10 +313,13 @@ async function collectStream(
       }
     }
     if (typed.type === 'done') {
+      if (typeof typed.hasMore !== 'boolean' || typeof typed.complete !== 'boolean') {
+        return { status: 'failed', hits: [], hasMore: false, complete: false, message: 'incomplete' }
+      }
       const state = typed.progress?.state
       done = {
-        hasMore: typed.hasMore === true,
-        complete: typed.complete === true,
+        hasMore: typed.hasMore,
+        complete: typed.complete,
         ...(state === 'indexing' || state === 'settled' || state === 'failed'
           ? { progress: { state } }
           : {}),
@@ -357,6 +367,15 @@ export async function searchCurrentWorkspace(options: {
   const resolved = resolveWorkspaceSearchScope(options.ctx, options.sessionId)
   if (!resolved.ok) {
     return { status: 'invalid', hits: [], hasMore: false, complete: false, message: resolved.message }
+  }
+  const home = resolveDshHome()
+  const storageRoot = defaultWorkspaceStorageRoot(home)
+  const lockDir = workspaceLockDirectory(home)
+  if (workspaceLockBusy(storageRoot, lockDir)) {
+    return { status: 'unavailable', hits: [], hasMore: false, complete: false, message: 'busy' }
+  }
+  if (!workspaceLockHeldByThisProcess()) {
+    return { status: 'unavailable', hits: [], hasMore: false, complete: false, message: 'unlocked' }
   }
   const registry = workspaceRegistryOf(options.ctx)!
   const maxLimit = Number.isInteger(caps.maxLimit) && caps.maxLimit > 0 ? caps.maxLimit : DEFAULT_LIMIT
